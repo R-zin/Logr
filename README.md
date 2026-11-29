@@ -2,7 +2,7 @@
 
 Logr finds hackathons on Devpost, Devfolio, Unstop, Hack2skill and Luma, and tracks their registration, round and submission deadlines in one place. LinkedIn support comes later; see the roadmap.
 
-The source research and the six-phase plan are in [`docs/ROADMAP.md`](docs/ROADMAP.md). Phases 1 (aggregation), 2 (exact deadlines, round timelines and cross-source dedupe) 3 (personal tracking, filters and saved searches) 4 (web dashboard and API) and 5 (scheduled syncs, reminders and a calendar feed) are done.
+The source research and the six-phase plan are in [`docs/ROADMAP.md`](docs/ROADMAP.md). Phases 1 (aggregation), 2 (exact deadlines, round timelines and cross-source dedupe) 3 (personal tracking, filters and saved searches) 4 (web dashboard and API), 5 (scheduled syncs, reminders and a calendar feed) and 6 (adding hackathons from LinkedIn posts, recommendations and hardening) are done. See [`docs/SOURCES.md`](docs/SOURCES.md) for how Logr treats each source.
 
 ## Quick start
 
@@ -95,6 +95,30 @@ logr feed-url                                   # subscribe in Google/Apple Cale
 - **Server setup:** email needs SMTP settings on the server, and Telegram needs a bot token. See [`docs/DEPLOY.md`](docs/DEPLOY.md) for those and for running Logr unattended.
 - **Dashboard:** both can also be set up under Settings in the dashboard.
 
+## Adding hackathons Logr doesn't sync (LinkedIn and others)
+
+```bash
+pip install -e '.[ai]'                                  # needs ANTHROPIC_API_KEY
+logr add https://www.linkedin.com/posts/… --text "…paste the post…"
+logr add https://club.example.edu/hackathon            # any page except LinkedIn
+logr add --title "Campus Ideathon" --deadline "2026-12-22 17:00"   # no AI
+```
+
+- **How it reads:** Claude reads the post, and Logr shows what it found, including the exact words each date came from. Nothing is saved until you confirm. Dates the AI can't back with a quote are dropped.
+- **LinkedIn:** Logr never fetches LinkedIn pages (they need a sign-in, and LinkedIn's terms forbid scraping), so you paste the text.
+- **Hack2skill:** to add dates to an event Logr already has but can't see the dates for, use `--attach hack2skill:<id>`.
+- **Dashboard:** in **Add**, paste a post, review it, and save; the "Save to Logr" bookmarklet sends any page's selected text there.
+
+## Recommendations
+
+```bash
+logr prefs set skills "AI, healthcare, fintech"
+logr recommend
+```
+
+- **Ranking:** open hackathons are ranked by your skills, the themes of hackathons you track, where and how you like to take part, and the time left. Each suggestion says why it was picked.
+- **Dashboard:** the same list appears as "Recommended for you" on Discover.
+
 ## Commands
 
 | Command | What it does |
@@ -114,6 +138,9 @@ logr feed-url                                   # subscribe in Google/Apple Cale
 | `logr daemon [--sync-every H] [--notify-every M]` | Run the scheduler (syncs and reminders) without the web server |
 | `logr notify [--dry-run \| --test]` | Run one reminder pass now, preview it, or send a test message |
 | `logr ics [-o FILE]` · `logr feed-url [--rotate]` | Your deadlines as an .ics file, or your private calendar subscription link |
+| `logr add [URL] [--text T \| --file F \| --stdin] [--track] [--attach UID] [--yes]` | Add a hackathon from a pasted post or a link (read by AI), or with `--title`/`--deadline` by hand |
+| `logr imports [ls \| confirm ID [--set FIELD=VALUE] \| discard ID]` | Review, fix and save (or drop) hackathons you've added |
+| `logr recommend [-n N] [-v]` | Open hackathons that fit you, with the reasons |
 
 Global options and environment variables:
 - `--db PATH` or `$LOGR_DB`. The default is `~/.local/share/logr/logr.db`; Phase 1 databases upgrade in place.
@@ -138,6 +165,9 @@ src/logr/
   notify.py        reminders, moved/health alerts; email, Telegram, Discord
   ics.py           iCalendar feed and per-user feed tokens
   scheduler.py     periodic sync + reminder passes
+  extract.py       AI extraction of pasted posts / pages (verified against the text)
+  imports.py       hand-added hackathons waiting for review
+  recommend.py     explainable recommendations
 web/               Next.js dashboard (static export served by `logr serve`)
 tests/             offline tests against recorded API fixtures
 ```
