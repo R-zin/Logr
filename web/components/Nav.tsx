@@ -13,6 +13,7 @@ const LINKS = [
   { href: "/mine/", label: "My hackathons" },
   { href: "/calendar/", label: "Calendar" },
   { href: "/searches/", label: "Saved searches" },
+  { href: "/add/", label: "Add" },
   { href: "/settings/", label: "Settings" },
 ];
 

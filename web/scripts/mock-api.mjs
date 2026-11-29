@@ -329,6 +329,7 @@ const prefs = {
   notify_telegram_chat: "481516234",
   notify_discord_webhook: "https://discord.com/api/webhooks/1187364520193847296/kQ3vX9-tLr2mYpZbN8wHc5uJ0aEfGs7dRiOq1VnWxKe4abcd",
   remind_offsets: null,
+  skills: null,
 };
 const PREF_DESC = {
   tz: "IANA timezone for displayed dates (used when --tz and $LOGR_TZ are absent)",
@@ -338,6 +339,7 @@ const PREF_DESC = {
   notify_telegram_chat: "Telegram chat id (or @channel) for reminders",
   notify_discord_webhook: "Discord webhook URL for reminders",
   remind_offsets: "how long before a deadline to remind, e.g. 7d,1d,3h",
+  skills: "what you like to build, for recommendations, e.g. 'AI, web3, healthcare'",
 };
 
 // --- notifications & calendar feed (Phase 5) ------------------------------------
@@ -631,6 +633,9 @@ let syncRuns = ["devpost", "devfolio", "unstop", "hack2skill", "luma"].map((s, i
   error: s === "hack2skill" ? "HTTP 503 from hack2skill.com (retried 3×)" : null,
 }));
 
+const imports = [];
+let nextImportId = 1;
+
 async function api(req, res, url) {
   const path = url.pathname.replace(/^\/api/, "");
   const m = req.method;
@@ -876,6 +881,77 @@ async function api(req, res, url) {
     const results = {};
     for (const c of names) results[c] = !SERVER[c] ? (c === "telegram" ? "server has no LOGR_TELEGRAM_BOT_TOKEN" : "server has no SMTP settings (LOGR_SMTP_HOST)") : "ok";
     return send(res, 200, { results });
+  }
+  // --- Phase 6: imports and recommendations ---
+  if (path === "/recommendations" && m === "GET") {
+    if (!needUser()) return;
+    const limit = Number(sp.get("limit") || 5);
+    const open = HACKATHONS.filter((h) => isOpen(h) && !trackedStatus(h) && nextDeadline(h)).slice(0, limit);
+    const why = [["matches your skills: AI", "submission due in 6 days", "prize about $25k"], ["like ones you track: FinTech", "online like most you track"], ["in Bengaluru, where you've joined before", "fits your usual team of 4"]];
+    return send(res, 200, { items: open.map((h, i) => ({ listing: listingOut(h), score: 10 - i, reasons: why[i % why.length] })), skills: prefs.skills ? prefs.skills.split(",").map((x) => x.trim()) : [], history: tracked.size, needs_skills: !prefs.skills });
+  }
+  if (path === "/extract/status" && m === "GET") {
+    if (!needUser()) return;
+    return send(res, 200, { available: process.env.MOCK_AI !== "off", reason: process.env.MOCK_AI === "off" ? "the server has no Anthropic API key (set ANTHROPIC_API_KEY)" : null, hourly_limit: 30, used_last_hour: imports.filter((i) => i.used_ai).length });
+  }
+  if (path === "/imports" && m === "GET") {
+    if (!needUser()) return;
+    return send(res, 200, imports.filter((i) => sp.get("status") === "all" || i.status === "pending").map(({ used_ai, ...i }) => i));
+  }
+  if ((path === "/imports" || path === "/imports/manual") && m === "POST") {
+    if (!needUser()) return;
+    const b = await readBody(req);
+    if (path === "/imports" && b.url && /linkedin\.com|lnkd\.in/.test(b.url) && !b.text) return err(res, 400, "LinkedIn pages need a sign-in and LinkedIn's terms don't allow fetching them automatically. Paste the post's text instead.");
+    if (path === "/imports" && !b.text && !b.url) return err(res, 400, "paste the post's text, or give a link");
+    await new Promise((r) => setTimeout(r, path === "/imports" ? 900 : 100));
+    const day = (d, hh = 18, mm = 29) => iso(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate() + d, hh, mm));
+    const manual = path === "/imports/manual";
+    const imp = {
+      id: nextImportId++, status: "pending", created_at: iso(Date.now()), used_ai: !manual,
+      confidence: manual ? "high" : "medium",
+      warnings: manual ? [] : ["dropped registration opens (2026-11-01): its wording isn't in the text"],
+      evidence: manual ? {} : { registration_closes_at: "Registrations close: 12th December, 11:59 PM IST", submission_deadline: "Idea submission (PPT) deadline: 15 Dec" },
+      notes: manual ? null : "The post doesn't say whether the finale is open to all teams.",
+      saved_uid: null,
+      candidate: {
+        title: manual ? b.title : "HackNova 2026", url: b.url || (manual ? "" : "https://hacknova.devfolio.co"),
+        source: b.url && /linkedin/.test(b.url) ? "linkedin" : b.url ? "web" : "manual",
+        organizer: manual ? null : "ACM Student Chapter, RVCE", mode: manual ? "unknown" : "offline",
+        location: manual ? null : "Bengaluru, Karnataka", prize: manual ? null : "₹2,00,000 + internships",
+        themes: manual ? [] : ["AI for Good", "FinTech"], team_size_min: manual ? null : 2, team_size_max: manual ? null : 4,
+        registration_opens_at: null, registration_closes_at: manual ? (b.deadline ?? null) : day(13),
+        submission_deadline: manual ? null : day(16), starts_at: manual ? null : day(20, 18, 30), ends_at: null,
+        approx_fields: manual ? [] : ["submission_deadline", "starts_at"],
+        rounds: manual ? [] : [{ name: "Idea submission (PPT)", kind: "submission", starts_at: null, ends_at: day(16) }],
+      },
+    };
+    imports.unshift(imp);
+    const { used_ai, ...out } = imp;
+    return send(res, 201, out);
+  }
+  if ((mm = path.match(/^\/imports\/(\d+)\/confirm$/)) && m === "POST") {
+    if (!needUser()) return;
+    const imp = imports.find((i) => i.id === Number(mm[1]));
+    if (!imp) return err(res, 404, "no import");
+    if (imp.status !== "pending") return err(res, 400, `import #${imp.id} was already ${imp.status}`);
+    const b = await readBody(req);
+    const c = { ...imp.candidate, ...(b.edits || {}) };
+    if (!c.url && !b.attach_to) return err(res, 400, "add a link before saving, so you can find the hackathon again");
+    const uid = b.attach_to || `${c.source}:${imp.id}abc`;
+    imp.status = "saved";
+    imp.saved_uid = uid;
+    return send(res, 200, { uid, listing: { ...c, uid, prize_usd: null, participants: null, image_url: null, sources: [c.source], also_listed: [], next_deadline: null, tracked_status: b.track ?? null } });
+  }
+  if ((mm = path.match(/^\/imports\/(\d+)$/)) && m === "DELETE") {
+    if (!needUser()) return;
+    const imp = imports.find((i) => i.id === Number(mm[1]) && i.status === "pending");
+    if (!imp) return err(res, 404, "no pending import");
+    imp.status = "discarded";
+    return send(res, 204);
+  }
+  if (path === "/auth/logout-all" && m === "POST") {
+    signedIn = false;
+    return send(res, 204);
   }
   return err(res, 404, "Not Found");
 }

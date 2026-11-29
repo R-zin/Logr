@@ -4,6 +4,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { FilterBar, type Patch } from "@/components/FilterBar";
 import { HackathonRow, HackathonRowSkeleton } from "@/components/HackathonRow";
+import { Recommended } from "@/components/Recommended";
 import { IconCheck } from "@/components/icons";
 import { Approx, EmptyState, ErrorState, InlineError, PageHeader, cx, useDocTitle } from "@/components/ui";
 import { api, ApiError, type HackathonList, type ListingOut, type SavedSearch } from "@/lib/api";
@@ -180,6 +181,9 @@ function Discover() {
     setItems((prev) => prev.map((h) => (h.uid === uid ? { ...h, tracked_status: s } : h)));
 
   const sort = sp.get("sort") ?? "deadline";
+  // Recommendations only on the plain Discover view, not over filters the user
+  // chose. (A default search applies on every visit, so it doesn't hide them.)
+  const filtered = PASSTHROUGH.some((k) => k !== "sort" && k !== "no_prefs" && sp.get(k));
   const defaultApplied = data?.saved && !sp.get("saved");
   const activeSaved = searches?.find((s) => s.name === data?.saved);
 
@@ -202,6 +206,8 @@ function Discover() {
           </button>
         </div>
       )}
+
+      {signedIn && !filtered && <Recommended tz={tz} now={now} />}
 
       <div className="mb-3 mt-6 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted" aria-live="polite">
