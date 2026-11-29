@@ -590,6 +590,198 @@ def _label(uid: str, h: Hackathon | None) -> str:
     return f"{h.title} ({uid})" if h else uid
 
 
+# --- Phase 6: adding hackathons by hand (pasted posts, links) ----------------
+
+_FIELD_LABEL = {
+    "registration_opens_at": "Registration opens", "registration_closes_at": "Registration closes",
+    "submission_deadline": "Submission due", "starts_at": "Starts", "ends_at": "Ends",
+}
+
+
+def _print_candidate(imp_id: int | None, cand, ctx: Ctx) -> None:
+    h, tz = cand.hackathon, ctx.tz
+    head = f"{h.title}  (confidence: {cand.confidence})"
+    print(head if imp_id is None else f"#{imp_id}  {head}")
+    for label, val in [("Link", h.url or None), ("Organizer", h.organizer),
+                       ("Mode", f"{h.mode}" + (f" · {h.location}" if h.location else "")),
+                       ("Prize", h.prize), ("Themes", ", ".join(h.themes) or None),
+                       ("Team size", f"{h.team_size_min or '?'}–{h.team_size_max or '?'}"
+                        if (h.team_size_min or h.team_size_max) else None)]:
+        if val:
+            print(f"  {label:<20} {val}")
+    for f, label in _FIELD_LABEL.items():
+        at = getattr(h, f)
+        if at:
+            quote = cand.evidence.get(f)
+            print(f"  {label:<20} {_fmt_dt(at, tz, h.is_approx(f)):<20}" + (f'  ← "{_clip(quote, 60)}"' if quote else ""))
+    for r in h.rounds:
+        print(f"  Round                {r.name}: {_fmt_dt(r.starts_at, tz)} → {_fmt_dt(r.ends_at, tz)}")
+    if cand.notes:
+        print(f"  Note: {cand.notes}")
+    for w in cand.warnings:
+        print(f"  ⚠ {w}")
+
+
+def _imports(ctx: Ctx):
+    from logr.imports import Imports
+    return Imports(ctx.store.db)
+
+
+def cmd_add(args: argparse.Namespace, ctx: Ctx) -> int:
+    from logr import extract
+    from logr.imports import HOURLY_LIMIT
+
+    now = utcnow()
+    imps = _imports(ctx)
+    try:
+        if args.title:
+            if args.text or args.file or args.stdin:
+                raise CliError("use either --title/--deadline (typed in) or pasted text, not both", 2)
+            cand = extract.manual_candidate(title=args.title, url=args.url, deadline=args.deadline,
+                                            tz_name=args.deadline_tz or ctx.tz_name,
+                                            field_name=args.deadline_field, now=now)
+            used_ai = False
+        else:
+            if args.file:
+                text = args.file.read_text(encoding="utf-8")
+            elif args.stdin:
+                text = sys.stdin.read()
+            else:
+                text = args.text
+            if text:
+                st = extract.prepare_text(text, url=args.url)
+            elif args.url:
+                from logr.http import Http
+                http = Http()
+                try:
+                    st = extract.fetch_page(args.url, http)
+                finally:
+                    http.close()
+            else:
+                raise CliError("give a link, --text, --file or --stdin (or --title for a manual entry)", 2)
+            if imps.ai_calls_last_hour(now) >= HOURLY_LIMIT:
+                raise CliError(f"reached {HOURLY_LIMIT} AI reads in the last hour; try again later")
+            cand = extract.Extractor().extract(st, now=now, default_tz=ctx.tz_name)
+            used_ai = True
+    except extract.ExtractionError as exc:
+        raise CliError(str(exc)) from None
+    except ImportError as exc:  # the anthropic package isn't installed
+        raise CliError(f"reading posts needs the AI extra: pip install -e '.[ai]' ({exc.name} missing)") from None
+
+    imp = imps.add(cand, used_ai=used_ai, now=now)
+    _print_candidate(None, cand, ctx)
+    if not args.yes:
+        if not sys.stdin.isatty() or args.stdin:
+            print(f"\nNot saved yet. Review and save with `logr imports confirm {imp.id}` "
+                  f"(or discard with `logr imports discard {imp.id}`).")
+            return 0
+        answer = input("\nSave this hackathon? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print(f"Kept as import #{imp.id}; `logr imports confirm {imp.id}` saves it later.")
+            return 0
+    return _confirm(imps, imp.id, ctx, edits={}, track=args.track, attach=args.attach)
+
+
+def _confirm(imps, imp_id: int, ctx: Ctx, *, edits: dict, track: str | None, attach: str | None) -> int:
+    from logr.imports import ImportProblem
+
+    try:
+        uid = imps.confirm(ctx.store, imp_id, edits=edits, track=Status(track) if track else None, attach_to=attach)
+    except KeyError:
+        raise CliError(f"no import #{imp_id}") from None
+    except ImportProblem as exc:
+        raise CliError(str(exc)) from None
+    verb = "Added the dates to" if attach else "Saved"
+    print(f"{verb} {_label(uid, ctx.store.get(uid))}" + (f" — tracking as {track}" if track else ""))
+    return 0
+
+
+def _parse_sets(pairs: list[str] | None, ctx: Ctx) -> dict:
+    """--set field=value; dates are read in the display timezone like `todo --due`."""
+    out: dict = {}
+    for pair in pairs or []:
+        key, sep, val = pair.partition("=")
+        key, val = key.strip(), val.strip()
+        if not sep:
+            raise CliError(f"--set needs field=value, got {pair!r}", 2)
+        if key in _FIELD_LABEL:
+            out[key] = _parse_due(val, ctx.tz).isoformat() if val else None
+        elif key == "themes":
+            out[key] = [t.strip() for t in val.split(",") if t.strip()]
+        elif key in ("team_size_min", "team_size_max"):
+            out[key] = int(val) if val else None
+        else:
+            out[key] = val or None
+    return out
+
+
+def cmd_imports_ls(args: argparse.Namespace, ctx: Ctx) -> int:
+    items = _imports(ctx).list(None if args.all else "pending")
+    if not items:
+        print("No imports waiting for review. Add one with `logr add <link>` or `logr add --text ...`.")
+        return 0
+    for imp in items:
+        state = "" if imp.status == "pending" else f"  [{imp.status}" + (f" → {imp.saved_uid}" if imp.saved_uid else "") + "]"
+        _print_candidate(imp.id, imp.candidate, ctx)
+        if state:
+            print(state)
+        print()
+    return 0
+
+
+def cmd_imports_confirm(args: argparse.Namespace, ctx: Ctx) -> int:
+    return _confirm(_imports(ctx), args.id, ctx, edits=_parse_sets(args.set, ctx), track=args.track, attach=args.attach)
+
+
+def cmd_imports_discard(args: argparse.Namespace, ctx: Ctx) -> int:
+    if not _imports(ctx).discard(args.id):
+        raise CliError(f"no pending import #{args.id}")
+    print(f"Discarded import #{args.id}")
+    return 0
+
+
+def cmd_recommend(args: argparse.Namespace, ctx: Ctx) -> int:
+    from logr.dedupe import best_records
+    from logr.recommend import recommend
+
+    now = utcnow()
+    every = ctx.store.all(include_delisted=True)
+    suggestions, profile = recommend(
+        ctx.store.all(), ctx.tracker.all(), now=now, skills=ctx.prefs.get("skills"),
+        limit=args.limit, best_records=best_records(every))
+    if args.format == "json":
+        json.dump([{"uid": sg.hackathon.uid, "title": sg.hackathon.title, "url": sg.hackathon.url,
+                    "score": sg.score, "reasons": sg.reasons,
+                    "next_deadline": (lambda d: d and {"label": d.label, "at": d.at.isoformat(),
+                                                       "approximate": d.approximate})(sg.hackathon.next_deadline(now))}
+                   for sg in suggestions], sys.stdout, indent=2)
+        print()
+        return 0
+    if profile.empty:
+        print("Tip: tell Logr what you like to build so suggestions fit you:\n"
+              "  logr prefs set skills \"AI, web3, healthcare\"\n"
+              "Until then these are simply the best-prized hackathons you can still make.\n")
+    if not suggestions:
+        print("Nothing to suggest right now. Run `logr sync` to fetch hackathons.")
+        return 0
+    for i, sg in enumerate(suggestions, 1):
+        h = sg.hackathon
+        nd = h.next_deadline(now)
+        when = f"{nd.label} {_fmt_dt(nd.at, ctx.tz, nd.approximate)} (in {_fmt_delta(nd.at, now)})" if nd else ""
+        print(f"{i:>2}. {h.title}  [{_src_label(sg.listing)}, {h.mode}]")
+        print(f"    {when}")
+        if sg.reasons:
+            print(f"    why: {'; '.join(sg.reasons)}")
+        if args.verbose:
+            print(f"    {h.uid} · {h.url}")
+    basis = (f"your skills ({', '.join(profile.skills)})" if profile.skills else "") + \
+            (" and " if profile.skills and profile.history else "") + \
+            (f"{profile.history} hackathon(s) you track" if profile.history else "")
+    if basis:
+        print(f"\nBased on {basis}. Track one with `logr track UID` (see -v for uids).")
+    return 0
+
+
 def cmd_track(args: argparse.Namespace, ctx: Ctx) -> int:
     h = ctx.store.get(args.uid)
     if h is None:
@@ -788,6 +980,12 @@ def _validate_pref(key: str, value: str, ctx: Ctx) -> str:
             except ValueError as exc:
                 raise CliError(str(exc), 2) from None
         value = ";".join(places)
+    elif key == "skills":
+        from logr.recommend import normalize_skills
+        try:
+            value = normalize_skills(value)
+        except ValueError as exc:
+            raise CliError(f"skills: {exc}", 2) from None
     elif key in NOTIFY_PREF_KEYS:
         try:
             value = notify.validate_pref(key, value)
@@ -854,6 +1052,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="IANA timezone for display, e.g. Asia/Kolkata (default $LOGR_TZ, then pref tz, then local)")
     sub = p.add_subparsers(dest="cmd", required=True)
     src_choices = [s.value for s in CONNECTORS]
+    filter_src_choices = [s.value for s in Source]  # list/search also cover hand-added hackathons
     status_choices = [s.value for s in Status]
 
     s = sub.add_parser("sync", help="fetch listings (and detail pages) from sources")
@@ -869,7 +1068,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_sync)
 
     ls = sub.add_parser("list", help="list hackathons by next deadline")
-    _add_filter_args(ls, src_choices)
+    _add_filter_args(ls, filter_src_choices)
     ls.add_argument("--saved", metavar="NAME", help="start from a saved search; other flags override it")
     ls.add_argument("--no-prefs", action="store_true", help="ignore the default_search preference")
     ls.add_argument("--no-merge", action="store_true", help="don't merge the same hackathon across sources")
@@ -912,6 +1111,47 @@ def build_parser() -> argparse.ArgumentParser:
     fu.add_argument("--rotate", action="store_true", help="replace the secret token; the old URL stops working")
     fu.add_argument("--base", metavar="URL", help="server URL (default $LOGR_BASE_URL, then http://127.0.0.1:8000)")
     fu.set_defaults(fn=cmd_feed_url)
+
+    rc = sub.add_parser("recommend", help="open hackathons that fit what you track and your skills")
+    rc.add_argument("--limit", "-n", type=int, default=10)
+    rc.add_argument("--format", "-f", choices=["table", "json"], default="table")
+    rc.add_argument("--verbose", "-v", action="store_true", help="show uid and url")
+    rc.set_defaults(fn=cmd_recommend)
+
+    # Phase 6: add by hand
+    ad = sub.add_parser("add", help="add a hackathon from a pasted post (e.g. LinkedIn) or a link, read by AI")
+    ad.add_argument("url", nargs="?", help="link to the post or page (LinkedIn links: paste the text with --text too)")
+    src = ad.add_mutually_exclusive_group()
+    src.add_argument("--text", help="the post's text")
+    src.add_argument("--file", type=Path, help="read the post's text from a file")
+    src.add_argument("--stdin", action="store_true", help="read the post's text from standard input")
+    ad.add_argument("--title", help="skip the AI: add by hand with this title (plus --deadline)")
+    ad.add_argument("--deadline", help="with --title: 'YYYY-MM-DD' (end of day) or 'YYYY-MM-DD HH:MM'")
+    ad.add_argument("--deadline-tz", metavar="ZONE", help="timezone of --deadline (default: display timezone)")
+    ad.add_argument("--deadline-field", default="registration_closes_at",
+                    choices=["registration_closes_at", "submission_deadline", "starts_at"])
+    ad.add_argument("--track", nargs="?", const="interested", choices=status_choices, metavar="STATUS",
+                    help="also start tracking it (default status interested)")
+    ad.add_argument("--attach", metavar="UID", help="add the dates to an existing listing instead (e.g. a Hack2skill event)")
+    ad.add_argument("--yes", "-y", action="store_true", help="save without asking")
+    ad.set_defaults(fn=cmd_add)
+
+    im = sub.add_parser("imports", help="hackathons added by hand that are waiting for review")
+    im_sub = im.add_subparsers(dest="imports_cmd")
+    im_ls = im_sub.add_parser("ls", help="list imports waiting for review")
+    im_ls.add_argument("--all", "-a", action="store_true", help="include saved and discarded ones")
+    im_ls.set_defaults(fn=cmd_imports_ls)
+    im_c = im_sub.add_parser("confirm", help="save an import (optionally fixing fields first)")
+    im_c.add_argument("id", type=int)
+    im_c.add_argument("--set", action="append", metavar="FIELD=VALUE",
+                      help="fix a field before saving, e.g. --set 'submission_deadline=2026-12-15 18:00'")
+    im_c.add_argument("--track", nargs="?", const="interested", choices=status_choices, metavar="STATUS")
+    im_c.add_argument("--attach", metavar="UID", help="add the dates to an existing listing instead")
+    im_c.set_defaults(fn=cmd_imports_confirm)
+    im_d = im_sub.add_parser("discard", help="drop an import")
+    im_d.add_argument("id", type=int)
+    im_d.set_defaults(fn=cmd_imports_discard)
+    im.set_defaults(fn=cmd_imports_ls, all=False)
 
     # tracking
     tr = sub.add_parser("track", help="start tracking a hackathon")
@@ -967,7 +1207,7 @@ def build_parser() -> argparse.ArgumentParser:
     ses = se.add_subparsers(dest="search_cmd", required=True)
     sv = ses.add_parser("save", help="save filters under a name (same flags as list)")
     sv.add_argument("name")
-    _add_filter_args(sv, src_choices)
+    _add_filter_args(sv, filter_src_choices)
     sv.set_defaults(fn=cmd_search_save)
     ses.add_parser("ls", help="list saved searches").set_defaults(fn=cmd_search_ls)
     sr = ses.add_parser("rm", help="delete a saved search")

@@ -24,7 +24,10 @@ class Source(StrEnum):
     UNSTOP = "unstop"
     HACK2SKILL = "hack2skill"
     LUMA = "luma"
-    LINKEDIN = "linkedin"  # Phase 6: user-submitted posts, no scraping
+    # Phase 6: added by the user (pasted text or a link), never scraped.
+    LINKEDIN = "linkedin"  # a LinkedIn post the user pasted
+    WEB = "web"  # any other page the user linked (club page, announcement...)
+    MANUAL = "manual"  # pasted text with no link, or typed in by hand
 
 
 class Mode(StrEnum):

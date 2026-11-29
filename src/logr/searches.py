@@ -417,6 +417,8 @@ PREF_KEYS: dict[str, str] = {
     "notify_telegram_chat": "Telegram chat id for reminders (message the bot first; numeric id or @channel)",
     "notify_discord_webhook": "Discord webhook URL for reminders (secret: shown masked)",
     "remind_offsets": "when to remind before each deadline, e.g. 7d,1d,3h (default)",
+    # Phase 6 — validated by logr.recommend.normalize_skills
+    "skills": "what you like to build, for recommendations, e.g. 'AI, web3, healthcare'",
 }
 
 # Pref values that are secrets: display layers show them masked.
