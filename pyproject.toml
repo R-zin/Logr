@@ -22,5 +22,6 @@ logr = "logr.cli:main"
 where = ["src"]
 
 [tool.pytest.ini_options]
+markers = ["live: hits real source websites; skipped unless LOGR_LIVE=1"]
 testpaths = ["tests"]
 pythonpath = ["src"]
