@@ -180,3 +180,18 @@ export function listTimeZones(): string[] {
   }
   return ["UTC", browserTz()];
 }
+
+/** UTC ISO → "<input type=datetime-local>" value (YYYY-MM-DDTHH:MM) in `tz`. */
+export function isoToLocalInput(iso: string | null | undefined, tz: string): string {
+  const d = parse(iso);
+  if (!d) return "";
+  const p = dayParts(d, tz);
+  return `${ymd(p.y, p.m, p.d)}T${String(p.hh).padStart(2, "0")}:${String(p.mm).padStart(2, "0")}`;
+}
+
+/** "<input type=datetime-local>" value in `tz` → UTC ISO with Z (null if empty/invalid). */
+export function localInputToIso(value: string, tz: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value);
+  if (!m) return null;
+  return zonedToUtcIso(Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]), tz);
+}

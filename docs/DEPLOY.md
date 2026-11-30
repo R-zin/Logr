@@ -173,12 +173,22 @@ Email is enabled when `LOGR_SMTP_HOST` and a sender (`LOGR_SMTP_FROM` or `LOGR_S
 No server setting: each user stores their own webhook URL in the
 `notify_discord_webhook` pref.
 
+### Reading posts with AI (Phase 6)
+
+`logr add` and the dashboard's **Add** page use Claude to read a pasted post or a linked page. Install the extra with `pip install -e '.[ai]'`, then set:
+
+| Variable | What it does |
+|---|---|
+| `ANTHROPIC_API_KEY` | Anthropic API key. Secret. Without it, the Add page offers only "Type it in", and `logr add` still works with `--title`/`--deadline`. The SDK also picks up an `ant auth login` profile. |
+
+Each user gets at most 30 AI reads per hour. Every read is one request to Claude Opus 5.5 with a post-sized input, so the cost per read is small, but it isn't zero.
+
 ### Authentication (web server)
 
 | Variable | What it does |
 |---|---|
 | `LOGR_AUTH` | `local` (default; single user, no login, that user is the admin) or `oauth`. |
-| `LOGR_SESSION_SECRET` | Signs session cookies; required in `oauth` mode, at least 32 characters. Secret. |
+| `LOGR_SESSION_SECRET` | Signs session cookies; required in `oauth` mode, at least 32 characters. Secret. Sessions are also stored server-side, so signing out (or **Sign out everywhere** in Settings) ends them for good; rotating this secret signs everyone out. |
 | `LOGR_GITHUB_CLIENT_ID` / `LOGR_GITHUB_CLIENT_SECRET` | GitHub OAuth app (callback `<LOGR_BASE_URL>/api/auth/github/callback`). |
 | `LOGR_GOOGLE_CLIENT_ID` / `LOGR_GOOGLE_CLIENT_SECRET` | Google OAuth client (callback `<LOGR_BASE_URL>/api/auth/google/callback`). |
 | `LOGR_ADMINS` | Comma-separated user ids (e.g. `github:12345`) who can trigger syncs and **receive sync-health alerts** (failed or empty sources, no successful sync in 24h). In `local` mode the local user gets them. |

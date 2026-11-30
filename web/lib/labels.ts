@@ -18,6 +18,8 @@ export const SOURCE_LABEL: Record<Source, string> = {
   hack2skill: "Hack2skill",
   luma: "Luma",
   linkedin: "LinkedIn",
+  web: "Web",
+  manual: "Added by you",
 };
 
 export const MODE_LABEL: Record<Mode, string> = {

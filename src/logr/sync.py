@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
-from logr.http import Http
+from logr.http import BudgetExceeded, Http
 from logr.models import Hackathon, Source, utcnow
 from logr.sources import CONNECTORS
 from logr.sources.base import Connector
@@ -19,6 +19,7 @@ class SyncOptions:
     enrich: bool = True
     enrich_ttl: timedelta = timedelta(hours=12)
     enrich_limit: int = 150  # detail requests per source per sync
+    budget_per_site: int = 400  # hard cap on requests to one site per sync run (listings + details + retries)
     delist_after: int = DELIST_AFTER
     connector_opts: dict[Source, dict[str, Any]] = field(default_factory=dict)
 
@@ -52,6 +53,8 @@ def _enrich(conn: Connector, store: Store, items: list[Hackathon], opts: SyncOpt
             try:
                 store.save_enrichment(h.uid, conn.enrich(h))
                 done += 1
+            except BudgetExceeded:
+                break  # keep what we have; the rest are refreshed on the next sync
             except Exception as exc:  # noqa: BLE001 — one bad page must not stop the rest
                 store.save_enrichment(h.uid, None, f"{type(exc).__name__}: {exc}"[:300])
                 errors += 1
@@ -71,7 +74,7 @@ def sync(
 ) -> list[SourceReport]:
     opts = options or SyncOptions()
     own_http = http is None
-    http = http or Http()
+    http = http or Http(budget_per_site=opts.budget_per_site)
     reports: list[SourceReport] = []
     try:
         for src in sources or CONNECTORS:

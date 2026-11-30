@@ -1,6 +1,6 @@
 // Typed client for the Logr HTTP API (docs/API.md). Same origin: `/api/...`.
 
-export type Source = "devpost" | "devfolio" | "unstop" | "hack2skill" | "luma" | "linkedin";
+export type Source = "devpost" | "devfolio" | "unstop" | "hack2skill" | "luma" | "linkedin" | "web" | "manual";
 export type Mode = "online" | "offline" | "hybrid" | "unknown";
 export type Status =
   | "interested"
@@ -190,7 +190,8 @@ export type PrefKey =
   | "notify_email"
   | "notify_telegram_chat"
   | "notify_discord_webhook"
-  | "remind_offsets";
+  | "remind_offsets"
+  | "skills";
 /** GET /api/prefs. Secret keys (the Discord webhook) come back masked. */
 export type Prefs = Record<string, { value: string | null; description: string }>;
 
@@ -231,6 +232,69 @@ export interface Feed {
 }
 
 // --- transport ------------------------------------------------------------
+
+
+// --- Phase 6: adding hackathons from posts, and recommendations ---------------
+
+export type DateField = "registration_opens_at" | "registration_closes_at" | "submission_deadline" | "starts_at" | "ends_at";
+export const DATE_FIELDS: DateField[] = ["registration_opens_at", "registration_closes_at", "submission_deadline", "starts_at", "ends_at"];
+
+/** A hackathon read from a post, before it's saved. */
+export interface Candidate {
+  title: string;
+  url: string;
+  source: Source;
+  organizer: string | null;
+  mode: Mode;
+  location: string | null;
+  prize: string | null;
+  themes: string[];
+  team_size_min: number | null;
+  team_size_max: number | null;
+  registration_opens_at: string | null;
+  registration_closes_at: string | null;
+  submission_deadline: string | null;
+  starts_at: string | null;
+  ends_at: string | null;
+  approx_fields: string[];
+  rounds: Round[];
+}
+
+export interface ImportOut {
+  id: number;
+  status: "pending" | "saved" | "discarded";
+  created_at: string;
+  confidence: "high" | "medium" | "low";
+  warnings: string[];
+  /** date field → the exact words in the post it was read from */
+  evidence: Record<string, string>;
+  notes: string | null;
+  candidate: Candidate;
+  saved_uid: string | null;
+}
+
+export interface ExtractStatus {
+  available: boolean;
+  reason: string | null;
+  hourly_limit: number;
+  used_last_hour: number;
+}
+
+export interface Suggestion {
+  listing: ListingOut;
+  score: number;
+  reasons: string[];
+}
+
+export interface Recommendations {
+  items: Suggestion[];
+  skills: string[];
+  history: number;
+  needs_skills: boolean;
+}
+
+export type ImportEdits = Partial<Record<DateField, string | null>> &
+  Partial<{ title: string; url: string; organizer: string | null; mode: Mode; location: string | null; prize: string | null; themes: string[] }>;
 
 export class ApiError extends Error {
   constructor(
@@ -341,6 +405,18 @@ export const api = {
   notify: () => request<NotifyStatus>("GET", "/notify"),
   testNotify: () => request<NotifyTestResult>("POST", "/notify/test"),
   /** Creates the feed token on first call, so only call it when the user asks. */
+  logoutAll: () => request<void>("POST", "/auth/logout-all"),
+
+  extractStatus: () => request<ExtractStatus>("GET", "/extract/status"),
+  createImport: (body: { text?: string; url?: string }) => request<ImportOut>("POST", "/imports", { body }),
+  createManualImport: (body: { title: string; url?: string; deadline?: string; deadline_field?: DateField }) =>
+    request<ImportOut>("POST", "/imports/manual", { body }),
+  imports: (status: "pending" | "all" = "pending") => request<ImportOut[]>("GET", "/imports", { query: { status } }),
+  confirmImport: (id: number, body: { edits?: ImportEdits; track?: Status | null; attach_to?: string | null }) =>
+    request<{ uid: string; listing: ListingOut }>("POST", `/imports/${id}/confirm`, { body }),
+  discardImport: (id: number) => request<void>("DELETE", `/imports/${id}`),
+  recommendations: (limit = 5) => request<Recommendations>("GET", "/recommendations", { query: { limit } }),
+
   feed: () => request<Feed>("GET", "/feed"),
   rotateFeed: () => request<Feed>("POST", "/feed/rotate"),
 };

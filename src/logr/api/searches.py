@@ -98,6 +98,12 @@ def validate_pref(key: str, value: str, view: View) -> str:
             except ValueError as exc:
                 raise bad_request(str(exc)) from None
         value = ";".join(places)
+    elif key == "skills":
+        from logr.recommend import normalize_skills
+        try:
+            value = normalize_skills(value)
+        except ValueError as exc:
+            raise bad_request(str(exc)) from None
     elif key in NOTIFY_PREF_KEYS:
         if key in SECRET_PREF_KEYS:
             # The client only ever sees the masked form; never store it back.

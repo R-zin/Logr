@@ -12,16 +12,19 @@ export function HackathonRow({
   tz,
   now,
   onTracked,
+  as: Tag = "li",
 }: {
   h: ListingOut;
   tz: string;
   now: Date;
   onTracked: (uid: string, s: Status) => void;
+  /** "div" when the caller wraps the row in its own <li> (e.g. to add a note under it). */
+  as?: "li" | "div";
 }) {
   const href = `/hackathon/?uid=${encodeURIComponent(h.uid)}`;
   const team = teamSize(h.team_size_min, h.team_size_max);
   return (
-    <li className="group relative flex flex-col gap-3 px-4 py-4 transition-colors hover:bg-sunken/50 sm:flex-row sm:items-center sm:gap-6 sm:px-5">
+    <Tag className="group relative flex flex-col gap-3 px-4 py-4 transition-colors hover:bg-sunken/50 sm:flex-row sm:items-center sm:gap-6 sm:px-5">
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <UrgencyDot at={h.next_deadline?.at} now={now} />
@@ -79,7 +82,7 @@ export function HackathonRow({
           <TrackButton uid={h.uid} status={h.tracked_status} onTracked={(s) => onTracked(h.uid, s)} />
         </div>
       </div>
-    </li>
+    </Tag>
   );
 }
 

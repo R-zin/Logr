@@ -132,10 +132,30 @@ Each source was tested from a server with plain HTTPS requests. Everything in th
 - **Calendar:** the feed, served and from the CLI, parses with the independent `icalendar` library, with every line within 75 octets.
 - **Tests:** 466 pass on Python 3.11 and 3.13.
 
-### Phase 6: LinkedIn ingestion and smart features
-- LinkedIn through user input only: paste a post URL or text, use a browser-extension "save to Logr" button, or forward notification emails. An LLM extracts title, dates and URL into the `Hackathon` model, with a confidence score and a human confirmation step.
-- The same extractor handles any other link (college club pages, Discord announcements and so on)
-- Hack2skill event pages through the same extractor: on demand, for tracked events only, since their structured API needs a login
-- Recommendations: rank open hackathons by your skills and past participation
-- Hardening: per-source contract tests on a schedule, monitoring, rate-limit budgets, and a terms-of-service review before any public launch
-- Postgres as an optional backend for multi-user hosting (deferred from Phase 4); server-side session revocation
+### Phase 6: LinkedIn ingestion, recommendations and hardening ✅
+- **Adding hackathons from posts** (`logr/extract.py`, `logr/imports.py`). `logr add`, or **Add** in the dashboard, works for LinkedIn and anything else Logr doesn't sync.
+  - **Input:** paste a post, give a link, or use the "Save to Logr" bookmarklet (select a post's text, click it). Logr never fetches LinkedIn (sign-in wall, terms, `robots.txt` disallows everything), so for LinkedIn you paste the text. Other links are fetched once, on request.
+  - **Extraction:** Claude (Opus 5.5) reads the text into a candidate, using structured outputs against a strict JSON schema with server-side refusal fallback. The pasted text is treated as data, never as instructions.
+  - **Hallucination guard:** every date must come with a verbatim quote from the text, or it's dropped with a warning. A date without a time becomes end of day (start of day for starts) in the post's timezone, and is marked approximate.
+  - **Review before saving:** you check and edit everything first, with the source quote shown beside each date.
+  - **Attach to an existing listing:** confirming can instead add the dates to a listing Logr already syncs, via the enrichment cache so later syncs keep them. This covers the Hack2skill item: its event pages need a login, so instead of fetching them automatically, you paste the page's text once for an event you care about.
+  - **No AI needed:** `--title`/`--deadline` and the dashboard's "Type it in" work without the AI.
+  - **Cost control:** 30 AI reads per user per hour.
+  - Forwarded notification emails were planned, but an email inbox integration is a deployment concern of its own. Pasting the email's text works today.
+- **Recommendations** (`logr/recommend.py`, `logr recommend`, "Recommended for you" on Discover):
+  - **How it ranks:** a transparent score built from your `skills` pref, the themes of hackathons you've tracked (weighted by how far you got), the modes and cities you tend to choose, your usual team size, whether there's time left to act, and the prize. Tracked, closed and delisted hackathons are excluded.
+  - **Reasons:** every suggestion lists why it was picked ("matches your skills: AI · in Bengaluru, where you've joined before · fits your usual team of 4").
+  - **Why not machine learning:** there's no outcome data to learn from yet.
+- **Hardening:**
+  - **Revocable sessions.** Sessions are stored server-side, and the cookie carries only a random session id. Signing out ends the session, so copied cookies die too; this closes the Phase 4 note. "Sign out everywhere" (`POST /api/auth/logout-all`) ends all of a user's sessions.
+  - **Live contract tests** (`tests/live`, `LOGR_LIVE=1`) check every real source endpoint. `.github/workflows/live.yml` runs them weekly, so an endpoint change fails a run instead of quietly emptying the listings. All 7 checks pass against the live sites today.
+  - **Request budgets:** at most 400 requests per site per sync, retries included and subdomains grouped. Enrichment stops cleanly when a budget runs out.
+  - **Terms and robots review:** [`docs/SOURCES.md`](SOURCES.md) records, for each source, the endpoints Logr reads, what its `robots.txt` says (every endpoint used is allowed), and Logr's practices.
+- **Not done, deliberately:**
+  - **Postgres.** One SQLite file in WAL mode is enough for a personal or small-team deployment, and the store layer is SQLite-specific, so swapping it is a project of its own. It's worth doing only when Logr is hosted for many users.
+  - **Automatic Hack2skill detail fetching.** It would need a login or a spoofed browser user agent. The paste-to-attach flow above covers it.
+
+**Done when:** a LinkedIn post can become a tracked hackathon with verified dates, suggestions fit what you track, and sessions can be revoked. Met:
+- **Tests:** 537 tests pass (7 live checks are skipped by default and pass when run against the real sites).
+- **Browser end-to-end:** run against the real server: paste a post, review it, correct a date, save and track it, see it on the board. The corrected 18:00 IST was stored as exactly 12:30Z.
+- **AI extraction:** tested with a simulated Claude response. No API key was available while building this, so it hasn't yet been checked against the real model.

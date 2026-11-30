@@ -139,11 +139,46 @@ class AuthConfig:
         return self.base_url.startswith("https://")
 
 
+_SESSIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id           TEXT PRIMARY KEY,   -- random, 256-bit; the cookie carries it signed
+    user_id      TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL
+)
+"""
+
+
 def ensure_users_table(db_path: str) -> None:
     """Create the ``users`` table if missing: id PK, provider, login, name,
-    avatar_url, created_at, last_login_at."""
+    avatar_url, created_at, last_login_at. (Also the ``sessions`` table.)"""
     with _connect(db_path) as db:
         db.execute(_USERS_SCHEMA)
+        db.execute(_SESSIONS_SCHEMA)
+        db.execute("CREATE INDEX IF NOT EXISTS ix_sessions_user ON sessions(user_id)")
+
+
+def create_session(db_path: str, user_id: str) -> str:
+    """Start a server-side session; returns its id (what the cookie signs).
+    Sessions are rows so that signing out really ends them: a copied cookie
+    stops working as soon as its row is gone."""
+    sid = secrets.token_urlsafe(32)
+    now = _now_iso()
+    with _connect(db_path) as db:
+        db.execute(_SESSIONS_SCHEMA)
+        db.execute("INSERT INTO sessions (id, user_id, created_at, last_seen_at) VALUES (?,?,?,?)",
+                   (sid, user_id, now, now))
+    return sid
+
+
+def end_session(db_path: str, sid: str) -> None:
+    with _connect(db_path) as db:
+        db.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+
+
+def end_all_sessions(db_path: str, user_id: str) -> int:
+    with _connect(db_path) as db:
+        return db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,)).rowcount
 
 
 def current_user(request: Request) -> User | None:
@@ -239,6 +274,26 @@ def _resolve_user(request: Request) -> User | None:
     config: AuthConfig = request.app.state.auth
     if config.mode == "local":
         return LOCAL_USER
+    sid = _session_id(request, config)
+    if sid is None:
+        return None
+    db_path = request.app.state.db_path
+    with _connect(db_path) as db:
+        row = db.execute("SELECT user_id, created_at, last_seen_at FROM sessions WHERE id = ?", (sid,)).fetchone()
+        if row is None:
+            return None  # signed out (or "signed out everywhere"), or never existed
+        created = datetime.strptime(row["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        now = datetime.now(UTC)
+        if (now - created).total_seconds() > SESSION_MAX_AGE:
+            db.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+            return None
+        seen = datetime.strptime(row["last_seen_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        if (now - seen).total_seconds() > 3600:  # at most one write per hour per session
+            db.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (_now_iso(), sid))
+    return _load_user(db_path, row["user_id"])
+
+
+def _session_id(request: Request, config: AuthConfig) -> str | None:
     raw = request.cookies.get(SESSION_COOKIE)
     if not raw or not config.session_secret:
         return None
@@ -246,10 +301,8 @@ def _resolve_user(request: Request) -> User | None:
         data = _serializer(config, _SESSION_SALT).loads(raw, max_age=SESSION_MAX_AGE)
     except BadSignature:  # includes SignatureExpired
         return None
-    uid = data.get("uid") if isinstance(data, dict) else None
-    if not isinstance(uid, str):
-        return None
-    return _load_user(request.app.state.db_path, uid)
+    sid = data.get("sid") if isinstance(data, dict) else None  # pre-Phase-6 {"uid"} cookies are refused
+    return sid if isinstance(sid, str) and len(sid) >= 32 else None
 
 
 def _upsert_user(db_path: str, user: User) -> None:
@@ -423,13 +476,29 @@ def callback(request: Request, provider: str, code: str | None = None, state: st
 
     response = RedirectResponse(_safe_next(saved.get("next")), status_code=302)
     _delete_cookie(response, config, STATE_COOKIE)
-    session = _serializer(config, _SESSION_SALT).dumps({"uid": user.id})
+    session = _serializer(config, _SESSION_SALT).dumps({"sid": create_session(request.app.state.db_path, user.id)})
     _set_cookie(response, config, SESSION_COOKIE, session, SESSION_MAX_AGE)
     return response
 
 
 @router.post("/api/auth/logout", status_code=204, dependencies=[Depends(require_csrf)])
 def logout(request: Request) -> Response:
+    config: AuthConfig = request.app.state.auth
+    sid = _session_id(request, config) if config.mode == "oauth" else None
+    if sid:
+        end_session(request.app.state.db_path, sid)  # the cookie is now useless anywhere it was copied
     response = Response(status_code=204)
-    _delete_cookie(response, request.app.state.auth, SESSION_COOKIE)
+    _delete_cookie(response, config, SESSION_COOKIE)
+    return response
+
+
+@router.post("/api/auth/logout-all", status_code=204, dependencies=[Depends(require_csrf)])
+def logout_all(request: Request) -> Response:
+    """Sign out on every device: ends all of this user's sessions."""
+    user = require_user(request)
+    config: AuthConfig = request.app.state.auth
+    if config.mode == "oauth":
+        end_all_sessions(request.app.state.db_path, user.id)
+    response = Response(status_code=204)
+    _delete_cookie(response, config, SESSION_COOKIE)
     return response

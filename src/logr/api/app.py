@@ -11,9 +11,10 @@ from starlette.types import Scope
 
 from logr import auth as auth_mod
 from logr.auth import AuthConfig
+from logr.extract import Extractor
 from logr.notify import NotifierConfig
 
-from . import feeds, hackathons, searches, sync, tracking
+from . import feeds, hackathons, imports, searches, sync, tracking
 from .deps import csrf
 
 
@@ -34,6 +35,7 @@ def create_app(
     auth: AuthConfig | None = None,
     static_dir: str | Path | None = None,
     notifier: NotifierConfig | None = None,
+    extractor: Extractor | None = None,
 ) -> FastAPI:
     config = auth if auth is not None else AuthConfig.from_env()
     notifier_config = notifier if notifier is not None else NotifierConfig.from_env()
@@ -43,6 +45,7 @@ def create_app(
     app.state.db_path = str(db_path)
     app.state.auth = config
     app.state.notifier = notifier_config
+    app.state.extractor = extractor or Extractor()  # Anthropic client created on first use
     auth_mod.ensure_users_table(str(db_path))
 
     app.include_router(auth_mod.router)
@@ -51,6 +54,7 @@ def create_app(
     app.include_router(searches.router)
     app.include_router(sync.router)
     app.include_router(feeds.router)
+    app.include_router(imports.router)
 
     if static_dir is not None and Path(static_dir).is_dir():
         app.router.routes.append(_StaticMount("/", app=StaticFiles(directory=str(static_dir), html=True),

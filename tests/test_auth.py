@@ -389,19 +389,21 @@ def test_callback_network_error(oauth_app, monkeypatch):
 # ------------------------------------------------------------------ sessions
 
 
-def session_for(uid: str, secret: str = SECRET) -> str:
-    return URLSafeTimedSerializer(secret, salt="logr-session").dumps({"uid": uid})
+def session_for(app: FastAPI, uid: str, secret: str = SECRET) -> str:
+    """A signed cookie for a real server-side session of ``uid``."""
+    sid = auth.create_session(app.state.db_path, uid)
+    return URLSafeTimedSerializer(secret, salt="logr-session").dumps({"sid": sid})
 
 
 def test_session_cookie_roundtrip_and_tampering(oauth_app, monkeypatch):
     fake_providers(monkeypatch)
     sign_in(client_for(oauth_app))  # creates github:42
     c = client_for(oauth_app)
-    c.cookies.set(SESSION_COOKIE, session_for("github:42"))
+    c.cookies.set(SESSION_COOKIE, session_for(oauth_app, "github:42"))
     assert c.get("/t/whoami").json() == {"user": "github:42"}
-    c.cookies.set(SESSION_COOKIE, session_for("github:42")[:-2] + "zz")
+    c.cookies.set(SESSION_COOKIE, session_for(oauth_app, "github:42")[:-2] + "zz")
     assert c.get("/t/whoami").json() == {"user": None}
-    c.cookies.set(SESSION_COOKIE, session_for("github:42", secret="o" * 40))
+    c.cookies.set(SESSION_COOKIE, session_for(oauth_app, "github:42", secret="o" * 40))
     assert c.get("/t/whoami").json() == {"user": None}
     c.cookies.set(SESSION_COOKIE, "garbage")
     assert c.get("/t/whoami").json() == {"user": None}
@@ -424,14 +426,14 @@ def test_expired_session(oauth_app, monkeypatch):
     sign_in(client_for(oauth_app))
     real = time.time
     monkeypatch.setattr(time, "time", lambda: real() - SESSION_MAX_AGE - 60)
-    old = session_for("github:42")
+    old = session_for(oauth_app, "github:42")
     monkeypatch.setattr(time, "time", real)
     c = client_for(oauth_app)
     c.cookies.set(SESSION_COOKIE, old)
     assert c.get("/t/whoami").json() == {"user": None}
     # still valid just inside the window
     monkeypatch.setattr(time, "time", lambda: real() - SESSION_MAX_AGE + 60)
-    fresh_enough = session_for("github:42")
+    fresh_enough = session_for(oauth_app, "github:42")
     monkeypatch.setattr(time, "time", real)
     c.cookies.set(SESSION_COOKIE, fresh_enough)
     assert c.get("/t/whoami").json() == {"user": "github:42"}
@@ -479,3 +481,50 @@ def test_csrf(tmp_path):
     assert r.json() == {"detail": "missing X-Requested-With: logr header"}
     assert c.post("/t/write", headers={CSRF_HEADER: "other"}).status_code == 403
     assert c.post("/t/write", headers=CSRF).json() == {"ok": True}
+
+
+
+def test_logout_revokes_copied_cookie(oauth_app, monkeypatch):
+    """The Phase 4 gap: signing out must also kill copies of the cookie."""
+    fake_providers(monkeypatch)
+    c = client_for(oauth_app)
+    sign_in(c)
+    stolen = c.cookies.get(SESSION_COOKIE)
+    other = client_for(oauth_app)
+    other.cookies.set(SESSION_COOKIE, stolen)
+    assert other.get("/t/whoami").json() == {"user": "github:42"}
+    assert c.post("/api/auth/logout", headers=CSRF).status_code == 204
+    assert other.get("/t/whoami").json() == {"user": None}
+
+
+def test_logout_all_ends_every_session(oauth_app, monkeypatch):
+    fake_providers(monkeypatch)
+    laptop, phone = client_for(oauth_app), client_for(oauth_app)
+    sign_in(laptop)
+    sign_in(phone)
+    assert phone.get("/t/whoami").json() == {"user": "github:42"}
+    assert laptop.post("/api/auth/logout-all").status_code == 403  # CSRF
+    assert laptop.post("/api/auth/logout-all", headers=CSRF).status_code == 204
+    assert phone.get("/t/whoami").json() == {"user": None}
+    assert laptop.get("/t/whoami").json() == {"user": None}
+    assert client_for(oauth_app).post("/api/auth/logout-all", headers=CSRF).status_code == 401
+
+
+def test_old_uid_cookies_are_refused(oauth_app, monkeypatch):
+    fake_providers(monkeypatch)
+    sign_in(client_for(oauth_app))
+    c = client_for(oauth_app)
+    c.cookies.set(SESSION_COOKIE, URLSafeTimedSerializer(SECRET, salt="logr-session").dumps({"uid": "github:42"}))
+    assert c.get("/t/whoami").json() == {"user": None}
+
+
+def test_session_row_older_than_max_age_is_dropped(oauth_app, monkeypatch):
+    fake_providers(monkeypatch)
+    c = client_for(oauth_app)
+    sign_in(c)
+    db = sqlite3.connect(oauth_app.state.db_path)
+    db.execute("UPDATE sessions SET created_at = '2020-01-01T00:00:00Z'")
+    db.commit()
+    assert c.get("/t/whoami").json() == {"user": None}
+    assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+    db.close()

@@ -22,7 +22,8 @@ Two modes, chosen by `LOGR_AUTH`:
 | `GET /api/me` | — | `{"user": User \| null, "auth_mode": "local"\|"oauth", "providers": ["github", ...], "is_admin": bool}` |
 | `GET /api/auth/{provider}/login?next=/path` | — | 302 to the provider. It stores a random `state` (and `next`, which must be a relative path) in a short-lived signed cookie. Unknown or unconfigured provider → 404. |
 | `GET /api/auth/{provider}/callback?code=&state=` | — | Checks `state`, exchanges the code, fetches the profile, upserts the user, sets the session and returns 302 to `next` (default `/`). A bad state → 400. |
-| `POST /api/auth/logout` | — | 204 and clears the cookie |
+| `POST /api/auth/logout` | — | 204. Ends this session on the server, so copies of the cookie stop working too, and clears the cookie. |
+| `POST /api/auth/logout-all` | — | 204. Signed in only. Ends every session of the user (all devices) and clears the cookie. |
 
 `User` = `{"id": str, "provider": "local"|"github"|"google", "login": str, "name": str, "avatar_url": str|null}`
 
@@ -116,3 +117,30 @@ Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
 | `POST /api/notify/test` | signed in | `{"results": {"email": "ok" \| "<error>", ...}}` from `notify.send_test`. 400 if the user has no channel configured. |
 
 **Preferences.** Four new keys are set via the existing `PUT /api/prefs/{key}`: `notify_email`, `notify_telegram_chat`, `notify_discord_webhook` and `remind_offsets`. They are validated with `notify.validate_pref`, and an invalid value returns 400 with its message. `GET /api/prefs` masks any key in `searches.SECRET_PREF_KEYS` (currently the Discord webhook) using `notify.mask_secret`. A masked value is never written back: a `PUT` whose value equals the masked form returns 400 with `{"detail": "enter the full webhook URL"}`.
+
+## Adding hackathons and recommendations (Phase 6)
+Behaviour is defined in `logr/extract.py`, `logr/imports.py` and `logr/recommend.py`. All of these need a signed-in user.
+
+**Imports.** An *import* is a hackathon the user added, waiting for review. Creating one reads the text or page; confirming it saves a listing (source `linkedin`, `web` or `manual`) or adds its dates to an existing listing.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/extract/status` | — | `{"available", "reason", "hourly_limit", "used_last_hour"}`. When `available` is false, only `/imports/manual` works. |
+| `POST /api/imports` | `{"text"?, "url"?}` | 201 `ImportOut`. With `text`, the text is read (and `url` is only stored). With only `url`, that page is fetched once and read. A LinkedIn URL without text returns 400, because LinkedIn is never fetched. Errors: 400 (not a hackathon, empty, unreadable page), 429 (hourly AI limit), 503 (no API key on the server). |
+| `POST /api/imports/manual` | `{"title", "url"?, "deadline"?, "deadline_field"?}` | 201 `ImportOut`. No AI is used. `deadline` must include a timezone offset. |
+| `GET /api/imports?status=pending\|all` | — | `[ImportOut]`, newest first |
+| `GET /api/imports/{id}` | — | `ImportOut` or 404 |
+| `POST /api/imports/{id}/confirm` | `{"edits"?, "track"?, "attach_to"?}` | `{"uid", "listing": ListingOut}`. `edits` may change `title`, `url`, `organizer`, `mode`, `location`, `prize`, `themes`, `team_size_min`/`max` and the five date fields (UTC ISO). An edited date is no longer approximate. `track` is a status to start tracking with. `attach_to` (a uid) adds the dates and rounds to that listing instead; this is refused for Devpost and Unstop, whose detail refresh would overwrite them. Errors: 400 (already saved, no link, bad edit), 404. |
+| `DELETE /api/imports/{id}` | — | 204, or 404 if it isn't pending |
+
+`ImportOut` = `{"id", "status": "pending"|"saved"|"discarded", "created_at", "confidence": "high"|"medium"|"low", "warnings": [str], "evidence": {date_field: quote}, "notes", "candidate": Candidate, "saved_uid"}`.
+- `evidence` holds, for each date, the exact words of the post it was read from. A date whose words weren't found in the text has already been dropped, with a warning saying so.
+- `Candidate` has the `ListingOut` fields that exist before saving: `title`, `url`, `source`, `organizer`, `mode`, `location`, `prize`, `themes`, `team_size_min`/`max`, the five dates, `approx_fields` and `rounds`.
+
+**Recommendations**
+
+| Method & path | Response |
+|---|---|
+| `GET /api/recommendations?limit=10` (max 50) | `{"items": [{"listing": ListingOut, "score", "reasons": [str]}], "skills": [str], "history": int, "needs_skills": bool}` |
+
+Recommendations only include open hackathons that aren't already tracked under any copy of the merged listing. A new preference key, `skills` (comma-separated, at most 20 skills of at most 40 characters each), is set through `PUT /api/prefs/skills`.

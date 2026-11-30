@@ -55,6 +55,7 @@ function Preferences() {
   const { save, saving, saved, error } = useSaver();
   const zones = useMemo(() => listTimeZones(), []);
   const [luma, setLuma] = useState("");
+  const [skills, setSkills] = useState("");
   const [searches, setSearches] = useState<SavedSearch[] | null>(null);
   const lumaInit = useRef(false);
 
@@ -62,6 +63,7 @@ function Preferences() {
     if (prefs && !lumaInit.current) {
       lumaInit.current = true;
       setLuma(prefs.luma_near?.value ?? "");
+      setSkills(prefs.skills?.value ?? "");
     }
   }, [prefs]);
   useEffect(() => {
@@ -138,6 +140,32 @@ function Preferences() {
           <Saved show={saved === "luma_near"} />
         </form>
         <InlineError error={errFor("luma_near")} />
+      </Row>
+      <Row
+        label="Skills"
+        htmlFor="pref-skills"
+        help="What you like to build, separated by commas. Recommendations on Discover use this."
+      >
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save("skills", skills.trim() || null);
+          }}
+        >
+          <input
+            id="pref-skills"
+            className="field max-w-sm flex-1"
+            placeholder="AI, web3, healthcare"
+            value={skills}
+            onChange={(e) => setSkills(e.target.value)}
+          />
+          <button type="submit" className="btn-secondary" disabled={saving === "skills" || skills.trim() === (prefs.skills?.value ?? "")}>
+            Save
+          </button>
+          <Saved show={saved === "skills"} />
+        </form>
+        <InlineError error={errFor("skills")} />
       </Row>
       <Row label="Default search" htmlFor="pref-default" help="Applied to Discover when you haven't set any filters.">
         <div className="flex items-center gap-3">
@@ -317,6 +345,48 @@ function SyncPanel() {
   );
 }
 
+function SignOutEverywhere() {
+  const [state, setState] = useState<"idle" | "confirm" | "busy" | "error">("idle");
+  const [err, setErr] = useState<unknown>(null);
+  return (
+    <PageSection id="sessions-h" title="Sessions" className="mt-10">
+      <div className="card flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+        <p className="max-w-xl text-sm text-muted">
+          Signed in on another computer or phone you no longer use? This signs you out on every device, this one included.
+        </p>
+        {state === "confirm" ? (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn-secondary btn-sm text-warm"
+              onClick={async () => {
+                setState("busy");
+                try {
+                  await api.logoutAll();
+                  window.location.assign("/");
+                } catch (e) {
+                  setErr(e);
+                  setState("error");
+                }
+              }}
+            >
+              Sign out everywhere
+            </button>
+            <button type="button" className="btn-ghost btn-sm" onClick={() => setState("idle")}>
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button type="button" className="btn-secondary btn-sm" disabled={state === "busy"} onClick={() => setState("confirm")}>
+            Sign out everywhere…
+          </button>
+        )}
+      </div>
+      {state === "error" && <InlineError error={err} />}
+    </PageSection>
+  );
+}
+
 function Settings() {
   const { me } = useSession();
   return (
@@ -332,6 +402,7 @@ function Settings() {
         <>
           <NotifySettings className="mt-10" />
           <CalendarFeed className="mt-10" />
+          {me.auth_mode === "oauth" && <SignOutEverywhere />}
         </>
       )}
       <SyncPanel />

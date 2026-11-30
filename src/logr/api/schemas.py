@@ -245,3 +245,82 @@ class NotifyOut(BaseModel):
 
 class NotifyTestOut(BaseModel):
     results: dict[str, str]
+
+
+# --- Phase 6: imports and recommendations ---------------------------------------------
+
+
+class CandidateOut(BaseModel):
+    """A hackathon read from a post, before it's saved (no uid-based fields yet)."""
+    title: str
+    url: str
+    source: str
+    organizer: str | None
+    mode: Literal["online", "offline", "hybrid", "unknown"]
+    location: str | None
+    prize: str | None
+    themes: list[str]
+    team_size_min: int | None
+    team_size_max: int | None
+    registration_opens_at: UTCDateTime | None
+    registration_closes_at: UTCDateTime | None
+    submission_deadline: UTCDateTime | None
+    starts_at: UTCDateTime | None
+    ends_at: UTCDateTime | None
+    approx_fields: list[str]
+    rounds: list[RoundOut]
+
+
+class ImportOut(BaseModel):
+    id: int
+    status: Literal["pending", "saved", "discarded"]
+    created_at: UTCDateTime
+    confidence: Literal["high", "medium", "low"]
+    warnings: list[str]
+    evidence: dict[str, str]
+    notes: str | None
+    candidate: CandidateOut
+    saved_uid: str | None
+
+
+class ImportIn(BaseModel):
+    text: str | None = None
+    url: str | None = None
+
+
+class ManualIn(BaseModel):
+    title: str
+    url: str | None = None
+    deadline: datetime | None = None  # must carry a timezone
+    deadline_field: Literal["registration_closes_at", "submission_deadline", "starts_at"] = "registration_closes_at"
+
+
+class ConfirmIn(BaseModel):
+    edits: dict[str, Any] = {}
+    track: Status | None = None
+    attach_to: str | None = None
+
+
+class ConfirmOut(BaseModel):
+    uid: str
+    listing: ListingOut
+
+
+class ExtractStatusOut(BaseModel):
+    available: bool
+    reason: str | None
+    hourly_limit: int
+    used_last_hour: int
+
+
+class SuggestionOut(BaseModel):
+    listing: ListingOut
+    score: float
+    reasons: list[str]
+
+
+class RecommendationsOut(BaseModel):
+    items: list[SuggestionOut]
+    skills: list[str]
+    history: int
+    needs_skills: bool
