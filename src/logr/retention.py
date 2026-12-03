@@ -10,6 +10,10 @@
   changes and cache.
 - Sessions past their idle or absolute limit (``logr.accounts``); they no
   longer work, this only removes the rows.
+- Listings from sources turned off by ``LOGR_SOURCES`` that nobody tracks,
+  with their date changes and cache, at once: that's the takedown path when a
+  source asks Logr to stop (docs/SOURCES.md). Tracked ones stay, so their
+  users' reminders keep working.
 
 Runs after every scheduled sync, and as ``logr prune``.
 """
@@ -17,10 +21,14 @@ Runs after every scheduled sync, and as ``logr prune``.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from logr import accounts, migrations
+from logr.models import Source
+from logr.sources import CONNECTORS
+from logr.store import enabled_sources, source_enabled
 
 SENT_DAYS = 90
 ENRICH_DAYS = 30
@@ -34,10 +42,12 @@ class Pruned:
     listings: int = 0
     date_changes: int = 0
     sessions: int = 0
+    disabled_listings: int = 0  # from sources LOGR_SOURCES turns off (date changes counted above)
 
     @property
     def total(self) -> int:
-        return self.notify_sent + self.enrichments + self.listings + self.date_changes + self.sessions
+        return (self.notify_sent + self.enrichments + self.listings + self.date_changes + self.sessions
+                + self.disabled_listings)
 
 
 def _iso(dt: datetime) -> str:
@@ -50,8 +60,12 @@ def _ts(col: str) -> str:
     return f"replace({col}, '+00:00', 'Z')"
 
 
-def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False) -> Pruned:
+def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False,
+          enabled: Collection[Source] | None = None) -> Pruned:
+    """``enabled``: the enabled sources (default ``LOGR_SOURCES``)."""
     migrations.migrate(db)
+    enabled = enabled_sources() if enabled is None else enabled
+    off = [s.value for s in CONNECTORS if not source_enabled(s, enabled)]
     out = Pruned()
     sent_before = _iso(now - timedelta(days=SENT_DAYS))
     enrich_before = _iso(now - timedelta(days=ENRICH_DAYS))
@@ -77,6 +91,15 @@ def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False) -> Pr
         out.date_changes = sum(db.execute("DELETE FROM date_changes WHERE uid=?", (u,)).rowcount for u in gone)
         db.executemany("DELETE FROM enrichments WHERE uid=?", [(u,) for u in gone])
         db.executemany("DELETE FROM hackathons WHERE uid=?", [(u,) for u in gone])
+
+        taken_down = [r[0] for r in db.execute(
+            f"SELECT uid FROM hackathons WHERE source IN ({','.join('?' * len(off))})"
+            " AND uid NOT IN (SELECT uid FROM tracked)", off)] if off else []
+        out.disabled_listings = len(taken_down)
+        out.date_changes += sum(db.execute("DELETE FROM date_changes WHERE uid=?", (u,)).rowcount
+                                for u in taken_down)
+        db.executemany("DELETE FROM enrichments WHERE uid=?", [(u,) for u in taken_down])
+        db.executemany("DELETE FROM hackathons WHERE uid=?", [(u,) for u in taken_down])
 
         out.enrichments = db.execute(
             "DELETE FROM enrichments WHERE uid IN (SELECT uid FROM hackathons WHERE delisted_at IS NOT NULL"

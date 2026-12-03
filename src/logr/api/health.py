@@ -38,15 +38,22 @@ def _ago(td: timedelta) -> str:
     return f"{hours:.0f} hours" if hours >= 2 else f"{td.total_seconds() / 60:.0f} minutes"
 
 
-def check(db: sqlite3.Connection, now: datetime) -> dict[str, Any]:
+def check(store: Store, now: datetime) -> dict[str, Any]:
+    """Sources turned off by ``LOGR_SOURCES`` aren't synced, so they're left out:
+    they'd only ever look stale."""
+    db = store.db
     problems: list[str] = []
     sources = []
     for src, last_ok, last_any in db.execute(
             "SELECT source, MAX(CASE WHEN error IS NULL THEN finished_at END), MAX(started_at)"
             " FROM sync_runs GROUP BY source ORDER BY source"):
+        if not store.is_enabled(src):
+            continue
         sources.append({"source": src, "last_ok_at": _dt(last_ok), "last_run_at": _dt(last_any)})
     oks = [s["last_ok_at"] for s in sources if s["last_ok_at"]]
-    if not oks:
+    if not store.enabled:
+        pass  # LOGR_SOURCES=none: nothing is meant to sync
+    elif not oks:
         problems.append("no successful sync yet")
     elif now - max(oks) > SYNC_STALE:
         problems.append(f"no successful sync for {_ago(now - max(oks))}")
@@ -70,7 +77,7 @@ def health(request: Request) -> JSONResponse:
     try:
         store = Store(request.app.state.db_path)
         try:
-            body = check(store.db, now)
+            body = check(store, now)
         finally:
             store.close()
     except (sqlite3.Error, OSError, migrations.SchemaTooNew) as exc:

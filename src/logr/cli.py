@@ -31,7 +31,7 @@ from logr.scheduler import Scheduler, luma_scope, resolve_admins
 from logr.searches import LOCAL_USER, PREF_KEYS, SECRET_PREF_KEYS, Filter, Preferences, SavedSearches
 from logr.sources import CONNECTORS
 from logr.sources.luma import resolve_place
-from logr.store import Store
+from logr.store import Store, enabled_sources
 from logr.sync import SyncOptions, sync
 from logr.tracking import TERMINAL, Status, Tracked, Tracker, next_action
 
@@ -194,8 +194,24 @@ def _norm_name(name: str) -> str:
 # --- discovery ----------------------------------------------------------------
 
 
+def _only_enabled(sources: list[Source] | None, ctx: Ctx, verb: str) -> list[Source]:
+    """The sources a command may contact: those asked for (default: all), minus
+    the ones LOGR_SOURCES turns off. Naming only disabled ones is an error."""
+    wanted = sources or list(CONNECTORS)
+    off = [s.value for s in wanted if not ctx.store.is_enabled(s)]
+    left = [s for s in wanted if ctx.store.is_enabled(s)]
+    if off and sources:
+        msg = f"{', '.join(off)} {'is' if len(off) == 1 else 'are'} turned off (LOGR_SOURCES)"
+        if not left:
+            raise CliError(f"{msg}; not {verb}", 2)
+        print(f"note: {msg}; skipped", file=sys.stderr)
+    if not left:
+        raise CliError(f"every source is turned off (LOGR_SOURCES); nothing {verb}", 2)
+    return left
+
+
 def cmd_sync(args: argparse.Namespace, ctx: Ctx) -> int:
-    sources = [Source(s) for s in args.source] if args.source else None
+    sources = _only_enabled([Source(s) for s in args.source] if args.source else None, ctx, "synced")
     places = list(args.luma_near or [])
     try:
         for p in places:
@@ -370,6 +386,10 @@ def cmd_show(args: argparse.Namespace, ctx: Ctx) -> int:
     store = ctx.store
     h = store.get(args.uid)
     t = ctx.tracker.get(args.uid)
+    if h and t is None and not store.is_enabled(h.source):
+        print(f"{args.uid}: {h.source} is turned off (LOGR_SOURCES), so its listings aren't shown",
+              file=sys.stderr)
+        return 1
     if not h:
         if t is None:
             print(f"Not found: {args.uid}", file=sys.stderr)
@@ -656,7 +676,7 @@ def check_sources(sources: list[Source], http: Any = None) -> list[dict[str, Any
 
 
 def cmd_check_sources(args: argparse.Namespace, ctx: Ctx) -> int:
-    sources = [Source(s) for s in args.source] if args.source else list(CONNECTORS)
+    sources = _only_enabled([Source(s) for s in args.source] if args.source else None, ctx, "checked")
     rows = check_sources(sources)
 
     def pct(row: dict[str, Any], f: str) -> str:
@@ -744,7 +764,8 @@ def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
     print(f"{verb} {p.notify_sent} sent-notification records (> {retention.SENT_DAYS} days), "
           f"{p.enrichments} cached detail pages (delisted > {retention.ENRICH_DAYS} days), "
           f"{p.listings} listings delisted > {retention.LISTING_DAYS} days and untracked "
-          f"(+{p.date_changes} date changes), {p.sessions} expired sessions.")
+          f"(+{p.date_changes} date changes), {p.sessions} expired sessions, "
+          f"{p.disabled_listings} listings from sources turned off (LOGR_SOURCES) that nobody tracks.")
     return 0
 
 
@@ -791,9 +812,11 @@ def _label(uid: str, h: Hackathon | None) -> str:
 
 def cmd_track(args: argparse.Namespace, ctx: Ctx) -> int:
     h = ctx.store.get(args.uid)
+    existing = ctx.tracker.get(args.uid)
+    if h is not None and existing is None and not ctx.store.is_enabled(h.source):
+        raise CliError(f"{args.uid}: {h.source} is turned off (LOGR_SOURCES), so its listings can't be tracked")
     if h is None:
         raise CliError(f"no hackathon {args.uid!r} in the database (see `logr list -v` for uids)")
-    existing = ctx.tracker.get(args.uid)
     if existing:
         print(f"Already tracking {_label(args.uid, h)} — status: {existing.status}")
         if args.status and Status(args.status) != existing.status:
@@ -1239,6 +1262,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    try:
+        enabled_sources()  # a typo in LOGR_SOURCES stops every command, before anything is shown
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     store = Store(args.db)
     try:
         return args.fn(args, Ctx(args, store))

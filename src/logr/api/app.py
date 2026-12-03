@@ -19,6 +19,7 @@ from logr import auth as auth_mod
 from logr import limits
 from logr.auth import AuthConfig
 from logr.notify import NotifierConfig
+from logr.store import enabled_sources
 
 from . import account, admin, feeds, hackathons, health, searches, sync, tracking
 from .deps import csrf
@@ -45,6 +46,7 @@ def create_app(
 ) -> FastAPI:
     config = auth if auth is not None else AuthConfig.from_env()
     notifier_config = notifier if notifier is not None else NotifierConfig.from_env()
+    enabled_sources()  # an unknown name in LOGR_SOURCES stops the server here (ValueError)
     # CSRF is an app-wide dependency so it covers every router, auth's included.
     app = FastAPI(title="Logr", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json",
                   dependencies=[Depends(csrf)])

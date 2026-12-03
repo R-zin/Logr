@@ -472,12 +472,13 @@ def health_messages(store: Store, now: datetime) -> list[Message]:
                     text=f"The latest {source} sync{when} found far fewer listings with:\n{lines}\n\n"
                          "The source has probably changed its pages or API, and Logr is losing these "
                          "fields. Listings are still synced, but deadlines may be missing."))
-    ok_times = [
+    ok_times = [  # sources turned off (LOGR_SOURCES) aren't synced, so they don't count
         _parse_dt(row[0]) for row in store.db.execute(
-            "SELECT r.finished_at FROM sync_runs r JOIN (SELECT MAX(id) id FROM sync_runs"
+            "SELECT r.finished_at, r.source FROM sync_runs r JOIN (SELECT MAX(id) id FROM sync_runs"
             " WHERE error IS NULL AND finished_at IS NOT NULL GROUP BY source) m ON r.id = m.id")
+        if store.is_enabled(row[1])
     ]
-    any_runs = store.db.execute("SELECT 1 FROM sync_runs LIMIT 1").fetchone() is not None
+    any_runs = any(store.is_enabled(r[0]) for r in store.db.execute("SELECT DISTINCT source FROM sync_runs"))
     if any_runs and not any(t >= now - STALE_AFTER for t in ok_times):
         last = max(ok_times) if ok_times else None
         detail = f"The last successful sync finished {_fmt_long(last, UTC)}." if last else \
