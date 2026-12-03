@@ -125,14 +125,17 @@ export function useCurrentPath(): string {
 }
 
 export function SignInButtons({ compact = false }: { compact?: boolean }) {
-  const { me } = useSession();
+  const { me, invite } = useSession();
   const next = useCurrentPath();
   if (!me || me.auth_mode !== "oauth") return null;
   if (!me.providers.length) return <span className="text-xs text-muted">No sign-in providers configured</span>;
   return (
     <div className="flex flex-wrap items-center gap-2">
+      {!compact && invite && me.signup === "invite" && (
+        <span className="basis-full text-xs text-good">Invite applied: sign in to create your account.</span>
+      )}
       {me.providers.map((p) => (
-        <a key={p} href={api.loginUrl(p, next)} className={cx("btn-secondary", compact && "btn-sm")}>
+        <a key={p} href={api.loginUrl(p, next, invite)} className={cx("btn-secondary", compact && "btn-sm")}>
           {p === "github" ? <IconGitHub /> : p === "google" ? <IconGoogle /> : null}
           {compact ? (p === "github" ? "GitHub" : p === "google" ? "Google" : p) : `Sign in with ${p === "github" ? "GitHub" : p === "google" ? "Google" : p}`}
         </a>

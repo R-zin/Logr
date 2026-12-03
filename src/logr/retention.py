@@ -8,6 +8,8 @@
 - Detail-page cache (``enrichments``) of listings delisted ``ENRICH_DAYS`` ago.
 - Listings delisted ``LISTING_DAYS`` ago that nobody tracks, with their date
   changes and cache.
+- Sessions past their idle or absolute limit (``logr.accounts``); they no
+  longer work, this only removes the rows.
 
 Runs after every scheduled sync, and as ``logr prune``.
 """
@@ -18,7 +20,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from logr import migrations
+from logr import accounts, migrations
 
 SENT_DAYS = 90
 ENRICH_DAYS = 30
@@ -31,10 +33,11 @@ class Pruned:
     enrichments: int = 0
     listings: int = 0
     date_changes: int = 0
+    sessions: int = 0
 
     @property
     def total(self) -> int:
-        return self.notify_sent + self.enrichments + self.listings + self.date_changes
+        return self.notify_sent + self.enrichments + self.listings + self.date_changes + self.sessions
 
 
 def _iso(dt: datetime) -> str:
@@ -78,6 +81,10 @@ def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False) -> Pr
         out.enrichments = db.execute(
             "DELETE FROM enrichments WHERE uid IN (SELECT uid FROM hackathons WHERE delisted_at IS NOT NULL"
             f" AND {_ts('delisted_at')} < ?)", (enrich_before,)).rowcount
+
+        dead = accounts.expired_sessions(db, now)
+        out.sessions = len(dead)
+        db.executemany("DELETE FROM sessions WHERE id=?", [(i,) for i in dead])
         if dry_run:
             db.rollback()
         else:

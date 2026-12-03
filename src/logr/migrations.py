@@ -231,9 +231,68 @@ def _sync_coverage(db: sqlite3.Connection) -> None:
 
 COVERAGE_FIELDS = ("deadline", "location", "prize")
 
+_ACCOUNTS = """
+-- one row per signed-in browser; the cookie holds a random token and only its
+-- SHA-256 is stored, so a copy of the database can't be used to sign in
+CREATE TABLE sessions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash   TEXT NOT NULL UNIQUE,
+    user_id      TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    user_agent   TEXT
+);
+CREATE INDEX ix_sessions_user ON sessions(user_id);
+
+-- single-use sign-up codes (LOGR_SIGNUP=invite); only the hash is stored
+CREATE TABLE invites (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_hash  TEXT NOT NULL UNIQUE,
+    note       TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    used_by    TEXT,
+    used_at    TEXT
+);
+
+ALTER TABLE users ADD COLUMN disabled_at TEXT;
+"""
+
+_EMAIL = """
+-- reminder email addresses a user has proved they own (logr.emailconfirm);
+-- token_hash is set while a confirmation link is outstanding
+CREATE TABLE email_addresses (
+    user_id          TEXT NOT NULL,
+    address          TEXT NOT NULL,
+    token_hash       TEXT UNIQUE,
+    token_created_at TEXT,
+    confirmed_at     TEXT,
+    bounced_at       TEXT,
+    PRIMARY KEY (user_id, address)
+);
+
+-- 1 for a stage marked done without sending (tracked too late for it); the
+-- daily message cap counts only real deliveries
+ALTER TABLE notify_sent ADD COLUMN suppressed INTEGER NOT NULL DEFAULT 0;
+"""
+
+
+def _accounts(db: sqlite3.Connection) -> None:
+    for stmt in statements(_ACCOUNTS):
+        db.execute(stmt)
+
+
+def _email(db: sqlite3.Connection) -> None:
+    for stmt in statements(_EMAIL):
+        db.execute(stmt)
+
+
 STEPS: list[Migration] = [
     Migration(1, "baseline: every table as of Phase 6", _baseline),
     Migration(2, "sync_runs: field coverage (drift detection)", _sync_coverage),
+    Migration(3, "accounts: server-side sessions, invites, disabled users", _accounts),
+    Migration(4, "email: confirmed reminder addresses, bounces; deliveries apart from skipped stages", _email),
 ]
 
 # Tables holding one user's data, keyed by ``user_id`` (``users`` by ``id``):
@@ -241,6 +300,7 @@ STEPS: list[Migration] = [
 USER_TABLES = (
     "tracked", "tracked_status_history", "tracked_team", "tracked_checklist",
     "saved_searches", "preferences", "feed_tokens", "notify_sent", "notify_state", "notify_retry",
+    "sessions", "email_addresses",
 )
 
 

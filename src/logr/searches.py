@@ -17,7 +17,7 @@ from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from logr import migrations
+from logr import limits, migrations
 from logr.models import Hackathon, Mode, Source
 
 LOCAL_USER = "local"
@@ -413,6 +413,10 @@ class SavedSearches:
                 f"invalid search name {name!r}: use 1-40 letters, digits, '-' or '_', "
                 "starting with a letter or digit")
         blob = json.dumps(f.to_dict(), sort_keys=True, ensure_ascii=False)
+        limits.check_text("the search", blob, limits.FILTER_CHARS)
+        if self.get(key) is None:
+            n = self.db.execute("SELECT COUNT(*) FROM saved_searches WHERE user_id=?", (self.user_id,)).fetchone()[0]
+            limits.check_count(n, limits.SEARCHES_MAX, "saved searches (delete one first)")
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO saved_searches (user_id, name, filter, updated_at) VALUES (?,?,?,?)",

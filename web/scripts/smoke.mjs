@@ -10,9 +10,18 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 page.setDefaultTimeout(10_000); // a broken page should fail fast, not hang for 30s
 const problems = [];
-page.on("console", (m) => m.type() === "error" && problems.push("console: " + m.text()));
+// "status path" of an error response a check provokes on purpose
+let expected = null;
+const isExpected = (status, url) => expected === `${status} ${new URL(url).pathname}`;
+page.on("console", (m) => {
+  if (m.type() !== "error") return;
+  const at = m.location()?.url;
+  const status = Number(/status of (\d{3})/.exec(m.text())?.[1]);
+  if (!(at && status && isExpected(status, at))) problems.push("console: " + m.text());
+});
 page.on("response", (r) => {
-  if (r.url().includes("/api/") && r.status() >= 400) problems.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()}`);
+  if (r.url().includes("/api/") && r.status() >= 400 && !isExpected(r.status(), r.url()))
+    problems.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()}`);
 });
 let failed = 0;
 async function check(name, path, test) {
@@ -20,7 +29,7 @@ async function check(name, path, test) {
     await page.goto(B + path);
     await page.waitForLoadState("networkidle");
     const text = await page.locator("main").innerText();
-    if (!test(text)) throw new Error("expected content missing");
+    if (!(await test(text))) throw new Error("expected content missing");
     console.log("ok  ", name);
   } catch (e) {
     failed++;
@@ -31,7 +40,19 @@ await check("discover", "/?no_prefs=1", (t) => /\d+ hackathons?/.test(t));
 await check("my hackathons", "/mine/", (t) => /Pipeline|not tracking|Track/i.test(t));
 await check("calendar", "/calendar/", (t) => /Mon|Tue/.test(t));
 await check("saved searches", "/searches/", (t) => t.length > 0);
-await check("settings", "/settings/", (t) => /sync|timezone/i.test(t));
+await check("settings", "/settings/", (t) => /sync|timezone/i.test(t) && /Download your data/.test(t));
+await check("admin", "/admin/", (t) => /Admin/.test(t) && /Sync/.test(t));
+await check("refused sign-in notice", "/?login_error=invite_required&no_prefs=1",
+  (t) => /invite-only/.test(t) && !page.url().includes("login_error"));
+await check("email confirmation, bad link", "/confirm-email/?token=not-a-real-token", async (t) => {
+  if (page.url().includes("token=") || !/Press Confirm/.test(t)) return false;
+  expected = "400 /api/email/confirm";
+  await page.getByRole("button", { name: "Confirm" }).click();
+  const shown = await page.getByText(/unknown, already used or expired/).waitFor().then(() => true, () => false);
+  await page.waitForLoadState("networkidle");
+  expected = null;
+  return shown;
+});
 const first = await (await fetch(B + "/api/hackathons?limit=1&no_prefs=1")).json();
 if (first.items?.length) {
   await check("detail", "/hackathon/?uid=" + encodeURIComponent(first.items[0].uid), (t) => t.includes(first.items[0].title));

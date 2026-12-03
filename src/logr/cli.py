@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logr import ics, locks, migrations, notify, retention, userdata
+from logr import accounts, ics, limits, locks, migrations, notify, retention, userdata
 from logr.dedupe import Listing, group
 from logr.models import Hackathon, Mode, Source, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
@@ -559,7 +559,11 @@ def cmd_notify(args: argparse.Namespace, ctx: Ctx) -> int:
     for f in rep.failed:
         print(f"  ✗ {f}")
     for s in rep.skipped_unconfigured:
-        print(f"  - not configured on this server: {s}")
+        print(f"  - skipped: {s}")
+    for b in rep.bounced:
+        print(f"  ✗ bounced, email stopped until confirmed again: {b}")
+    for u in rep.capped:
+        print(f"  - {u}: reached {notify.DAILY_CAP} messages in 24 hours; the rest waits")
     return 1 if rep.failed else 0
 
 
@@ -673,13 +677,74 @@ def cmd_check_sources(args: argparse.Namespace, ctx: Ctx) -> int:
     return 1 if any(r["error"] for r in rows) else 0
 
 
+# --- accounts (oauth mode): invites and users ----------------------------------
+
+
+def _day(d: datetime | None) -> str:
+    return d.strftime("%Y-%m-%d %H:%M") if d else "—"
+
+
+def cmd_invite_create(args: argparse.Namespace, ctx: Ctx) -> int:
+    try:
+        invite, code = accounts.create_invite(ctx.store.db, "cli", note=args.note, days=args.days)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    base = (os.environ.get("LOGR_BASE_URL") or "http://127.0.0.1:8000").rstrip("/")
+    print(f"Invite #{invite.id}, single use, valid until {_day(invite.expires_at)} UTC:")
+    print(f"  {base}/?invite={code}")
+    print("The code is shown only now.", file=sys.stderr)
+    return 0
+
+
+def cmd_invite_ls(args: argparse.Namespace, ctx: Ctx) -> int:
+    rows = accounts.invites(ctx.store.db)
+    if not rows:
+        print("No invites. Create one with `logr invite create`.")
+        return 0
+    now = accounts.utcnow()
+    for i in rows:
+        who = f"used by {i.used_by} {_day(i.used_at)}" if i.used_by else f"expires {_day(i.expires_at)}"
+        note = f"  {i.note}" if i.note else ""
+        print(f"  #{i.id:<4} {i.status(now):<8} {who}  (by {i.created_by}){note}")
+    return 0
+
+
+def cmd_invite_rm(args: argparse.Namespace, ctx: Ctx) -> int:
+    if not accounts.delete_invite(ctx.store.db, args.id):
+        print(f"error: no invite #{args.id}", file=sys.stderr)
+        return 1
+    print(f"Deleted invite #{args.id}.")
+    return 0
+
+
+def cmd_users_ls(args: argparse.Namespace, ctx: Ctx) -> int:
+    rows = accounts.list_users(ctx.store.db)
+    if not rows:
+        print("No accounts yet (local mode has none; in oauth mode they appear at first sign-in).")
+        return 0
+    width = max(len(u.id) for u in rows)
+    for u in rows:
+        state = f"disabled {_day(u.disabled_at)}" if u.disabled_at else f"last sign-in {_day(u.last_login_at)}"
+        print(f"  {u.id:<{width}}  @{u.login:<16} {u.tracked:>3} tracked  {u.sessions:>2} sessions  {state}")
+    return 0
+
+
+def cmd_users_disable(args: argparse.Namespace, ctx: Ctx) -> int:
+    if not accounts.set_disabled(ctx.store.db, args.user_id, args.disable):
+        print(f"error: no user {args.user_id}", file=sys.stderr)
+        return 1
+    print(f"Disabled {args.user_id} and ended all their sessions." if args.disable else f"Enabled {args.user_id}.")
+    return 0
+
+
 def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
     p = retention.prune(ctx.store.db, utcnow(), dry_run=args.dry_run)
     verb = "Would remove" if args.dry_run else "Removed"
     print(f"{verb} {p.notify_sent} sent-notification records (> {retention.SENT_DAYS} days), "
           f"{p.enrichments} cached detail pages (delisted > {retention.ENRICH_DAYS} days), "
           f"{p.listings} listings delisted > {retention.LISTING_DAYS} days and untracked "
-          f"(+{p.date_changes} date changes).")
+          f"(+{p.date_changes} date changes), {p.sessions} expired sessions.")
     return 0
 
 
@@ -1068,6 +1133,26 @@ def build_parser() -> argparse.ArgumentParser:
     cs.add_argument("--format", choices=["text", "markdown"], default="text")
     cs.set_defaults(fn=cmd_check_sources)
 
+    iv = sub.add_parser("invite", help="invite codes for new accounts (LOGR_SIGNUP=invite)")
+    ivs = iv.add_subparsers(dest="invite_cmd", required=True)
+    ic = ivs.add_parser("create", help="make a single-use invite link")
+    ic.add_argument("--note", default="", help="who it's for (shown to admins)")
+    ic.add_argument("--days", type=int, default=accounts.INVITE_DAYS, help="valid for (default 14, max 90)")
+    ic.set_defaults(fn=cmd_invite_create)
+    ivs.add_parser("ls", help="list invites").set_defaults(fn=cmd_invite_ls)
+    ir = ivs.add_parser("rm", help="delete an invite")
+    ir.add_argument("id", type=int)
+    ir.set_defaults(fn=cmd_invite_rm)
+
+    us = sub.add_parser("users", help="accounts (oauth mode): ls, disable, enable")
+    uss = us.add_subparsers(dest="users_cmd", required=True)
+    uss.add_parser("ls", help="list accounts").set_defaults(fn=cmd_users_ls)
+    for name, disable, help_ in (("disable", True, "sign a user out everywhere and refuse their sign-ins"),
+                                 ("enable", False, "let a disabled user sign in again")):
+        p_ = uss.add_parser(name, help=help_)
+        p_.add_argument("user_id", help="e.g. github:12345 (see `logr users ls`)")
+        p_.set_defaults(fn=cmd_users_disable, disable=disable)
+
     pn = sub.add_parser("prune", help="delete old data (also runs after every scheduled sync)")
     pn.add_argument("--dry-run", action="store_true", help="only say what would be removed")
     pn.set_defaults(fn=cmd_prune)
@@ -1160,6 +1245,9 @@ def main(argv: list[str] | None = None) -> int:
     except CliError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return exc.code
+    except limits.LimitReached as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     finally:
         store.close()
 

@@ -19,8 +19,10 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logr import migrations
+from logr import migrations, notify
+from logr.searches import PREF_KEYS
 from logr.tracking import Status
 
 FORMAT = "logr-export"
@@ -68,8 +70,12 @@ def export_user(db: sqlite3.Connection, user_id: str) -> dict[str, Any]:
                       (user_id,)).fetchone()
     user = dict(zip(("provider", "login", "name", "avatar_url", "created_at"), tuple(prof), strict=True)) \
         if prof else None
+    # For the user to see, not imported: an address is confirmed again on the new server.
+    emails = [dict(zip(("address", "confirmed_at", "bounced_at"), tuple(r), strict=True)) for r in db.execute(
+        "SELECT address, confirmed_at, bounced_at FROM email_addresses WHERE user_id=? ORDER BY address", (user_id,))]
     return {"format": FORMAT, "version": VERSION, "schema_version": migrations.version(db),
-            "exported_at": _now_iso(), "user_id": user_id, "user": user, "tables": tables}
+            "exported_at": _now_iso(), "user_id": user_id, "user": user, "tables": tables,
+            "email_addresses": emails}
 
 
 # --- import ------------------------------------------------------------------
@@ -99,7 +105,30 @@ def _validate(db: sqlite3.Connection, data: Any) -> dict[str, list[dict[str, Any
                 v = r.get(col)
                 if v is not None and v not in statuses:
                     raise BadExport(f"{t}[{i}].{col}: unknown status {v!r}")
+            if t == "preferences":
+                _check_pref(i, r)
     return tables
+
+
+def _check_pref(i: int, row: dict[str, Any]) -> None:
+    """A preference must be one Logr knows, with a value the CLI or dashboard
+    would have accepted: an export is a file anyone can edit, and some values
+    are where the server sends messages."""
+    key, value = row.get("key"), row.get("value")
+    if key not in PREF_KEYS:
+        raise BadExport(f"preferences[{i}]: unknown preference {key!r}")
+    if not isinstance(value, str):
+        raise BadExport(f"preferences[{i}]: {key} must be text")
+    if key in notify.VALIDATED_PREF_KEYS:
+        try:
+            row["value"] = notify.validate_pref(key, value)
+        except ValueError as e:
+            raise BadExport(f"preferences[{i}]: {e}") from None
+    elif key == "tz":
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise BadExport(f"preferences[{i}]: unknown timezone {value!r}") from None
 
 
 def _counts(db: sqlite3.Connection, user_id: str, tables: tuple[str, ...]) -> dict[str, int]:
@@ -149,7 +178,8 @@ def import_user(db: sqlite3.Connection, data: Any, user_id: str, *, replace: boo
 
 def delete_user(db: sqlite3.Connection, user_id: str) -> dict[str, int]:
     """Delete every row of ``user_id`` (all of ``migrations.USER_TABLES`` and the
-    ``users`` row) in one transaction; return rows deleted per table."""
+    ``users`` row) in one transaction; return rows deleted per table. Invites
+    the user created or used are kept for the admin's records, without the id."""
     migrations.migrate(db)
     if db.in_transaction:
         db.commit()
@@ -158,6 +188,8 @@ def delete_user(db: sqlite3.Connection, user_id: str) -> dict[str, int]:
         out = {t: db.execute(f"DELETE FROM {t} WHERE user_id=?", (user_id,)).rowcount
                for t in migrations.USER_TABLES}
         out["users"] = db.execute("DELETE FROM users WHERE id=?", (user_id,)).rowcount
+        db.execute("UPDATE invites SET used_by='(deleted)' WHERE used_by=?", (user_id,))
+        db.execute("UPDATE invites SET created_by='(deleted)' WHERE created_by=?", (user_id,))
         db.commit()
     except BaseException:
         db.rollback()

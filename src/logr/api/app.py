@@ -4,21 +4,25 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
 from starlette.routing import Match, Mount
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from logr import auth as auth_mod
+from logr import limits
 from logr.auth import AuthConfig
 from logr.notify import NotifierConfig
 
-from . import account, feeds, hackathons, health, searches, sync, tracking
+from . import account, admin, feeds, hackathons, health, searches, sync, tracking
 from .deps import csrf
+from .ratelimit import RateLimiter, RateLimitMiddleware
 
 
 class _StaticMount(Mount):
@@ -47,7 +51,13 @@ def create_app(
     app.state.db_path = str(db_path)
     app.state.auth = config
     app.state.notifier = notifier_config
+    app.state.limiter = RateLimiter()
+    app.add_middleware(RateLimitMiddleware, limiter=app.state.limiter)
     auth_mod.ensure_users_table(str(db_path))
+
+    @app.exception_handler(limits.LimitReached)
+    def _limit_reached(request: Request, exc: limits.LimitReached) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
 
     app.include_router(auth_mod.router)
     app.include_router(hackathons.router)
@@ -56,6 +66,7 @@ def create_app(
     app.include_router(sync.router)
     app.include_router(feeds.router)
     app.include_router(account.router)
+    app.include_router(admin.router)
     app.include_router(health.router)
 
     if static_dir is not None and Path(static_dir).is_dir():
@@ -65,8 +76,8 @@ def create_app(
 
 
 # Query parameters that are credentials: the calendar-feed token (polled by
-# calendar apps for months) and the one-time OAuth code.
-_SECRET_PARAMS = re.compile(r"([?&](?:token|code)=)[^&#\s]*")
+# calendar apps for months), the one-time OAuth code, and invite codes.
+_SECRET_PARAMS = re.compile(r"([?&](?:token|code|invite)=)[^&#\s]*")
 
 
 class RedactSecrets(logging.Filter):
@@ -90,8 +101,17 @@ def log_config() -> dict[str, Any]:
     return cfg
 
 
+def trusted_proxies(env: dict[str, str] | None = None) -> str:
+    """Addresses whose X-Forwarded-For uvicorn believes (``LOGR_TRUSTED_PROXIES``,
+    comma-separated IPs or CIDRs). Default: loopback, i.e. a reverse proxy on the
+    same machine; a remote client can't connect from there."""
+    env = env if env is not None else dict(os.environ)
+    return (env.get("LOGR_TRUSTED_PROXIES") or "").strip() or "127.0.0.1,::1"
+
+
 def run(db_path: str | Path, host: str = "127.0.0.1", port: int = 8000,
         static_dir: str | Path | None = None) -> None:
     import uvicorn
 
-    uvicorn.run(create_app(db_path, static_dir=static_dir), host=host, port=port, log_config=log_config())
+    uvicorn.run(create_app(db_path, static_dir=static_dir), host=host, port=port, log_config=log_config(),
+                proxy_headers=True, forwarded_allow_ips=trusted_proxies())

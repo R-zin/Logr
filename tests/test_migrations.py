@@ -15,7 +15,7 @@ from logr.tracking import Tracker
 TABLES = {
     "hackathons", "date_changes", "enrichments", "sync_runs", "users", "tracked", "tracked_status_history",
     "tracked_team", "tracked_checklist", "saved_searches", "preferences", "feed_tokens", "notify_sent",
-    "notify_state", "notify_retry", "scheduler_state", "locks",
+    "notify_state", "notify_retry", "scheduler_state", "locks", "sessions", "invites", "email_addresses",
 }
 
 
@@ -110,3 +110,32 @@ def test_statements_ignore_semicolons_in_comments():
     assert list(migrations.statements(sql)) == ["CREATE TABLE a (x TEXT -- one; two\n);"]
     with pytest.raises(ValueError):
         list(migrations.statements("CREATE TABLE b (x"))
+
+
+def test_v2_database_with_users_upgrades_to_sessions(tmp_path, monkeypatch):
+    # A Phase 6 database: its users keep their rows and become enabled accounts.
+    db = sqlite3.connect(tmp_path / "v2.db")
+    monkeypatch.setattr(migrations, "STEPS", migrations.STEPS[:2])
+    migrations.migrate(db)
+    db.execute("INSERT INTO users (id, provider, login, name, created_at) VALUES ('github:1','github','a','A','t')")
+    db.commit()
+    monkeypatch.undo()
+    assert migrations.migrate(db) == [3, 4]
+    assert db.execute("SELECT id, disabled_at FROM users").fetchall() == [("github:1", None)]
+    assert {"sessions", "invites"} <= tables(db)
+
+
+def test_v3_database_upgrades_to_email_confirmation(tmp_path, monkeypatch):
+    # A database that already ran step 3 (accounts) gets step 4 on its own;
+    # rows already in notify_sent were real deliveries.
+    db = sqlite3.connect(tmp_path / "v3.db")
+    monkeypatch.setattr(migrations, "STEPS", migrations.STEPS[:3])
+    migrations.migrate(db)
+    assert "email_addresses" not in tables(db)
+    db.execute("INSERT INTO notify_sent (user_id, key, channel, sent_at)"
+               " VALUES ('u','k','email','2026-01-01T00:00:00Z')")
+    db.commit()
+    monkeypatch.undo()
+    assert migrations.migrate(db) == [4]
+    assert "email_addresses" in tables(db)
+    assert db.execute("SELECT suppressed FROM notify_sent").fetchall() == [(0,)]

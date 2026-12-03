@@ -261,6 +261,13 @@ The LLM extractor comes last on purpose. It has the highest abuse and cost risk,
 - **Sign-up policy.** `LOGR_SIGNUP=invite|allowlist|open|closed`. Start with `invite`: an admin creates invite codes, which become workspace invites in Phase 9.
 - **Admin page.** Lists users and sync health. An admin can disable a user, which revokes all their sessions.
 
+**Status of 7.1 (3 Dec 2026): done.** Every behaviour has a test, and 17 deliberately broken versions of the code (logout keeping the session, no idle or absolute limit, no new token at sign-in, reusable or never-expiring invites, disabled users signing in, unverified Google emails counting, ending another user's session, tokens stored raw, and others) each made a test fail. The flaw that motivated it is proven: on the old code a copied cookie still worked after logout (`test_reveals_bug_a_copied_session_cookie_still_works_after_logout`). A browser test (`web/scripts/e2e-oauth.mjs`, run in CI against a real server with a fake GitHub) covers sign-in, invites, the session list and disabling. Where the work differs from the plan above:
+- Sessions also end 90 days after sign-in however much they're used, and `last_seen_at` is written at most every 10 minutes, not on every request.
+- `allowlist` matches user ids, Google emails the provider marks verified, and `@domain`; GitHub logins aren't accepted because they can be renamed and re-registered.
+- Admins (`LOGR_ADMINS`) can't be disabled from the dashboard, and nobody can disable themselves.
+- Invites the deleted user created or used keep their record with the id replaced by `(deleted)`.
+- The Admin page also has the sync table, which moved out of Settings into a shared component.
+
 **7.2 Abuse limits**
 - **Email.** Logr sends nothing to an address until the user clicks a confirmation link.
 - **Outgoing messages.**
@@ -272,6 +279,12 @@ The LLM extractor comes last on purpose. It has the highest abuse and cost risk,
   - Tighter limits on login callbacks, test sends, ingestion and invites.
   - `X-Forwarded-For` is only trusted from `LOGR_TRUSTED_PROXIES`.
 - **Size limits per user.** Note length, number of to-dos, saved searches, workspaces, and members per workspace.
+
+Status of 7.2: done. Deviations and notes:
+- The test-send limit is per user, and the sign-in limit (30 per 10 minutes) per address; there's no ingestion endpoint yet, so no limit for it. Workspace limits wait for Phase 9's workspaces; teammates per tracked hackathon are capped at 50.
+- Confirmation is a table of addresses per user (schema v4), not a flag on the pref, so switching back to an address confirmed earlier needs no new link. The link page asks for a click (a POST) so mail scanners that open links don't confirm.
+- The daily cap counts deliveries only: stages skipped because a hackathon was tracked late were stored like sends before, and are now marked `suppressed` so they don't count.
+- Found on the way: imported preferences weren't validated, so an import could set a Discord webhook to any URL and the server would POST to it (a request-forgery hole). Imports now check every preference, and the sender checks destinations again before using them.
 
 **7.3 Web security**
 - **Headers.** HSTS, `frame-ancestors 'none'`, `Referrer-Policy` and `Permissions-Policy`. Cookies are Secure, HttpOnly and SameSite=Lax. CSRF protection already exists.

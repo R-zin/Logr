@@ -123,6 +123,12 @@ jobs:
       - name: Smoke test
         working-directory: web
         run: node scripts/smoke.mjs http://127.0.0.1:8000
-      - name: Server log
+      - name: OAuth flows (fake GitHub; sign-in, invites, sessions, disabling)
+        run: |
+          cp demo.db oauth.db
+          python scripts/e2e_oauth_server.py oauth.db web/out 8001 > oauth.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8001/api/me && break; sleep 0.5; done
+          cd web && node scripts/e2e-oauth.mjs http://127.0.0.1:8001
+      - name: Server logs
         if: always()
-        run: cat serve.log
+        run: cat serve.log oauth.log 2>/dev/null || true

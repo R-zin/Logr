@@ -52,6 +52,12 @@ so even if two processes run the scheduler, each job runs once at a time.
   what would go).
 - Upgrades migrate the database on first open. Take a backup first; an older
   Logr refuses a database a newer one has migrated.
+- Upgrading from Phase 6 or earlier signs everyone out once: sessions moved
+  from signed cookies to the database (schema v3).
+- Upgrading to schema v4 (Phase 7.2): reminder emails go only to confirmed
+  addresses. Users who had set `notify_email` see "Not confirmed" in Settings
+  and get no email reminders until they send themselves a link and open it.
+  The single user of local mode (`LOGR_AUTH=local`) is exempt.
 
 ## systemd
 
@@ -100,6 +106,13 @@ journalctl -u logr -f
 Put a TLS-terminating reverse proxy (Caddy, nginx) in front if the server is
 reachable from the internet; calendar apps fetch the feed from their own servers,
 so a feed for Google Calendar must be reachable publicly over HTTPS.
+
+Rate limits key on the client's address. Logr takes it from `X-Forwarded-For`
+only on connections from `LOGR_TRUSTED_PROXIES` (default: the same machine), so
+a proxy on another host or in another container must be listed there, and
+clients can't pick an address by sending the header themselves. The proxy must
+set the header, overwriting any the client sent (Caddy and nginx's
+`proxy_set_header X-Forwarded-For $remote_addr` do).
 
 ## Alternative: cron
 
@@ -166,7 +179,8 @@ are preferences (`logr prefs set ...`, or the dashboard's Settings page).
 | `LOGR_DB` | Path of the SQLite database (default `~/.local/share/logr/logr.db`; `--db` overrides). |
 | `LOGR_TZ` | Display timezone for the CLI (IANA name, e.g. `Asia/Kolkata`). Reminder texts use each user's `tz` pref, else UTC. |
 | `LOGR_LUMA_NEAR` | `;`-separated Luma places to search when syncing (overrides the `luma_near` pref). |
-| `LOGR_BASE_URL` | Public URL of the web server, e.g. `https://logr.example.org`. Used for the calendar feed URL (`logr feed-url`), dashboard links in reminders, and OAuth redirect URLs. Default `http://127.0.0.1:8000`. |
+| `LOGR_BASE_URL` | Public URL of the web server, e.g. `https://logr.example.org`. Used for the calendar feed URL (`logr feed-url`), dashboard links in reminders, confirmation links, and OAuth redirect URLs. Default `http://127.0.0.1:8000`. |
+| `LOGR_TRUSTED_PROXIES` | Comma-separated IPs or CIDRs of reverse proxies whose `X-Forwarded-For` is believed (e.g. `10.0.0.0/8`, or `*` only if nothing else can reach the server). Default `127.0.0.1,::1`. |
 
 ### Email (SMTP)
 
@@ -197,7 +211,9 @@ No server setting: each user stores their own webhook URL in the
 | Variable | What it does |
 |---|---|
 | `LOGR_AUTH` | `local` (default; single user, no login, that user is the admin) or `oauth`. |
-| `LOGR_SESSION_SECRET` | Signs session cookies; required in `oauth` mode, at least 32 characters. Secret. |
+| `LOGR_SESSION_SECRET` | Signs the short-lived login-state cookie; required in `oauth` mode, at least 32 characters. Secret. (Sessions themselves are random tokens checked against the database.) |
+| `LOGR_SIGNUP` | Who may create an account in `oauth` mode: `invite` (default: needs an invite link from an admin; see `logr invite create` or the Admin page), `allowlist`, `open` or `closed`. Admins and existing users can always sign in. |
+| `LOGR_SIGNUP_ALLOW` | For `LOGR_SIGNUP=allowlist`: comma-separated user ids (`github:12345`; find the number at `https://api.github.com/users/<login>`), verified Google emails, or `@domain` for every verified Google address there. |
 | `LOGR_GITHUB_CLIENT_ID` / `LOGR_GITHUB_CLIENT_SECRET` | GitHub OAuth app (callback `<LOGR_BASE_URL>/api/auth/github/callback`). |
 | `LOGR_GOOGLE_CLIENT_ID` / `LOGR_GOOGLE_CLIENT_SECRET` | Google OAuth client (callback `<LOGR_BASE_URL>/api/auth/google/callback`). |
 | `LOGR_ADMINS` | Comma-separated user ids (e.g. `github:12345`) who can trigger syncs and **receive sync-health alerts** (failed or empty sources, no successful sync in 24h). In `local` mode the local user gets them. |
@@ -260,3 +276,8 @@ schedule (often every few hours), so the reminders are the timely channel.
   tokens and session cookies travel in every request.
 - Back up the database file: it holds your tracking data and the sent-reminder
   log (restoring an old copy can re-send some reminders).
+- **Limits on what users can make Logr do.** Email goes only to confirmed
+  addresses; a permanent refusal (SMTP 5xx) stops email to that address until
+  it's confirmed again. One user gets at most 100 messages in 24 hours (the
+  rest waits for the next passes). Discord webhooks must be on discord.com.
+  Size and rate limits are listed in `docs/API.md`.

@@ -4,7 +4,9 @@ The web dashboard and any other client talk to this API. `logr serve` runs it wi
 
 ## Conventions
 - **JSON everywhere.** Timestamps are ISO-8601 UTC with a `Z` suffix, e.g. `"2026-12-04T22:00:00Z"`.
-- **Errors** look like `{"detail": "message"}`. The status codes are 400 (bad input), 401 (login needed), 403 (forbidden), 404 (unknown uid, search or todo) and 422 (validation, FastAPI's default shape).
+- **Errors** look like `{"detail": "message"}`. The status codes are 400 (bad input, or a size limit reached), 401 (login needed), 403 (forbidden), 404 (unknown uid, search or todo), 422 (validation, FastAPI's default shape) and 429 (rate limited, with `Retry-After` in seconds).
+- **Rate limits** (`logr.api.ratelimit`, in memory). Per client address: sign-in redirects and callbacks (`GET /api/auth/*`) 30 per 10 minutes, other reads 1200 a minute. Per session (per address when signed out): writes 120 a minute. Per user: test notifications 5 an hour, confirmation emails 3 an hour, invites 50 an hour. The client address comes from `X-Forwarded-For` only when the connection is from `LOGR_TRUSTED_PROXIES`.
+- **Size limits** (`logr.limits`, per user; 400 with the limit in the message): 500 tracked hackathons; per tracked hackathon, notes up to 2000 characters each and 50000 in all, 100 to-dos of up to 500 characters, 50 teammates; 50 saved searches; repo URL 500 characters.
 - **A uid contains a colon**, e.g. `unstop:1794479`. In paths it is URL-encoded (`unstop%3A1794479`); the server accepts the raw colon too.
 - **CSRF.** Every non-GET request must carry the header `X-Requested-With: logr`; without it the server returns 403. Browsers can't add this header cross-site without CORS, and the API sends no CORS headers.
 - **Times are UTC.** The API never formats dates for display. The client renders them in the user's `tz` preference, falling back to the browser's timezone.
@@ -13,16 +15,20 @@ The web dashboard and any other client talk to this API. `logr serve` runs it wi
 Two modes, chosen by `LOGR_AUTH`:
 - **`local`** (default). There is no login; every request acts as user `local`. This is the same user the CLI uses, so CLI and web share tracking data. `GET /api/me` returns that user.
 - **`oauth`.** Users sign in with GitHub and/or Google. These are configured with `LOGR_GITHUB_CLIENT_ID`/`LOGR_GITHUB_CLIENT_SECRET` and `LOGR_GOOGLE_CLIENT_ID`/`LOGR_GOOGLE_CLIENT_SECRET`, plus `LOGR_SESSION_SECRET` (required) and `LOGR_BASE_URL` (e.g. `https://logr.example.com`, used to build callback URLs). User ids are `github:<numeric id>` and `google:<sub>`.
-  - The session is a signed, HttpOnly cookie `logr_session` with SameSite=Lax, valid for 30 days. It is marked Secure when `LOGR_BASE_URL` is https.
+  - The session cookie `logr_session` is HttpOnly, SameSite=Lax, and Secure when `LOGR_BASE_URL` is https. It holds a random token; the server stores only its SHA-256 (`sessions` table, `logr/accounts.py`). A session ends after 14 days without use, after 90 days in any case, at logout, when the user signs out everywhere, or when an admin disables the user. Each sign-in issues a new token and ends any session the browser already had.
+  - **Sign-up policy** (`LOGR_SIGNUP`) decides who may create an account: `invite` (default; needs an admin's invite code), `allowlist` (`LOGR_SIGNUP_ALLOW`: user ids, verified Google emails, or `@domain`), `open`, or `closed`. Admins and existing users can always sign in, unless disabled.
   - Hackathon browsing is public. Tracking, saved searches and preferences need a signed-in user and return 401 otherwise.
   - Admins are the comma-separated user ids in `LOGR_ADMINS`. In `local` mode the local user is an admin.
 
 | Method & path | Body | Response |
 |---|---|---|
-| `GET /api/me` | — | `{"user": User \| null, "auth_mode": "local"\|"oauth", "providers": ["github", ...], "is_admin": bool}` |
-| `GET /api/auth/{provider}/login?next=/path` | — | 302 to the provider. It stores a random `state` (and `next`, which must be a relative path) in a short-lived signed cookie. Unknown or unconfigured provider → 404. |
-| `GET /api/auth/{provider}/callback?code=&state=` | — | Checks `state`, exchanges the code, fetches the profile, upserts the user, sets the session and returns 302 to `next` (default `/`). A bad state → 400. |
-| `POST /api/auth/logout` | — | 204 and clears the cookie |
+| `GET /api/me` | — | `{"user": User \| null, "auth_mode": "local"\|"oauth", "providers": ["github", ...], "is_admin": bool, "signup": "invite"\|"allowlist"\|"open"\|"closed"\|null}` (`signup` is null in local mode) |
+| `GET /api/auth/{provider}/login?next=/path&invite=CODE` | — | 302 to the provider. It stores a random `state`, `next` (which must be a relative path) and the optional invite code in a short-lived signed cookie. Unknown or unconfigured provider → 404. |
+| `GET /api/auth/{provider}/callback?code=&state=` | — | Checks `state`, exchanges the code, fetches the profile and applies the sign-up policy. Admitted: creates or updates the user, starts a session and returns 302 to `next` (default `/`). Refused: 302 to `/?login_error=R` with no session, where R is `invite_required`, `invite_invalid`, `not_allowed`, `signup_closed` or `account_disabled`. A bad state → 400. |
+| `POST /api/auth/logout` | — | 204: ends this session and clears the cookie |
+| `POST /api/auth/logout-everywhere` | — | 204: ends every session of the signed-in user, this one included |
+| `GET /api/me/sessions` | — | `{"sessions": [{"id", "created_at", "last_seen_at", "user_agent", "current": bool}]}`, most recently used first; empty in local mode. `last_seen_at` is updated at most every 10 minutes. |
+| `DELETE /api/me/sessions/{id}` | — | 204: ends that session (and clears the cookie if it's this one). Another user's session id → 404. |
 
 `User` = `{"id": str, "provider": "local"|"github"|"google", "login": str, "name": str, "avatar_url": str|null}`
 
@@ -115,14 +121,29 @@ Any of these on a uid that isn't tracked returns 404.
 **Export format** (`logr export`, `GET /api/me/export`, read by `logr import`):
 
 ```json
-{"format": "logr-export", "version": 1, "schema_version": 2, "exported_at": "2026-12-03T10:00:00Z",
+{"format": "logr-export", "version": 1, "schema_version": 4, "exported_at": "2026-12-03T10:00:00Z",
  "user_id": "github:123", "user": {"provider": "github", "login": "...", "name": "...", "avatar_url": null, "created_at": "..."},
  "tables": {"tracked": [{"uid": "devfolio:x", "status": "registered", "added_at": "...", "updated_at": "...", "notes": "", "repo_url": null}],
             "tracked_status_history": [...], "tracked_team": [...], "tracked_checklist": [...],
-            "saved_searches": [...], "preferences": [...]}}
+            "saved_searches": [...], "preferences": [...]},
+ "email_addresses": [{"address": "you@example.com", "confirmed_at": "...", "bounced_at": null}]}
 ```
 
-Rows are the table's columns without `user_id` and autoincrement `id`, in their original order. Not exported: the calendar-feed token (a credential; make a new one after importing) and notification bookkeeping. Import validates the format version, table and column names and statuses, and writes everything in one transaction or nothing.
+Rows are the table's columns without `user_id` and autoincrement `id`, in their original order. Not exported: the calendar-feed token (a credential; make a new one after importing) and notification bookkeeping. `email_addresses` is for the user to read and isn't imported: an address is confirmed again on the new server. Import validates the format version, table and column names and statuses, and writes everything in one transaction or nothing.
+
+## Admin (Phase 7)
+Admins only (`LOGR_ADMINS`; 401 signed out, 403 otherwise).
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/admin/users` | — | `{"users": [{"id", "provider", "login", "name", "created_at", "last_login_at", "disabled_at", "is_admin", "tracked": int, "sessions": int}]}` |
+| `POST /api/admin/users/{id}/disable` | — | The user, now with `disabled_at`. Ends all their sessions; their sign-ins are refused until enabled. Data is kept. 400 for yourself or a `LOGR_ADMINS` admin; 404 unknown. |
+| `POST /api/admin/users/{id}/enable` | — | The user, `disabled_at` null |
+| `GET /api/admin/invites` | — | `{"invites": [{"id", "note", "created_by", "created_at", "expires_at", "used_by", "used_at", "status": "open"\|"used"\|"expired"}]}` (no codes) |
+| `POST /api/admin/invites` | `{"note"?: str ≤200, "days"?: 1–90 (14)}` | 201 `{"invite": Invite, "code": str, "url": "<base>/?invite=<code>"}`. The code is single-use and is shown only here: the server keeps its hash. |
+| `DELETE /api/admin/invites/{id}` | — | 204; 404 unknown |
+
+The dashboard reads `?invite=` from the address bar, removes it, and sends it with the next sign-in. Invite codes, like feed tokens and OAuth codes, are blanked in access logs.
 
 ## Notifications and calendar feed (Phase 5)
 Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
@@ -132,7 +153,9 @@ Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
 | `GET /api/calendar.ics?token=…` | the token is the credential (no cookie) | `text/calendar; charset=utf-8`, the user's `ics.tracked_events`, with `Cache-Control: private, max-age=300`. A missing or unknown token returns 404 (not 401, so token guessing learns nothing). |
 | `GET /api/feed` | signed in | `{"url": "<base>/api/calendar.ics?token=…", "webcal_url": "webcal://…"}`. Creates the token on first call. `<base>` is `LOGR_BASE_URL` if set, else the request's own origin. |
 | `POST /api/feed/rotate` | signed in | Same shape as `GET /api/feed`, with a new token; the old URL stops working. |
-| `GET /api/notify` | signed in | `{"channels": {"email": Ch, "telegram": Ch, "discord": Ch}, "remind_offsets": "7d,1d,3h", "last_pass_at": "…Z"\|null}`. `Ch` = `{"configured": bool, "available": bool, "destination": str\|null}`: `configured` means the user set the pref, `available` means the server has the credentials needed (SMTP, bot token; always true for Discord), and `destination` is the address or chat id. The Discord webhook is masked with `notify.mask_secret`. |
-| `POST /api/notify/test` | signed in | `{"results": {"email": "ok" \| "<error>", ...}}` from `notify.send_test`. 400 if the user has no channel configured. |
+| `GET /api/notify` | signed in | `{"channels": {"email": Ch, "telegram": Ch, "discord": Ch}, "remind_offsets": "7d,1d,3h", "last_pass_at": "…Z"\|null}`. `Ch` = `{"configured": bool, "available": bool, "destination": str\|null}`: `configured` means the user set the pref, `available` means the server has the credentials needed (SMTP, bot token; always true for Discord), and `destination` is the address or chat id. The Discord webhook is masked with `notify.mask_secret`. Email also has `confirmation`: `"confirmed"`, `"pending"` (a link is out), `"bounced"` or `"unconfirmed"`, or null where nothing needs confirming (local mode). |
+| `POST /api/notify/test` | signed in | `{"results": {"email": "ok" \| "<error>", ...}}` from `notify.send_test`. An email address that isn't confirmed isn't sent to; its result says so. 400 if the user has no channel configured; 429 after 5 in an hour. |
+| `POST /api/notify/email/resend` | signed in | 200 `{"detail"}`: a new confirmation link for the current `notify_email`. 400 if there's no address, it's confirmed, or the server has no SMTP; 429 after 3 confirmation emails in an hour. |
+| `POST /api/email/confirm` | public, CSRF header | `{"token"}` from the confirmation email; 200 `{"address"}`, or 400 for an unknown, used or expired (48 h) token. The link opens `/confirm-email/`, which asks for a click before posting, so link scanners don't confirm. |
 
-**Preferences.** Four new keys are set via the existing `PUT /api/prefs/{key}`: `notify_email`, `notify_telegram_chat`, `notify_discord_webhook` and `remind_offsets`. They are validated with `notify.validate_pref`, and an invalid value returns 400 with its message. `GET /api/prefs` masks any key in `searches.SECRET_PREF_KEYS` (currently the Discord webhook) using `notify.mask_secret`. A masked value is never written back: a `PUT` whose value equals the masked form returns 400 with `{"detail": "enter the full webhook URL"}`.
+**Preferences.** Four new keys are set via the existing `PUT /api/prefs/{key}`: `notify_email`, `notify_telegram_chat`, `notify_discord_webhook` and `remind_offsets`. They are validated with `notify.validate_pref`, and an invalid value returns 400 with its message. Setting `notify_email` on a hosted server (any user but local mode's) emails a confirmation link unless the address is already confirmed; the response's `confirmation` field says what happened (null otherwise), and nothing is sent to the address until the link is opened. `GET /api/prefs` masks any key in `searches.SECRET_PREF_KEYS` (currently the Discord webhook) using `notify.mask_secret`. A masked value is never written back: a `PUT` whose value equals the masked form returns 400 with `{"detail": "enter the full webhook URL"}`.

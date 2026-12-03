@@ -116,7 +116,9 @@ logr feed-url                                   # subscribe in Google/Apple Cale
 | `logr ics [-o FILE]` · `logr feed-url [--rotate]` | Your deadlines as an .ics file, or your private calendar subscription link |
 | `logr backup [FILE]` | Consistent copy of the whole database, safe while Logr runs (default `backups/<name>-<UTC time>.db` next to it). To restore, stop Logr and copy it back. |
 | `logr export [-o FILE] [--user ID]` · `logr import FILE [--user ID] [--replace]` | One user's tracking, notes, team, checklist, saved searches and preferences as JSON (format in docs/API.md). Import refuses a user who already has data unless `--replace`. |
-| `logr prune [--dry-run]` | Delete old data: sent-notification records after 90 days, cached detail pages of listings delisted 30 days ago, untracked listings delisted a year ago. Also runs after every scheduled sync. |
+| `logr prune [--dry-run]` | Delete old data: sent-notification records after 90 days, cached detail pages of listings delisted 30 days ago, untracked listings delisted a year ago, expired sessions. Also runs after every scheduled sync. |
+| `logr invite create [--note TEXT] [--days N]` · `ls` · `rm ID` | Single-use invite links for new accounts (`LOGR_SIGNUP=invite`, the default in oauth mode). The link is shown once. |
+| `logr users ls` · `disable ID` · `enable ID` | Accounts in oauth mode. Disabling ends every session and refuses sign-in; the data stays. |
 | `logr check-sources [-s SOURCE] [--format text\|markdown]` | Fetch one page from each source and check it still parses (nothing is stored). Exit code 1 if any source fails; CI runs it weekly. |
 
 Global options and environment variables:
@@ -139,13 +141,16 @@ src/logr/
   migrations.py    every table, as numbered schema steps (PRAGMA user_version)
   store.py         SQLite: hackathons, enrichments cache, date_changes, sync_runs
   locks.py         database leases: one sync and one notification pass at a time, across processes
+  accounts.py      server-side sessions, invite codes, the admin's user list
+  limits.py        size limits per user (tracked, notes, to-dos, teammates, saved searches)
+  emailconfirm.py  reminder emails only to confirmed addresses; bounces
   userdata.py      per-user export/import/delete, database backups
   retention.py     pruning of old data
   sync.py          runs connectors and enrichment; failures are isolated per source
   cli.py           command-line interface
   api/             FastAPI JSON API (docs/API.md)
   auth.py          local mode, GitHub/Google OAuth, sessions, CSRF
-  notify.py        reminders, moved/health alerts; email, Telegram, Discord
+  notify.py        reminders, moved/health alerts; email, Telegram, Discord; daily cap per user
   ics.py           iCalendar feed and per-user feed tokens
   scheduler.py     periodic sync + reminder passes
 web/               Next.js dashboard (static export served by `logr serve`)

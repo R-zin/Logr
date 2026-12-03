@@ -655,6 +655,8 @@ def test_multiple_users_isolated(store, monkeypatch):
                        hk(source_id="2", title="Beta", registration_closes_at=D)])
     user(store, "unstop:1", user_id="alice", notify_email="alice@example.com")
     user(store, "unstop:2", user_id="bob", notify_telegram_chat="42", remind_offsets="30m")
+    from logr import emailconfirm
+    emailconfirm.confirm(store.db, emailconfirm.start(store.db, "alice", "alice@example.com"))
     sink = Sink()
     rep = run_pass(store, D - timedelta(hours=2), CFG, channel_factory=sink.factory)
     assert rep.users == 2
