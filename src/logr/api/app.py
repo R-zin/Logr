@@ -12,7 +12,6 @@ from typing import Any
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.routing import Match, Mount
-from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from logr import auth as auth_mod
@@ -20,7 +19,7 @@ from logr import limits
 from logr.auth import AuthConfig
 from logr.notify import NotifierConfig
 
-from . import account, admin, feeds, hackathons, health, searches, sync, tracking
+from . import account, admin, feeds, hackathons, health, searches, security, sync, tracking
 from .deps import csrf
 from .ratelimit import RateLimiter, RateLimitMiddleware
 
@@ -70,8 +69,9 @@ def create_app(
     app.include_router(health.router)
 
     if static_dir is not None and Path(static_dir).is_dir():
-        app.router.routes.append(_StaticMount("/", app=StaticFiles(directory=str(static_dir), html=True),
+        app.router.routes.append(_StaticMount("/", app=security.DashboardFiles(directory=static_dir),
                                               name="static"))
+    security.install(app)  # last, so its headers cover every response
     return app
 
 
