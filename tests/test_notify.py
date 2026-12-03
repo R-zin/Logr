@@ -1,22 +1,37 @@
 import json
 import smtplib
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 
-from logr import notify, store as store_mod, tracking
+from logr import store as store_mod
+from logr import tracking
 from logr.models import Hackathon, Round, Source
 from logr.notify import (
-    DEFAULT_OFFSETS, ChannelError, DiscordChannel, EmailChannel, Message, NotifierConfig, Outbox, TelegramChannel,
-    channels_for, collect, health_messages, mask_secret, parse_offsets, run_pass, send_test, suppressed_keys,
+    DEFAULT_OFFSETS,
+    ChannelError,
+    DiscordChannel,
+    EmailChannel,
+    Message,
+    NotifierConfig,
+    Outbox,
+    TelegramChannel,
+    channels_for,
+    collect,
+    health_messages,
+    mask_secret,
+    parse_offsets,
+    run_pass,
+    send_test,
+    suppressed_keys,
     validate_pref,
 )
 from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import Status, Tracker
 
-UTC = timezone.utc
+UTC = UTC
 T_TRACK = datetime(2026, 11, 1, 12, tzinfo=UTC)
 NOW = datetime(2026, 11, 25, 6, tzinfo=UTC)
 D = datetime(2026, 12, 1, 18, 30, tzinfo=UTC)  # the registration deadline in most tests
@@ -289,7 +304,8 @@ def test_reveals_bug_two_workers_send_the_same_reminder(store, monkeypatch, tmp_
         return [Overlapping(ch.name, ch.dest, sink) for ch in sink.factory(prefs, config)]
 
     run_pass(store, D - timedelta(hours=20), CFG, channel_factory=factory)
-    assert [(c, m.subject) for c, _, m in sink.sent] == [("email", "⏰ Inceptrix 3.0 — registration closes in 20 hours")]
+    expected = [("email", "⏰ Inceptrix 3.0 — registration closes in 20 hours")]
+    assert [(c, m.subject) for c, _, m in sink.sent] == expected
     assert reports[0].busy is True and reports[0].sent == 0
     other.close()
 
@@ -770,7 +786,8 @@ def test_pass_report_has_no_secrets(store, monkeypatch):
         raise httpx.ConnectError(f"cannot connect to {request.url}", request=request)
 
     def factory(prefs, config):
-        return [TelegramChannel(config.telegram_bot_token, prefs["notify_telegram_chat"], client=mock_client(leaky, [])),
+        return [TelegramChannel(config.telegram_bot_token, prefs["notify_telegram_chat"],
+                                client=mock_client(leaky, [])),
                 DiscordChannel(prefs["notify_discord_webhook"],
                                client=mock_client(lambda r: httpx.Response(400, json={"message": HOOK}), []))]
 
@@ -852,7 +869,8 @@ def test_email_starttls_login_send(fake_smtp):
 
 
 def test_email_ssl_on_465_and_plain(fake_smtp):
-    EmailChannel(email_cfg(smtp_port=465, smtp_starttls=False, smtp_from="logr@example.com"), "me@example.com").send(MSG)
+    cfg = email_cfg(smtp_port=465, smtp_starttls=False, smtp_from="logr@example.com")
+    EmailChannel(cfg, "me@example.com").send(MSG)
     EmailChannel(email_cfg(smtp_port=25, smtp_starttls=False, smtp_password=None), "me@example.com").send(MSG)
     ssl_s, plain = fake_smtp.instances
     assert type(ssl_s) is FakeSMTPSSL and ssl_s.port == 465 and ssl_s.context is not None

@@ -22,19 +22,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from logr import migrations
+
 SYNC = "sync"
 SYNC_TTL = timedelta(hours=2)  # far longer than a sync takes (~3 min with detail pages)
 NOTIFY = "notify"  # one notification pass at a time (several web workers may run the scheduler)
 NOTIFY_TTL = timedelta(minutes=30)
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS locks (
-    name        TEXT PRIMARY KEY,
-    owner       TEXT NOT NULL,
-    acquired_at TEXT NOT NULL,
-    expires_at  TEXT NOT NULL
-);
-"""
 
 
 @dataclass(frozen=True)
@@ -54,8 +48,7 @@ def _iso(dt: datetime) -> str:
 
 
 def _ensure(db: sqlite3.Connection) -> None:
-    db.executescript(SCHEMA)
-    db.commit()
+    migrations.migrate(db)
 
 
 def acquire(db: sqlite3.Connection, name: str, label: str, ttl: timedelta,

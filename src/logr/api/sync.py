@@ -13,7 +13,7 @@ from logr.models import Source
 from logr.scheduler import luma_scope
 from logr.store import Store
 
-from .deps import AdminDep, StoreDep, dt_or_none
+from .deps import AdminDep, StoreDep, dt, dt_or_none
 from .schemas import SyncRunOut, SyncStarted, SyncStatusOut
 
 log = logging.getLogger(__name__)
@@ -49,7 +49,7 @@ def _run(db_path: str, admins: list[str], lease: locks.Lease) -> None:
 def sync_status(store: StoreDep) -> SyncStatusOut:
     runs = [
         SyncRunOut(
-            source=r["source"], started_at=dt_or_none(r["started_at"]), finished_at=dt_or_none(r["finished_at"]),
+            source=r["source"], started_at=dt(r["started_at"]), finished_at=dt_or_none(r["finished_at"]),
             fetched=r["fetched"] or 0, created=r["created"] or 0, updated=r["updated"] or 0,
             enriched=r["enriched"] or 0, enrich_errors=r["enrich_errors"] or 0, delisted=r["delisted"] or 0,
             error=r["error"],

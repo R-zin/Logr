@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 from datetime import timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Request, Response
 
@@ -16,7 +17,9 @@ from .schemas import ChannelOut, FeedOut, NotifyOut, NotifyTestOut
 
 router = APIRouter(prefix="/api")
 
-CHANNEL_PREFS = {"email": "notify_email", "telegram": "notify_telegram_chat", "discord": "notify_discord_webhook"}
+ChannelName = Literal["email", "telegram", "discord"]
+CHANNEL_PREFS: dict[ChannelName, str] = {
+    "email": "notify_email", "telegram": "notify_telegram_chat", "discord": "notify_discord_webhook"}
 ICS_TYPE = "text/calendar; charset=utf-8"
 
 
@@ -53,12 +56,12 @@ def _feed_out(request: Request, token: str) -> FeedOut:
 
 @router.get("/feed", response_model=FeedOut)
 def get_feed(request: Request, view: UserViewDep) -> FeedOut:
-    return _feed_out(request, ics.FeedTokens(view.store.db).get_or_create(view.user.id))
+    return _feed_out(request, ics.FeedTokens(view.store.db).get_or_create(view.user_id))
 
 
 @router.post("/feed/rotate", response_model=FeedOut)
 def rotate_feed(request: Request, view: UserViewDep) -> FeedOut:
-    return _feed_out(request, ics.FeedTokens(view.store.db).rotate(view.user.id))
+    return _feed_out(request, ics.FeedTokens(view.store.db).rotate(view.user_id))
 
 
 # --- notifications -----------------------------------------------------------------
@@ -84,7 +87,7 @@ def get_notify(request: Request, view: UserViewDep) -> NotifyOut:
     config = notifier_config(request)
     prefs = _user_prefs(view)
     available = {"email": config.email_enabled, "telegram": config.telegram_enabled, "discord": True}
-    channels: dict[str, ChannelOut] = {}
+    channels: dict[ChannelName, ChannelOut] = {}
     for name, key in CHANNEL_PREFS.items():
         value = prefs.get(key)
         if value and name == "discord":
@@ -93,7 +96,7 @@ def get_notify(request: Request, view: UserViewDep) -> NotifyOut:
     return NotifyOut(
         channels=channels,
         remind_offsets=prefs.get("remind_offsets") or DEFAULT_OFFSETS_TEXT,
-        last_pass_at=notify.Outbox(view.store.db).last_pass(view.user.id),
+        last_pass_at=notify.Outbox(view.store.db).last_pass(view.user_id),
     )
 
 

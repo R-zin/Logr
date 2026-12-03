@@ -1,5 +1,5 @@
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -7,10 +7,18 @@ from logr import tracking
 from logr.models import Deadline, Hackathon, Round, Source
 from logr.store import Store
 from logr.tracking import (
-    LOCAL_USER, PIPELINE, TERMINAL, ChecklistItem, Status, Tracked, Tracker, next_action, upcoming,
+    LOCAL_USER,
+    PIPELINE,
+    TERMINAL,
+    ChecklistItem,
+    Status,
+    Tracked,
+    Tracker,
+    next_action,
+    upcoming,
 )
 
-UTC = timezone.utc
+UTC = UTC
 T0 = datetime(2026, 11, 1, 12, tzinfo=UTC)
 NOW = datetime(2026, 11, 25, 6, tzinfo=UTC)
 UID = "unstop:1794479"

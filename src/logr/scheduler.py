@@ -25,9 +25,10 @@ import sqlite3
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from logr import migrations
 from logr.models import Source, utcnow
 
 log = logging.getLogger("logr.scheduler")
@@ -39,7 +40,6 @@ MAX_WAIT_SECONDS = 60.0  # the loop re-checks at least this often (clock jumps, 
 
 JobFn = Callable[[datetime], object]
 
-STATE_SCHEMA = "CREATE TABLE IF NOT EXISTS scheduler_state (job TEXT PRIMARY KEY, last_run_at TEXT NOT NULL)"
 
 
 # --- default jobs -------------------------------------------------------------
@@ -101,7 +101,7 @@ def luma_scope(db: sqlite3.Connection, env: Mapping[str, str] | None = None,
 
 def default_sync_fn(db_path: str | Path) -> JobFn:
     def run_sync(now: datetime) -> None:
-        from logr import locks
+        from logr import locks, retention
         from logr.store import Store
         from logr.sync import SyncOptions, sync
 
@@ -113,6 +113,12 @@ def default_sync_fn(db_path: str | Path) -> JobFn:
                     return
                 places = luma_scope(store.db)
                 reports = sync(store, None, options=SyncOptions(connector_opts={Source.LUMA: {"places": places}}))
+                try:
+                    pruned = retention.prune(store.db, now)
+                    if pruned.total:
+                        log.info("pruned %s", pruned)
+                except Exception:  # noqa: BLE001 — pruning must never fail the sync job
+                    log.exception("pruning old data failed")
         finally:
             store.close()
         for r in reports:
@@ -164,7 +170,7 @@ class SchedulerState:
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.db_path, timeout=30)
-        db.execute(STATE_SCHEMA)
+        migrations.migrate(db)
         return db
 
     def last_run(self, job: str) -> datetime | None:
@@ -176,14 +182,14 @@ class SchedulerState:
         if not row:
             return None
         dt = datetime.fromisoformat(row[0])
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
     def set_last_run(self, job: str, at: datetime) -> None:
         db = self._connect()
         try:
             with db:
                 db.execute("INSERT OR REPLACE INTO scheduler_state (job, last_run_at) VALUES (?, ?)",
-                           (job, at.astimezone(timezone.utc).isoformat()))
+                           (job, at.astimezone(UTC).isoformat()))
         finally:
             db.close()
 

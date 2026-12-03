@@ -23,6 +23,9 @@ UTCDateTime = Annotated[datetime, PlainSerializer(iso_z, return_type=str, when_u
 # --- hackathons ---------------------------------------------------------------
 
 
+
+EventKind = Literal["deadline", "round_end", "start", "end", "todo"]
+
 class DeadlineOut(BaseModel):
     label: str
     at: UTCDateTime
@@ -161,7 +164,7 @@ class CalendarEvent(BaseModel):
     label: str
     at: UTCDateTime
     approximate: bool
-    kind: Literal["deadline", "round_end", "start", "end", "todo"]
+    kind: EventKind
     tracked_status: Status | None
 
 

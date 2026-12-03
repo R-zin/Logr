@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, NamedTuple
 
@@ -66,7 +66,7 @@ def classify_round(name: str) -> RoundKind:
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _utc(v: datetime | None) -> datetime | None:
@@ -74,7 +74,7 @@ def _utc(v: datetime | None) -> datetime | None:
         return None
     if v.tzinfo is None:
         raise ValueError("naive datetime; connectors must attach a timezone")
-    return v.astimezone(timezone.utc)
+    return v.astimezone(UTC)
 
 
 class Round(BaseModel):

@@ -1,0 +1,88 @@
+"""Pruning data nobody needs any more, so the database doesn't grow forever.
+
+- ``notify_sent`` rows older than ``SENT_DAYS``. Safe: a reminder is at most
+  60 days before its deadline (``notify.MAX_OFFSET``), so its deadline has
+  passed; moved alerts are only produced for changes since the last pass. Kept:
+  ``health:error|empty|drift`` keys of a source's latest run, which a pass
+  would otherwise send again if the source hasn't run since.
+- Detail-page cache (``enrichments``) of listings delisted ``ENRICH_DAYS`` ago.
+- Listings delisted ``LISTING_DAYS`` ago that nobody tracks, with their date
+  changes and cache.
+
+Runs after every scheduled sync, and as ``logr prune``.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from logr import migrations
+
+SENT_DAYS = 90
+ENRICH_DAYS = 30
+LISTING_DAYS = 365
+
+
+@dataclass
+class Pruned:
+    notify_sent: int = 0
+    enrichments: int = 0
+    listings: int = 0
+    date_changes: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.notify_sent + self.enrichments + self.listings + self.date_changes
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _ts(col: str) -> str:
+    """Timestamps are written both as ``...Z`` and ``...+00:00``; compare as text
+    after normalizing to the ``Z`` form."""
+    return f"replace({col}, '+00:00', 'Z')"
+
+
+def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False) -> Pruned:
+    migrations.migrate(db)
+    out = Pruned()
+    sent_before = _iso(now - timedelta(days=SENT_DAYS))
+    enrich_before = _iso(now - timedelta(days=ENRICH_DAYS))
+    listing_before = _iso(now - timedelta(days=LISTING_DAYS))
+    latest_health = {f"health:{kind}:{src}:{rid}"
+                     for src, rid in db.execute("SELECT source, MAX(id) FROM sync_runs GROUP BY source")
+                     for kind in ("error", "empty", "drift")}
+
+    if db.in_transaction:
+        db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        old_sent = [(r[0], r[1], r[2]) for r in db.execute(
+            f"SELECT user_id, key, channel FROM notify_sent WHERE {_ts('sent_at')} < ?", (sent_before,))
+            if r[1] not in latest_health]
+        out.notify_sent = len(old_sent)
+        db.executemany("DELETE FROM notify_sent WHERE user_id=? AND key=? AND channel=?", old_sent)
+
+        gone = [r[0] for r in db.execute(
+            f"SELECT uid FROM hackathons WHERE delisted_at IS NOT NULL AND {_ts('delisted_at')} < ?"
+            " AND uid NOT IN (SELECT uid FROM tracked)", (listing_before,))]
+        out.listings = len(gone)
+        out.date_changes = sum(db.execute("DELETE FROM date_changes WHERE uid=?", (u,)).rowcount for u in gone)
+        db.executemany("DELETE FROM enrichments WHERE uid=?", [(u,) for u in gone])
+        db.executemany("DELETE FROM hackathons WHERE uid=?", [(u,) for u in gone])
+
+        out.enrichments = db.execute(
+            "DELETE FROM enrichments WHERE uid IN (SELECT uid FROM hackathons WHERE delisted_at IS NOT NULL"
+            f" AND {_ts('delisted_at')} < ?)", (enrich_before,)).rowcount
+        if dry_run:
+            db.rollback()
+        else:
+            db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return out

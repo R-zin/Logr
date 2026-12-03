@@ -693,7 +693,8 @@ def test_oauth_users_are_isolated_and_sync_needs_admin(db, monkeypatch):
     c = TestClient(create_app(db, auth=oauth_config()))
     alice, bob = {**H, "X-Test-User": "alice"}, {**H, "X-Test-User": "bob"}
 
-    assert c.post("/api/tracked", json={"uid": "devpost:gamma", "status": "registered"}, headers=alice).status_code == 201
+    r = c.post("/api/tracked", json={"uid": "devpost:gamma", "status": "registered"}, headers=alice)
+    assert r.status_code == 201
     assert c.get("/api/tracked", headers=bob).json() == []
     assert c.get("/api/hackathons/devpost:gamma", headers=bob).json()["tracked_status"] is None
     assert c.get("/api/hackathons/devpost:gamma", headers=alice).json()["tracked_status"] == "registered"

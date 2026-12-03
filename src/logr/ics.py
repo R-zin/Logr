@@ -18,6 +18,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from logr import migrations
 from logr.dedupe import best_records
 from logr.models import Deadline, Hackathon
 from logr.store import Store
@@ -191,7 +192,7 @@ def tracked_events(store: Store, user_id: str, now: datetime) -> list[IcsEvent]:
         base = _uid_part(t.uid)
         status = t.status.value.replace("_", " ")
 
-        def describe(*extra: str) -> str:
+        def describe(*extra: str, status: str = status, url: str | None = url) -> str:
             return "\n".join([*extra, f"Status: {status}", *([url] if url else [])])
 
         # The 🏁 span below already marks the start; don't add an instant for it too.
@@ -246,13 +247,7 @@ class FeedTokens:
 
     def __init__(self, db: sqlite3.Connection) -> None:
         self.db = db
-        with self.db:
-            self.db.execute(
-                "CREATE TABLE IF NOT EXISTS feed_tokens ("
-                " user_id    TEXT PRIMARY KEY,"
-                " token      TEXT NOT NULL UNIQUE,"
-                " created_at TEXT NOT NULL)"
-            )
+        migrations.migrate(db)
 
     def _get(self, user_id: str) -> str | None:
         row = self.db.execute("SELECT token FROM feed_tokens WHERE user_id = ?", (user_id,)).fetchone()

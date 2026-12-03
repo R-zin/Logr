@@ -18,7 +18,7 @@ import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlencode
 
 import httpx
@@ -26,6 +26,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pydantic import BaseModel
+
+from logr import migrations
 
 SESSION_COOKIE = "logr_session"
 STATE_COOKIE = "logr_oauth_state"
@@ -59,17 +61,6 @@ _PROVIDER_ENDPOINTS: tuple[tuple[Any, str, str, str, str], ...] = (
      "https://openidconnect.googleapis.com/v1/userinfo", "openid email profile"),
 )
 
-_USERS_SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    provider TEXT NOT NULL,
-    login TEXT NOT NULL,
-    name TEXT NOT NULL,
-    avatar_url TEXT,
-    created_at TEXT NOT NULL,
-    last_login_at TEXT
-)
-"""
 
 
 @dataclass
@@ -140,10 +131,11 @@ class AuthConfig:
 
 
 def ensure_users_table(db_path: str) -> None:
-    """Create the ``users`` table if missing: id PK, provider, login, name,
-    avatar_url, created_at, last_login_at."""
+    """Bring the database to the current schema (``logr.migrations``), which
+    includes ``users``: id PK, provider, login, name, avatar_url, created_at,
+    last_login_at. The app calls this once at startup."""
     with _connect(db_path) as db:
-        db.execute(_USERS_SCHEMA)
+        migrations.migrate(db)
 
 
 def current_user(request: Request) -> User | None:
@@ -152,7 +144,7 @@ def current_user(request: Request) -> User | None:
     A tampered/expired cookie counts as no session."""
     cached = getattr(request.state, "logr_user", _MISSING)
     if cached is not _MISSING:
-        return cached
+        return cast("User | None", cached)
     user = _resolve_user(request)
     request.state.logr_user = user
     return user
@@ -255,7 +247,7 @@ def _resolve_user(request: Request) -> User | None:
 def _upsert_user(db_path: str, user: User) -> None:
     now = _now_iso()
     with _connect(db_path) as db:
-        db.execute(_USERS_SCHEMA)
+        migrations.migrate(db)
         db.execute(
             "INSERT INTO users (id, provider, login, name, avatar_url, created_at, last_login_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
@@ -277,6 +269,11 @@ def _safe_next(value: str | None) -> str:
 def _set_cookie(response: Response, config: AuthConfig, name: str, value: str, max_age: int) -> None:
     response.set_cookie(name, value, max_age=max_age, path="/", httponly=True,
                         samesite="lax", secure=config.secure_cookies)
+
+
+def end_session(response: Response, config: AuthConfig) -> None:
+    """Sign out: clear the session cookie on ``response``."""
+    _delete_cookie(response, config, SESSION_COOKIE)
 
 
 def _delete_cookie(response: Response, config: AuthConfig, name: str) -> None:
@@ -431,5 +428,5 @@ def callback(request: Request, provider: str, code: str | None = None, state: st
 @router.post("/api/auth/logout", status_code=204, dependencies=[Depends(require_csrf)])
 def logout(request: Request) -> Response:
     response = Response(status_code=204)
-    _delete_cookie(response, request.app.state.auth, SESSION_COOKIE)
+    end_session(response, request.app.state.auth)
     return response

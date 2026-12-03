@@ -504,7 +504,6 @@ function trackedStatus(h) {
 }
 
 function listingOut(h) {
-  // eslint-disable-next-line no-unused-vars
   const { rounds, date_changes, first_seen_at, last_seen_at, delisted_at, ...rest } = h;
   return { ...rest, next_deadline: nextDeadline(h), tracked_status: trackedStatus(h) };
 }

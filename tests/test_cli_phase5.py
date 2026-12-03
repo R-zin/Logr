@@ -1,6 +1,6 @@
 """CLI for Phase 5: notify, daemon, serve --schedule, ics, feed-url, notify prefs."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -10,7 +10,7 @@ from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import Tracker
 
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 WEBHOOK = "https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-jklMNOpqrsTUVwxyz0123456789wxyz"
 
 

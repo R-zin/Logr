@@ -197,7 +197,7 @@ The LLM extractor comes last on purpose. It has the highest abuse and cost risk,
 - **Duplicate inserts:** use `INSERT … ON CONFLICT DO NOTHING` in `track` and `add_member`.
 - **Tracked list speed:** batch-load notes, team and checklist. Target: 10 SQL statements or fewer for `GET /api/tracked`.
 
-**Status of 6.1–6.2 (3 Dec 2026): done, not yet committed.** Every item has a `test_reveals_bug_*` test that failed on the old code, passes now, and fails again when its fix is reverted. 516 tests pass. Where the work differs from the plan above:
+**Status of 6.1–6.2 (3 Dec 2026): done, committed as 81d0587 (not pushed).** Every item has a `test_reveals_bug_*` test that failed on the old code, passes now, and fails again when its fix is reverted. 516 tests pass. Where the work differs from the plan above:
 - The refined-date bug was real. A reminder stage already sent is skipped when the deadline moves later by at most 36 hours (`notify.REFINE_WINDOW`). Moves earlier, or by more than 36 hours, still restart the schedule. The reminder key format is unchanged.
 - Notification passes take a lease too (`locks.NOTIFY`). Without it, two web workers running the scheduler could each send the same reminder.
 - The scope rule is enforced per listing: each row records the scope it was last seen under (`hackathons.fetch_scope`), and misses only count for rows from the same scope. Luma's scope key comes from the resolved coordinates, so it doesn't depend on order or spelling.
@@ -225,6 +225,17 @@ The LLM extractor comes last on purpose. It has the highest abuse and cost risk,
   - An admin alert fires when coverage falls below half the 7-day median.
   - A weekly GitHub Actions job runs one live request per source and opens an issue if it fails.
 - **CI:** ruff, pyright, eslint, `pip-audit`, Dependabot.
+
+**Status of 6.3 (3 Dec 2026): done, not yet committed.** 564 tests pass on Python 3.11, 3.12 and 3.13; ruff, pyright (basic) and eslint report nothing; `pip-audit` and `npm audit` find no known vulnerabilities; the browser smoke test passes against a real `logr serve`. Where the work differs from the plan above:
+- Migrations run on first open of a connection, not only at startup: the CLI, the scheduler and every request open the database separately. When the database is current that's one `PRAGMA user_version` read. Migration 001 creates every table; it also adds the columns older databases lack, so any earlier database upgrades in place. Migration 002 adds the coverage columns. A database newer than the code is refused (`SchemaTooNew`); `/api/health` reports it as 503.
+- Export leaves out the calendar-feed token (a credential) and notification bookkeeping. Import refuses a user who already has data unless `--replace`, and writes all or nothing. `DELETE /api/me` returns 409 in local mode, where there's no account to delete.
+- `logr backup` refuses to overwrite a file and runs `PRAGMA integrity_check` on the copy. A test checks that commits still in the WAL are in the backup, which copying the file would miss.
+- Retention keeps the `health:*` keys of each source's latest run, or the next pass would repeat an old alert. Pruning runs after every scheduled sync, inside the sync lease.
+- Access logs blank both `token=` (calendar feed) and `code=` (OAuth callback). Checked live: `GET /api/calendar.ics?token=[redacted]`.
+- The drift alert ignores fields whose median coverage is under 20% (`DRIFT_FLOOR`), and needs 3 earlier successful runs in the window before it judges anything.
+- The weekly job is `logr check-sources`: one page per source, parsed and not stored. It fails on an error or on zero listings, and comments on an open `source-check` issue rather than opening a new one each week.
+- `pip-audit` found 7 advisories in starlette 0.48, pinned by the `fastapi<0.120` cap from Phase 4, including a Range-header DoS on `StaticFiles` (which serves the dashboard) and URL spoofing via the Host header. The cap is now `fastapi<1` with `starlette>=1.3.1`. All tests and the smoke test pass on FastAPI 0.165 / starlette 1.10.
+- Still to come: the instance `settings` table (with the admin UI, Phase 7), and the export/delete buttons in the dashboard (Phase 7 settings).
 
 **Contracts first:** the migration interface, the export JSON schema, the lock API and `/api/health`.
 **Agents:**

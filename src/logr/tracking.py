@@ -15,62 +15,21 @@ Tracking survives the listing being delisted or closing.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
 
+from logr import migrations
 from logr.models import Deadline, Hackathon, RoundKind, utcnow
 
 LOCAL_USER = "local"
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS tracked (
-    user_id    TEXT NOT NULL DEFAULT 'local',
-    uid        TEXT NOT NULL,
-    status     TEXT NOT NULL,
-    added_at   TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    notes      TEXT NOT NULL DEFAULT '',
-    repo_url   TEXT,
-    PRIMARY KEY (user_id, uid)
-);
-
-CREATE TABLE IF NOT EXISTS tracked_status_history (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id    TEXT NOT NULL DEFAULT 'local',
-    uid        TEXT NOT NULL,
-    old_status TEXT,
-    new_status TEXT NOT NULL,
-    changed_at TEXT NOT NULL,
-    note       TEXT
-);
-CREATE INDEX IF NOT EXISTS ix_tracked_hist ON tracked_status_history(user_id, uid);
-
-CREATE TABLE IF NOT EXISTS tracked_team (
-    id       INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id  TEXT NOT NULL DEFAULT 'local',
-    uid      TEXT NOT NULL,
-    name     TEXT NOT NULL,
-    name_key TEXT NOT NULL,             -- casefolded name, for case-insensitive uniqueness
-    UNIQUE (user_id, uid, name_key)
-);
-
-CREATE TABLE IF NOT EXISTS tracked_checklist (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL DEFAULT 'local',
-    uid     TEXT NOT NULL,
-    text    TEXT NOT NULL,
-    done    INTEGER NOT NULL DEFAULT 0,
-    due_at  TEXT
-);
-CREATE INDEX IF NOT EXISTS ix_tracked_checklist ON tracked_checklist(user_id, uid);
-"""
 
 
 def _iso(dt: datetime) -> str:
     """UTC ISO-8601 with a 'Z' suffix (same form as ``logr.store``)."""
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _iso_opt(dt: datetime | None) -> str | None:
@@ -79,7 +38,7 @@ def _iso_opt(dt: datetime | None) -> str | None:
 
 def _dt(s: str) -> datetime:
     d = datetime.fromisoformat(s.replace("Z", "+00:00"))
-    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    return (d if d.tzinfo else d.replace(tzinfo=UTC)).astimezone(UTC)
 
 
 def _dt_opt(s: str | None) -> datetime | None:
@@ -91,7 +50,7 @@ def _aware_utc(dt: datetime | None, what: str) -> datetime | None:
         return None
     if dt.tzinfo is None or dt.tzinfo.utcoffset(dt) is None:
         raise ValueError(f"{what} must be timezone-aware")
-    return dt.astimezone(timezone.utc)
+    return dt.astimezone(UTC)
 
 
 class Status(StrEnum):
@@ -153,11 +112,10 @@ class Tracker:
     immediately."""
 
     def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER) -> None:
-        """Create tables if missing (CREATE TABLE IF NOT EXISTS ...)."""
+        """Tables come from ``logr.migrations`` (applied here if the database is behind)."""
         self.user_id = user_id
         self.db = db
-        self.db.executescript(_SCHEMA)
-        self.db.commit()
+        migrations.migrate(db)
 
     # --- internals ---------------------------------------------------------
 
@@ -224,7 +182,7 @@ class Tracker:
     def _build(self, row: sqlite3.Row | tuple) -> Tracked:
         return self._build_many([row])[0]
 
-    def _build_many(self, rows: list[sqlite3.Row] | list[tuple]) -> list[Tracked]:
+    def _build_many(self, rows: Sequence[sqlite3.Row | tuple]) -> list[Tracked]:
         """Tracked records for ``tracked`` rows, with team and checklist loaded in
         one query each (not two per row)."""
         if not rows:
@@ -363,7 +321,8 @@ class Tracker:
                 "INSERT INTO tracked_checklist (user_id, uid, text, done, due_at) VALUES (?,?,?,0,?)",
                 (self.user_id, uid, text, _iso_opt(due)))
             self._touch(uid)
-        return ChecklistItem(id=int(cur.lastrowid), text=text, done=False, due_at=due)
+        assert cur.lastrowid is not None
+        return ChecklistItem(id=cur.lastrowid, text=text, done=False, due_at=due)
 
     def set_todo_done(self, uid: str, item_id: int, done: bool = True) -> Tracked:
         """Raises KeyError if the item doesn't belong to ``uid``."""

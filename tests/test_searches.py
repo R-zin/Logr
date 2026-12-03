@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -14,7 +14,7 @@ from logr.searches import (
 )
 from logr.store import Store
 
-UTC = timezone.utc
+UTC = UTC
 NOW = datetime(2026, 11, 25, 6, tzinfo=UTC)
 
 

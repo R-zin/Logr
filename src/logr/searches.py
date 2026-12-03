@@ -14,9 +14,10 @@ import math
 import re
 import sqlite3
 from dataclasses import dataclass, fields, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from logr import migrations
 from logr.models import Hackathon, Mode, Source
 
 LOCAL_USER = "local"
@@ -389,7 +390,7 @@ _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _norm_name(name: str) -> str:
@@ -398,18 +399,10 @@ def _norm_name(name: str) -> str:
 
 class SavedSearches:
     def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER) -> None:
-        """Create table if missing."""
+        """Tables come from ``logr.migrations``."""
         self.user_id = user_id
         self.db = db
-        with self.db:
-            self.db.execute(
-                "CREATE TABLE IF NOT EXISTS saved_searches ("
-                " user_id    TEXT NOT NULL DEFAULT 'local',"
-                " name       TEXT NOT NULL,"
-                " filter     TEXT NOT NULL,"
-                " updated_at TEXT NOT NULL,"
-                " PRIMARY KEY (user_id, name))"
-            )
+        migrations.migrate(db)
 
     def save(self, name: str, f: Filter) -> None:
         """Insert or replace. Name is stripped and lower-cased; must match
@@ -468,18 +461,10 @@ SECRET_PREF_KEYS: frozenset[str] = frozenset({"notify_discord_webhook"})
 
 class Preferences:
     def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER) -> None:
-        """Create table if missing."""
+        """Tables come from ``logr.migrations``."""
         self.user_id = user_id
         self.db = db
-        with self.db:
-            self.db.execute(
-                "CREATE TABLE IF NOT EXISTS preferences ("
-                " user_id    TEXT NOT NULL DEFAULT 'local',"
-                " key        TEXT NOT NULL,"
-                " value      TEXT NOT NULL,"
-                " updated_at TEXT NOT NULL,"
-                " PRIMARY KEY (user_id, key))"
-            )
+        migrations.migrate(db)
 
     def get(self, key: str) -> str | None:
         row = self.db.execute(

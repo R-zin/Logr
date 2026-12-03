@@ -65,6 +65,11 @@ def dt_or_none(s: str | None) -> datetime | None:
     return datetime.fromisoformat(s) if s else None
 
 
+def dt(s: str) -> datetime:
+    """A NOT NULL timestamp column."""
+    return datetime.fromisoformat(s)
+
+
 class View:
     """Everything one request needs: the store, the (optional) user and lazily
     built per-user stores and cross-source groups — the API's ``cli.Ctx``."""
@@ -75,6 +80,12 @@ class View:
         self.now = now or utcnow()
 
     # --- per-user stores (only when signed in) ---
+
+    @property
+    def user_id(self) -> str:
+        """The signed-in user's id (routes using ``UserViewDep`` always have one)."""
+        assert self.user is not None
+        return self.user.id
 
     @cached_property
     def tracker(self) -> Tracker:

@@ -166,7 +166,8 @@ def test_calendar_ics_oauth_without_cookie(oauth):
     assert oauth.post("/api/feed/rotate", headers=H).status_code == 401
     oauth.post("/api/tracked", json={"uid": "devpost:gamma"}, headers=alice)
     oauth.post("/api/tracked", json={"uid": "devfolio:alpha"}, headers=bob)
-    a_url, b_url = oauth.get("/api/feed", headers=alice).json()["url"], oauth.get("/api/feed", headers=bob).json()["url"]
+    a_url = oauth.get("/api/feed", headers=alice).json()["url"]
+    b_url = oauth.get("/api/feed", headers=bob).json()["url"]
     assert a_url != b_url
     # no session at all: the token alone is the credential, and picks the user
     a = oauth.get(f"/api/calendar.ics?token={token_of(a_url)}")

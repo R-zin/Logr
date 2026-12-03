@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -9,7 +9,7 @@ import pytest
 from logr import cli
 from logr.dedupe import group, normalize, titles_match
 from logr.http import Http
-from logr.models import Hackathon, Mode, Round, RoundKind, Source, classify_round
+from logr.models import Hackathon, Round, RoundKind, Source, classify_round
 from logr.sources.devpost import DevpostConnector, dates_patch, parse_dates_page
 from logr.sources.luma import LumaConnector, resolve_place
 from logr.sources.unstop import UnstopConnector, parse_rounds, rounds_patch
@@ -17,7 +17,7 @@ from logr.store import Store
 from logr.sync import SyncOptions, sync
 
 FIX = Path(__file__).parent / "fixtures"
-UTC = timezone.utc
+UTC = UTC
 NOW = datetime(2026, 11, 25, 6, tzinfo=UTC)
 
 
