@@ -16,4 +16,12 @@ CONNECTORS: dict[Source, type[Connector]] = {
     Source.LUMA: LumaConnector,
 }
 
-__all__ = ["CONNECTORS", "Connector"]
+
+
+def images_allowed(source: Source) -> bool:
+    """May Logr show this source's banner images (``Connector.images_allowed``)?"""
+    conn = CONNECTORS.get(source)
+    return conn is not None and conn.images_allowed
+
+
+__all__ = ["CONNECTORS", "Connector", "images_allowed"]

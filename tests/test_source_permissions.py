@@ -229,6 +229,30 @@ def test_reminders_for_a_tracked_listing_of_a_disabled_source_still_come(db, mon
     assert [m.uid for m in msgs] == ["devfolio:solo"]
 
 
+# --- banner images -------------------------------------------------------------------
+
+
+def test_source_images_are_not_served_unless_the_source_allows_it(db, monkeypatch):
+    s = Store(db)
+    s.upsert_many([h.model_copy(update={"image_url": f"https://img.example/{h.source_id}.png"}) for h in seed()])
+    s.close()
+    c = client_for(db, monkeypatch, None)
+    assert c.post("/api/tracked", json={"uid": "devfolio:solo"}, headers=H).status_code == 201
+    assert [i["image_url"] for i in _items(c)] == [None, None, None]
+    assert c.get("/api/hackathons/devfolio:solo").json()["image_url"] is None
+    assert c.get("/api/tracked").json()[0]["hackathon"]["image_url"] is None
+    # a source that has said yes (images_allowed on its connector) gets its banner shown
+    monkeypatch.setattr(CONNECTORS[Source.DEVFOLIO], "images_allowed", True)
+    shown = {i["uid"]: i["image_url"] for i in _items(c)}
+    assert shown == {"devfolio:alpha": "https://img.example/alpha.png",
+                     "devfolio:solo": "https://img.example/solo.png", "unstop:1794479": None}
+
+
+def test_no_source_allows_images_yet():
+    # flip one only after the source has agreed in writing (docs/SOURCES.md)
+    assert [s.value for s, c in CONNECTORS.items() if c.images_allowed] == []
+
+
 # --- health ------------------------------------------------------------------------
 
 
