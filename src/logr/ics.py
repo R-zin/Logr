@@ -271,8 +271,11 @@ class FeedTokens:
 
     def user_for(self, token: str) -> str | None:
         """Constant-time comparison isn't needed for a DB lookup by a 256-bit
-        random token, but reject empty/short tokens without querying."""
+        random token, but reject empty/short tokens without querying. A disabled
+        account's token is no one's: disabling ends every way in, not just the
+        sessions (local mode's user has no ``users`` row, hence the outer join)."""
         if not isinstance(token, str) or len(token) < MIN_TOKEN_LEN:
             return None
-        row = self.db.execute("SELECT user_id FROM feed_tokens WHERE token = ?", (token,)).fetchone()
+        row = self.db.execute("SELECT f.user_id FROM feed_tokens f LEFT JOIN users u ON u.id = f.user_id"
+                              " WHERE f.token = ? AND u.disabled_at IS NULL", (token,)).fetchone()
         return row[0] if row else None
