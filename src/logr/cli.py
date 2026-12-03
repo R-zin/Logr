@@ -446,8 +446,13 @@ DEFAULT_WEB_DIR = Path(__file__).resolve().parents[2] / "web" / "out"
 def cmd_serve(args: argparse.Namespace, ctx: Ctx) -> int:
     try:
         from logr.api import run  # needs the [web] extra
+        from logr.api.site import SiteConfig
     except ImportError as exc:
         raise CliError(f"the web server needs extra packages: pip install -e '.[web]' ({exc.name} missing)") from None
+    try:
+        SiteConfig.from_env()  # operator details printed on the privacy and contact pages
+    except ValueError as exc:
+        raise CliError(f"bad site settings: {exc}", 2) from None
     auth_mode = (os.environ.get("LOGR_AUTH") or "local").strip().lower()
     if auth_mode == "local" and not _is_loopback(args.host) and not args.allow_remote:
         raise CliError(f"refusing to serve local mode on {args.host}: local mode has no sign-in, so anyone who "
