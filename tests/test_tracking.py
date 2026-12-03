@@ -349,6 +349,39 @@ def test_upcoming_after_submitting_single_stage_leaves_only_todos(listing):
     assert [d.label for d in upcoming(listing, t, NOW)] == ["todo: record demo video"]
 
 
+def test_reveals_bug_registered_event_has_no_next_action():
+    # Luma publishes no registration cutoff, so the event start stands in for it
+    # (approximate). Registering drops "registration closes", and nothing used to
+    # replace it: a registered Luma event had no next action and got no reminders.
+    start = datetime(2026, 12, 1, 13, tzinfo=UTC)
+    h = Hackathon(source=Source.LUMA, source_id="evt", title="Meetup Hack", url="https://lu.ma/x",
+                  starts_at=start, ends_at=start + timedelta(hours=8),
+                  registration_closes_at=start, approx_fields=["registration_closes_at"])
+    assert next_action(h, _t(Status.REGISTERED), NOW) == Deadline("event starts", start, False)
+    assert next_action(h, _t(Status.TEAM_FORMED), NOW) == Deadline("event starts", start, False)
+    # interested users still see the registration cutoff, not a second entry for the start
+    assert [d.label for d in upcoming(h, _t(Status.INTERESTED), NOW)] == ["registration closes"]
+
+
+def test_reveals_bug_shortlisted_team_not_reminded_of_finale():
+    # Unstop: the on-ground finale is an event round; its start is also ``starts_at``.
+    finale = datetime(2027, 2, 19, 2, 30, tzinfo=UTC)
+    demo = datetime(2027, 2, 25, 9, tzinfo=UTC)
+    h = hk(starts_at=finale, rounds=[
+        Round(name="Round 1: Idea Submission", starts_at=datetime(2026, 11, 1, tzinfo=UTC),
+              ends_at=datetime(2026, 11, 20, tzinfo=UTC)),
+        Round(name="On-Ground Final Round", starts_at=finale, ends_at=finale + timedelta(days=1)),
+        Round(name="Demo Day", starts_at=demo, ends_at=demo + timedelta(hours=4)),
+    ])
+    # one entry per instant, named after the round when a round starts then
+    assert upcoming(h, _t(Status.SHORTLISTED), NOW) == [
+        Deadline("On-Ground Final Round starts", finale, False),
+        Deadline("Demo Day starts", demo, False),
+    ]
+    # submitted (not yet shortlisted): the finale may not apply to you, so stay quiet
+    assert upcoming(h, _t(Status.SUBMITTED), NOW) == []
+
+
 def test_registration_tie_does_not_hide_round_deadline():
     # Live case (Inceptrix 3.0): registration and Round 1 close at the same minute.
     same = datetime(2026, 12, 24, 18, 29, tzinfo=UTC)
@@ -445,3 +478,72 @@ def test_timestamps_stored_as_utc_z(tr, store):
     added, = store.db.execute("SELECT added_at FROM tracked").fetchone()
     due, = store.db.execute("SELECT due_at FROM tracked_checklist").fetchone()
     assert added.endswith("Z") and due == "2026-12-01T00:00:00Z"
+
+
+# --- two requests at once (double click, two tabs) ----------------------------
+#
+# Model tests: the interleaving can't be forced through the API, so the first
+# request's connection is wrapped and the second request runs to completion on
+# its own connection just before the first one's INSERT — after any "already
+# there?" check the first did. That's what two web workers do with real timing.
+
+
+class _Racing:
+    """Proxy for a sqlite3 connection: runs ``other()`` once, just before the
+    first statement containing ``when`` executes."""
+
+    def __init__(self, db, when, other):
+        self._db, self._when, self._other = db, when, other
+
+    def execute(self, sql, *args):
+        if self._other and self._when in sql:
+            other, self._other = self._other, None
+            other()
+        return self._db.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def __enter__(self):
+        return self._db.__enter__()
+
+    def __exit__(self, *exc):
+        return self._db.__exit__(*exc)
+
+
+def test_reveals_bug_double_track_raises(tmp_path, clock):
+    path = tmp_path / "race.db"
+    a, b = Store(path), Store(path)
+    second = Tracker(b.db)
+    first = Tracker(_Racing(a.db, "INSERT INTO tracked (", lambda: second.track(UID)))
+    t = first.track(UID)  # used to raise sqlite3.IntegrityError (HTTP 500)
+    assert t.status is Status.INTERESTED
+    hist = a.db.execute("SELECT old_status, new_status FROM tracked_status_history WHERE uid=?", (UID,)).fetchall()
+    assert [tuple(r) for r in hist] == [(None, "interested")]
+
+
+def test_reveals_bug_double_add_member_raises(tmp_path, clock):
+    path = tmp_path / "race.db"
+    a, b = Store(path), Store(path)
+    Tracker(a.db).track(UID)
+    second = Tracker(b.db)
+    first = Tracker(_Racing(a.db, "INSERT INTO tracked_team", lambda: second.add_member(UID, "Asha")))
+    t = first.add_member(UID, "asha ")  # used to raise sqlite3.IntegrityError (HTTP 500)
+    assert t.team == ["Asha"]
+
+
+def test_many_tracked_filtered_by_status_keeps_each_ones_team(tr):
+    # > 50 uids: team/checklist/history are loaded for the whole user and split up
+    for i in range(60):
+        uid = f"devpost:m{i}"
+        tr.track(uid)
+        tr.add_member(uid, f"P{i}")
+        tr.add_todo(uid, f"todo {i}")
+        if i < 55:
+            tr.set_status(uid, Status.REGISTERED)
+    got = tr.all([Status.REGISTERED])
+    assert [t.uid for t in got] == [f"devpost:m{i}" for i in range(55)]
+    assert all(t.team == [f"P{i}"] and [c.text for c in t.checklist] == [f"todo {i}"] for i, t in enumerate(got))
+    hist = tr.histories([t.uid for t in got])
+    assert [c.new for c in hist["devpost:m7"]] == [Status.INTERESTED, Status.REGISTERED]
+    assert tr.get("devpost:m59").team == ["P59"]

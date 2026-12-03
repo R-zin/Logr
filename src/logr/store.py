@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS hackathons (
     first_seen_at          TEXT NOT NULL,
     last_seen_at           TEXT NOT NULL,
     missing_syncs          INTEGER NOT NULL DEFAULT 0,
-    delisted_at            TEXT
+    delisted_at            TEXT,
+    fetch_scope            TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_h_reg ON hackathons(registration_closes_at);
 CREATE INDEX IF NOT EXISTS ix_h_sub ON hackathons(submission_deadline);
@@ -73,6 +74,7 @@ MIGRATIONS = [
     ("sync_runs", "enriched", "INTEGER DEFAULT 0"),
     ("sync_runs", "enrich_errors", "INTEGER DEFAULT 0"),
     ("sync_runs", "delisted", "INTEGER DEFAULT 0"),
+    ("hackathons", "fetch_scope", "TEXT"),
 ]
 
 
@@ -191,19 +193,25 @@ class Store:
                     changes.append((f"round: {name}", ro.get(name), rn.get(name)))
         return sorted(changes)
 
-    def mark_seen(self, source: Source, seen_uids: set[str], *, delist_after: int = DELIST_AFTER) -> int:
+    def mark_seen(self, source: Source, seen_uids: set[str], *, scope: str = "",
+                  delist_after: int = DELIST_AFTER) -> int:
         """After a *successful* sync: reset seen listings, count misses for the
         rest, and delist those missing ``delist_after`` times in a row.
-        Returns how many were newly delisted."""
+        Returns how many were newly delisted.
+
+        ``scope`` is what the connector searched (``Connector.scope``). A listing
+        last seen under another scope (Luma: other cities) wasn't looked for, so
+        it isn't counted as missing; rows from before scopes were recorded are."""
         now = _iso(utcnow())
         with self.db:
             known = {r["uid"] for r in self.db.execute("SELECT uid FROM hackathons WHERE source=?", (source.value,))}
             seen = known & seen_uids
             missing = known - seen_uids
-            self.db.executemany("UPDATE hackathons SET missing_syncs=0, delisted_at=NULL WHERE uid=?",
-                                [(u,) for u in seen])
-            self.db.executemany("UPDATE hackathons SET missing_syncs=missing_syncs+1 WHERE uid=?",
-                                [(u,) for u in missing])
+            self.db.executemany("UPDATE hackathons SET missing_syncs=0, delisted_at=NULL, fetch_scope=? WHERE uid=?",
+                                [(scope, u) for u in seen])
+            self.db.executemany("UPDATE hackathons SET missing_syncs=missing_syncs+1 "
+                                "WHERE uid=? AND (fetch_scope IS NULL OR fetch_scope=?)",
+                                [(u, scope) for u in missing])
             cur = self.db.execute(
                 "UPDATE hackathons SET delisted_at=? WHERE source=? AND delisted_at IS NULL AND missing_syncs>=?",
                 (now, source.value, delist_after),

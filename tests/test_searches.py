@@ -141,11 +141,50 @@ def test_sources_and_modes():
     assert not Filter(modes=[Mode.OFFLINE, Mode.HYBRID]).matches(h, NOW)
 
 
+@pytest.mark.parametrize("q", ["ai hackathon", "hackathon agents", "bengaluru", "Bengaluru AI"])
+def test_reveals_bug_search_needs_the_exact_substring(q):
+    # Words in a different order, or a city's other spelling, found nothing.
+    h = hk(title="AI Agents Hackathon", location="Bangalore, Karnataka")
+    assert Filter(search=q).matches(h, NOW)
+
+
+def test_reveals_bug_search_matches_inside_words():
+    assert not Filter(search="ai").matches(hk(title="Chainlink Block Magic", location="Online"), NOW)
+    assert not Filter(search="ai hack").matches(hk(title="Chainlink Hack", location="Online"), NOW)
+
+
+def test_search_last_word_is_a_prefix_while_typing():
+    h = hk(title="Smart Hackathon", location="Pune")
+    assert Filter(search="hac").matches(h, NOW)  # debounced search-as-you-type
+    assert Filter(search="smart hac").matches(h, NOW)
+    assert not Filter(search="sma hackathon").matches(h, NOW)  # only the last word
+    assert Filter(search="poona").matches(h, NOW)
+
+
 def test_search():
     h = hk(title="Smart Hack", organizer="ACME", location="Pune", themes=["Fintech"])
     for q in ("smart", "acme", "PUNE", "fintech"):
         assert Filter(search=q).matches(h, NOW)
     assert not Filter(search="blockchain").matches(h, NOW)
+
+
+@pytest.mark.parametrize("want,theme", [
+    ("ai", "Blockchain"), ("ai", "Sustainability"), ("ai", "Retail"), ("ai", "Air Quality"),
+    ("art", "Artificial Intelligence"), ("ml", "HTML/CSS"),
+])
+def test_reveals_bug_theme_matches_inside_other_words(want, theme):
+    # Substring matching: `--theme ai` listed every blockchain hackathon.
+    assert not Filter(themes=[want]).matches(hk(themes=[theme]), NOW)
+
+
+@pytest.mark.parametrize("want,theme", [
+    ("ai", "AI"), ("ai", "AI/ML"), ("ai", "Generative AI"), ("AI", "Machine Learning/AI"),
+    ("intelligence", "Artificial Intelligence"), ("machine learning", "Machine Learning/AI"),
+    ("web", "Web3"), ("web3", "Web 3.0"), ("health", "Healthcare"), ("health", "HealthTech"),
+    ("block", "Blockchain"), ("fintech", "FinTech & Payments"), ("ia", "Inteligência Artificial / IA"),
+])
+def test_theme_matches_words_and_word_starts(want, theme):
+    assert Filter(themes=[want]).matches(hk(themes=[theme]), NOW)
 
 
 def test_themes():

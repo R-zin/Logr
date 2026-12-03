@@ -46,17 +46,20 @@ STATE_SCHEMA = "CREATE TABLE IF NOT EXISTS scheduler_state (job TEXT PRIMARY KEY
 
 
 def resolve_admins(env: Mapping[str, str] | None = None) -> list[str]:
-    """Users who receive health alerts: ``["local"]`` in local auth mode, else
-    ``LOGR_ADMINS``. Uses ``auth.AuthConfig.from_env`` when the web extra is
-    installed; falls back to reading the same variables directly."""
+    """The admins (who get health alerts and whose ``luma_near`` sets the sync
+    scope): ``["local"]`` in local auth mode, else ``LOGR_ADMINS``. Uses
+    ``auth.AuthConfig.from_env`` when the web extra is installed and the config
+    is complete; otherwise reads the same two variables directly, since the
+    admin list doesn't need the web server's secrets (``logr sync`` from cron)."""
     env = os.environ if env is None else env
     try:
         from logr.auth import AuthConfig  # needs fastapi ([web] extra)
-    except ImportError:
+
+        cfg = AuthConfig.from_env(env)
+    except (ImportError, ValueError):
         mode = (env.get("LOGR_AUTH") or "local").strip().lower()
         admins = sorted({a.strip() for a in (env.get("LOGR_ADMINS") or "").split(",") if a.strip()})
         return ["local"] if mode == "local" else admins
-    cfg = AuthConfig.from_env(env)
     return ["local"] if cfg.mode == "local" else sorted(cfg.admins)
 
 
@@ -80,16 +83,36 @@ def luma_places(prefs_value: str | None, env: Mapping[str, str] | None = None) -
     return out
 
 
+def luma_scope(db: sqlite3.Connection, env: Mapping[str, str] | None = None,
+               admins: list[str] | None = None) -> list[str]:
+    """The instance's Luma places, the same for every sync (``logr sync``, the
+    scheduler, "Sync now"), so one never delists what another fetched:
+    ``$LOGR_LUMA_NEAR``, else the admins' ``luma_near`` prefs merged in order
+    (in local mode that's the one local user). Invalid places are dropped."""
+    from logr.searches import Preferences
+
+    env = os.environ if env is None else env
+    if (env.get("LOGR_LUMA_NEAR") or "").strip():
+        return luma_places(None, env)
+    admins = resolve_admins(env) if admins is None else admins
+    raw = ";".join(Preferences(db, a).get("luma_near") or "" for a in admins)
+    return list(dict.fromkeys(luma_places(raw, {})))
+
+
 def default_sync_fn(db_path: str | Path) -> JobFn:
     def run_sync(now: datetime) -> None:
-        from logr.searches import Preferences
+        from logr import locks
         from logr.store import Store
         from logr.sync import SyncOptions, sync
 
         store = Store(db_path)
         try:
-            places = luma_places(Preferences(store.db).get("luma_near"))
-            reports = sync(store, None, options=SyncOptions(connector_opts={Source.LUMA: {"places": places}}))
+            with locks.held(store.db, locks.SYNC, "scheduler", locks.SYNC_TTL) as lease:
+                if lease is None:  # "Sync now" or `logr sync` got there first: that's this run
+                    log.info("sync skipped: another sync is running")
+                    return
+                places = luma_scope(store.db)
+                reports = sync(store, None, options=SyncOptions(connector_opts={Source.LUMA: {"places": places}}))
         finally:
             store.close()
         for r in reports:
@@ -117,6 +140,9 @@ def default_notify_fn(db_path: str | Path) -> JobFn:
             rep = notify.run_pass(store, now, config, admins=admins)
         finally:
             store.close()
+        if rep.busy:
+            log.info("notify skipped: another pass is running")
+            return
         log.info("notify: %d user(s), %d sent, %d failed", rep.users, rep.sent, len(rep.failed))
         for f in rep.failed:
             log.warning("notify delivery failed: %s", f)

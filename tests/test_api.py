@@ -11,11 +11,11 @@ from fastapi.testclient import TestClient
 
 import logr.auth
 import logr.sync
+from logr import cli, scheduler
 from logr.api import create_app
-from logr.api import sync as api_sync
 from logr.auth import AuthConfig, OAuthProvider, User
 from logr.models import Hackathon, Mode, Round, Source
-from logr.searches import PREF_KEYS
+from logr.searches import PREF_KEYS, Preferences
 from logr.store import Store
 
 H = {"X-Requested-With": "logr"}
@@ -77,9 +77,9 @@ def oauth_config() -> AuthConfig:
                       admins=frozenset({"github:1"}))
 
 
-def wait_idle() -> None:
+def wait_idle(client) -> None:
     for _ in range(200):
-        if not api_sync.is_running():
+        if not client.get("/api/sync/status").json()["running"]:
             return
         threading.Event().wait(0.025)
     raise AssertionError("background sync did not finish")
@@ -288,9 +288,11 @@ def test_calendar_scope_tracked(client):
     client.post("/api/tracked", json={"uid": "luma:evt-alpha", "status": "registered"}, headers=H)
     client.post("/api/tracked/luma:evt-alpha/todos", json={"text": "deck", "due_at": iso(d(4))}, headers=H)
     ev = cal(client, d(0), d(40)).json()["events"]
-    # deadlines come from the best record (devfolio), minus registration (already registered)
+    # deadlines come from the best record (devfolio), minus registration (already registered),
+    # plus when the event starts (you're going)
     assert [(e["kind"], e["label"]) for e in ev] == [
-        ("todo", "todo: deck"), ("round_end", "Idea Submission ends"), ("round_end", "Prototype Submission ends")]
+        ("todo", "todo: deck"), ("round_end", "Idea Submission ends"), ("start", "event starts"),
+        ("round_end", "Prototype Submission ends")]
     assert all(e["uid"] == "luma:evt-alpha" and e["tracked_status"] == "registered" for e in ev)
     assert ev[0]["title"] == "Alpha Quantum AI Hackathon"
 
@@ -488,7 +490,7 @@ def test_sync_start_conflict_and_status(client, monkeypatch, db):
     r = client.post("/api/sync", headers=H)
     assert r.status_code == 409 and "detail" in r.json()
     release.set()
-    wait_idle()
+    wait_idle(client)
     status = client.get("/api/sync/status").json()
     assert status["running"] is False
     [run] = status["runs"]
@@ -509,8 +511,147 @@ def test_sync_survives_a_crashing_sync(client, monkeypatch):
     monkeypatch.setattr(logr.sync, "sync", boom)
     assert client.post("/api/sync", headers=H).status_code == 202
     assert done.wait(5)
-    wait_idle()
+    wait_idle(client)
     assert client.get("/api/sync/status").json()["running"] is False
+
+
+# --- one sync at a time, whoever starts it -----------------------------------------
+
+
+def _blocking_sync(monkeypatch):
+    """Stub sync (also the CLI's imported name): the first call blocks until
+    released; every call is recorded."""
+    started, release, calls = threading.Event(), threading.Event(), []
+
+    def fake(store, sources=None, *, http=None, options=None):
+        calls.append(threading.current_thread().name)
+        if len(calls) == 1:
+            started.set()
+            release.wait(5)
+        return []
+
+    monkeypatch.setattr(logr.sync, "sync", fake)
+    monkeypatch.setattr(cli, "sync", fake)
+    return started, release, calls
+
+
+def test_reveals_bug_other_syncs_run_during_dashboard_sync(client, monkeypatch, db, capsys):
+    # "Sync now" is running; the scheduler's 6-hourly job fires and someone runs
+    # `logr sync`. Each used to start a second (and third) sync over the same rows.
+    started, release, calls = _blocking_sync(monkeypatch)
+    assert client.post("/api/sync", headers=H).status_code == 202
+    assert started.wait(5)
+    scheduler.default_sync_fn(db)(datetime.now(UTC))
+    cli.main(["--db", str(db), "sync"])
+    assert "already running" in capsys.readouterr().err
+    release.set()
+    wait_idle(client)
+    assert len(calls) == 1
+
+
+def test_reveals_bug_dashboard_sync_starts_during_scheduled_sync(client, monkeypatch, db):
+    started, release, calls = _blocking_sync(monkeypatch)
+    job = threading.Thread(target=scheduler.default_sync_fn(db), args=(datetime.now(UTC),))
+    job.start()
+    assert started.wait(5)
+    assert client.get("/api/sync/status").json()["running"] is True
+    assert client.post("/api/sync", headers=H).status_code == 409
+    release.set()
+    job.join(5)
+    assert len(calls) == 1
+    assert client.get("/api/sync/status").json()["running"] is False
+
+
+# --- the same Luma scope for every sync ---------------------------------------------
+
+
+def _capture_places(monkeypatch):
+    seen = []
+
+    def fake(store, sources=None, *, http=None, options=None):
+        seen.append(options.connector_opts[Source.LUMA]["places"])
+        return []
+
+    monkeypatch.setattr(logr.sync, "sync", fake)
+    monkeypatch.setattr(cli, "sync", fake)
+    return seen
+
+
+def test_reveals_bug_luma_scope_differs_between_dashboard_and_scheduler(client, monkeypatch, db):
+    # The dashboard read the admin's pref first, the scheduler and CLI the env var
+    # first. Listings only one of them fetched were delisted by the other's syncs.
+    seen = _capture_places(monkeypatch)
+    monkeypatch.delenv("LOGR_AUTH", raising=False)
+    client.put("/api/prefs/luma_near", json={"value": "bengaluru"}, headers=H)
+    monkeypatch.setenv("LOGR_LUMA_NEAR", "mumbai")
+    assert client.post("/api/sync", headers=H).status_code == 202
+    wait_idle(client)
+    scheduler.default_sync_fn(db)(datetime.now(UTC))
+    cli.main(["--db", str(db), "sync"])
+    assert seen == [["mumbai"], ["mumbai"], ["mumbai"]]
+
+
+def test_reveals_bug_scheduled_sync_ignores_luma_near_in_oauth_mode(db, monkeypatch):
+    # The scheduler read the prefs of user "local", who doesn't exist in OAuth mode.
+    seen = _capture_places(monkeypatch)
+    monkeypatch.delenv("LOGR_LUMA_NEAR", raising=False)
+    for k, v in {"LOGR_AUTH": "oauth", "LOGR_ADMINS": "github:1", "LOGR_SESSION_SECRET": "s" * 32,
+                 "LOGR_GITHUB_CLIENT_ID": "id", "LOGR_GITHUB_CLIENT_SECRET": "secret"}.items():
+        monkeypatch.setenv(k, v)
+    s = Store(db)
+    Preferences(s.db, "github:1").set("luma_near", "bengaluru")
+    s.close()
+    scheduler.default_sync_fn(db)(datetime.now(UTC))
+    cli.main(["--db", str(db), "sync"])
+    assert seen == [["bengaluru"], ["bengaluru"]]
+
+
+def test_cli_sync_does_not_need_the_web_servers_secrets(db, monkeypatch):
+    # `logr sync` from cron on the server: LOGR_AUTH and LOGR_ADMINS are set but
+    # the session secret and OAuth client live only in the web service's env.
+    seen = _capture_places(monkeypatch)
+    monkeypatch.delenv("LOGR_LUMA_NEAR", raising=False)
+    monkeypatch.delenv("LOGR_SESSION_SECRET", raising=False)
+    monkeypatch.setenv("LOGR_AUTH", "oauth")
+    monkeypatch.setenv("LOGR_ADMINS", "github:1")
+    s = Store(db)
+    Preferences(s.db, "github:1").set("luma_near", "bengaluru")
+    s.close()
+    cli.main(["--db", str(db), "sync"])  # used to raise: LOGR_AUTH=oauth needs LOGR_SESSION_SECRET
+    assert seen == [["bengaluru"]]
+
+
+def _count_sql(monkeypatch):
+    """Statements run by every Store the app opens from now on."""
+    stmts: list[str] = []
+    orig = Store.__init__
+
+    def init(self, path):
+        orig(self, path)
+        self.db.set_trace_callback(stmts.append)
+
+    monkeypatch.setattr(Store, "__init__", init)
+    dml = {"SELECT", "INSERT", "UPDATE", "DELETE"}
+    return lambda: [q for q in stmts if q.lstrip().split(None, 1)[0].upper() in dml]
+
+
+def test_reveals_bug_tracked_list_queries_grow_quadratically(client, db, monkeypatch):
+    # Each item rebuilt the whole tracked map (2 queries per tracked row) and
+    # loaded its history and hackathon one by one: 922 statements for 20 tracked.
+    s = Store(db)
+    s.upsert_many([Hackathon(source=Source.DEVPOST, source_id=f"q{i}", title=f"Q{i}", url=f"https://q{i}.example")
+                   for i in range(20)])
+    s.close()
+    for i in range(20):
+        uid = f"devpost:q{i}"
+        client.post("/api/tracked", json={"uid": uid}, headers=H)
+        client.post(f"/api/tracked/{uid}/team", json={"name": "Asha"}, headers=H)
+        assert client.post(f"/api/tracked/{uid}/todos", json={"text": "deck"}, headers=H).status_code == 201
+    sql = _count_sql(monkeypatch)
+    r = client.get("/api/tracked", headers=H)
+    assert r.status_code == 200 and len(r.json()) == 20
+    assert r.json()[0]["team"] == ["Asha"] and r.json()[0]["checklist"][0]["text"] == "deck"
+    assert len(sql()) <= 10, "\n".join(sql()[:15])
 
 
 # --- oauth mode -------------------------------------------------------------------
@@ -562,4 +703,4 @@ def test_oauth_users_are_isolated_and_sync_needs_admin(db, monkeypatch):
 
     assert c.post("/api/sync", headers=bob).status_code == 403
     assert c.post("/api/sync", headers=alice).status_code == 202
-    wait_idle()
+    wait_idle(c)

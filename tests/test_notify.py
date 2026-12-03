@@ -270,6 +270,30 @@ def test_custom_offsets(store, monkeypatch):
         UID, "registration closes", D, timedelta(minutes=30))
 
 
+def test_reveals_bug_two_workers_send_the_same_reminder(store, monkeypatch, tmp_path):
+    # Two web workers run `serve --schedule`, so two notify jobs can overlap. Model:
+    # worker B's whole pass runs while worker A is mid-send (A has checked "not
+    # sent yet" but not recorded it) — B used to send the same reminder again.
+    upsert(store, monkeypatch, hk(registration_closes_at=D), T_TRACK)
+    user(store, notify_email="me@example.com")
+    sink, other = Sink(), Store(tmp_path / "n.db")
+    reports = []
+
+    class Overlapping(FakeChannel):
+        def send(self, msg):
+            if not reports:
+                reports.append(run_pass(other, D - timedelta(hours=20), CFG, channel_factory=sink.factory))
+            super().send(msg)
+
+    def factory(prefs, config):
+        return [Overlapping(ch.name, ch.dest, sink) for ch in sink.factory(prefs, config)]
+
+    run_pass(store, D - timedelta(hours=20), CFG, channel_factory=factory)
+    assert [(c, m.subject) for c, _, m in sink.sent] == [("email", "⏰ Inceptrix 3.0 — registration closes in 20 hours")]
+    assert reports[0].busy is True and reports[0].sent == 0
+    other.close()
+
+
 def test_smallest_due_offset_only_one_message_and_suppressed_marked(store, monkeypatch):
     upsert(store, monkeypatch, hk(registration_closes_at=D), T_TRACK)
     user(store, notify_email="me@example.com", notify_discord_webhook=HOOK)
@@ -299,6 +323,29 @@ def test_full_schedule_without_repeats(store, monkeypatch):
     assert Outbox(store.db).last_pass("local") == D - timedelta(hours=1)
 
 
+def test_reveals_bug_refined_date_repeats_reminder(store, monkeypatch):
+    # Devpost's date-only deadline is 00:00 UTC until the detail page gives the real
+    # time (never earlier). Reading it later isn't a move, so the "7 days" reminder
+    # already sent shouldn't come again for the same deadline a day later.
+    rough = datetime(2026, 12, 4, tzinfo=UTC)
+    exact = datetime(2026, 12, 4, 23, 59, tzinfo=UTC)
+    dp = hk(Source.DEVPOST, "kiro", submission_deadline=rough, approx_fields=["submission_deadline"])
+    upsert(store, monkeypatch, dp, T_TRACK)
+    user(store, "devpost:kiro", notify_email="me@example.com")
+    sink = Sink()
+    run_pass(store, rough - timedelta(days=6, hours=12), CFG, channel_factory=sink.factory)
+    upsert(store, monkeypatch, dp.model_copy(update={"submission_deadline": exact, "approx_fields": []}),
+           rough - timedelta(days=6))
+    for before in (timedelta(days=6), timedelta(days=5, hours=12), timedelta(hours=20), timedelta(hours=2)):
+        run_pass(store, exact - before, CFG, channel_factory=sink.factory)
+    assert [m.subject for m in sink.of("reminder")] == [
+        "⏰ Inceptrix 3.0 — submission due in 6 days 12 hours",  # the 7-day reminder, once
+        "⏰ Inceptrix 3.0 — submission due in 20 hours",
+        "⏰ Inceptrix 3.0 — submission due in 2 hours",
+    ]
+    assert sink.of("moved") == []  # a refinement isn't a move
+
+
 def test_moved_deadline_restarts_schedule(store, monkeypatch):
     upsert(store, monkeypatch, hk(registration_closes_at=D), T_TRACK)
     user(store, notify_email="me@example.com")
@@ -325,6 +372,16 @@ def test_status_aware(store, monkeypatch):
     tr.set_status(UID, Status.WON)
     assert collect(store, "local", now, since=None) == []
     assert suppressed_keys(store, "local", now) == []
+
+
+def test_reveals_bug_registered_luma_event_gets_no_reminders(store, monkeypatch):
+    start = D + timedelta(days=2)
+    upsert(store, monkeypatch, hk(Source.LUMA, "evt-1", starts_at=start, ends_at=start + timedelta(hours=8),
+                                  registration_closes_at=start, approx_fields=["registration_closes_at"]), T_TRACK)
+    user(store, "luma:evt-1", status=Status.REGISTERED)
+    [m] = collect(store, "local", start - timedelta(hours=20), since=None)
+    assert m.key == rem_key("luma:evt-1", "event starts", start, timedelta(days=1))
+    assert m.subject == "⏰ Inceptrix 3.0 — event starts in 20 hours"
 
 
 def test_terminal_status_gets_no_moved_alerts(store, monkeypatch):
@@ -357,6 +414,50 @@ def test_best_record_of_merged_group_is_used(store, monkeypatch):
     assert msgs[0].key == rem_key("luma:evt-abc", "registration closes", D, timedelta(hours=3))
     assert msgs[0].url == "https://devfolio.example/inceptrix"
     assert "(approximate)" not in msgs[0].text
+
+
+def _merged_pair(store, monkeypatch):
+    """Luma copy (tracked) + Devfolio twin, merged; Devfolio is the best record."""
+    start = D + timedelta(days=5)
+    luma = hk(Source.LUMA, "evt-abc", starts_at=start, registration_closes_at=start,
+              approx_fields=["registration_closes_at"])
+    devfolio = hk(Source.DEVFOLIO, "inceptrix", starts_at=start, registration_closes_at=D,
+                  submission_deadline=start + timedelta(days=1))
+    monkeypatch.setattr(store_mod, "utcnow", lambda: T_TRACK - timedelta(days=1))
+    store.upsert_many([luma, devfolio])
+    user(store, "luma:evt-abc", notify_email="me@example.com")
+    return luma, devfolio, start
+
+
+def test_reveals_bug_no_moved_alert_when_merged_twin_moves(store, monkeypatch):
+    # Deadlines for the tracked Luma copy come from the Devfolio twin. When Devfolio
+    # extended registration, reminders followed the new date silently: the
+    # "deadline moved" alert only looked at the Luma record's history.
+    _, devfolio, _ = _merged_pair(store, monkeypatch)
+    upsert(store, monkeypatch, devfolio.model_copy(update={"registration_closes_at": D + timedelta(days=2)}),
+           T_TRACK + timedelta(days=1))
+    sink = Sink()
+    run_pass(store, NOW, CFG, channel_factory=sink.factory)
+    [moved] = sink.of("moved")
+    assert moved.uid == "luma:evt-abc"
+    assert "registration closes moved" in moved.text and "extended by 2d" in moved.text
+
+
+@pytest.mark.parametrize("same_pass", [True, False])
+def test_same_move_on_both_twins_alerts_once(store, monkeypatch, same_pass):
+    # Both copies report the move: in the same sync, or the second one a pass later
+    # (its detail page was cached). Either way it's one move, so one alert.
+    luma, devfolio, start = _merged_pair(store, monkeypatch)
+    sink = Sink()
+    upsert(store, monkeypatch, devfolio.model_copy(update={"starts_at": start + timedelta(days=1)}),
+           T_TRACK + timedelta(days=1))
+    if not same_pass:
+        run_pass(store, T_TRACK + timedelta(days=2), CFG, channel_factory=sink.factory)
+    upsert(store, monkeypatch, luma.model_copy(update={"starts_at": start + timedelta(days=1)}),
+           T_TRACK + timedelta(days=3))
+    run_pass(store, NOW, CFG, channel_factory=sink.factory)
+    [moved] = sink.of("moved")
+    assert "start moved" in moved.text
 
 
 def test_soonest_first(store, monkeypatch):

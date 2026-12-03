@@ -86,7 +86,8 @@ def sync(
                 # An empty result usually means the endpoint broke, not that every
                 # hackathon vanished — don't let it delist the whole source.
                 if items:
-                    rep.delisted = store.mark_seen(src, {h.uid for h in items}, delist_after=opts.delist_after)
+                    rep.delisted = store.mark_seen(src, {h.uid for h in items}, scope=conn.scope,
+                                                   delist_after=opts.delist_after)
             except Exception as exc:  # noqa: BLE001 — isolate per-source failures
                 rep.error = f"{type(exc).__name__}: {exc}"[:500]
             store.finish_run(run_id, fetched=rep.fetched, result=rep.result, error=rep.error,

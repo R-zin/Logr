@@ -321,6 +321,48 @@ def test_luma_searches_each_place():
     assert sum("latitude" not in p for p in seen) == 2  # plus the global feed
 
 
+def _luma_api(live):
+    """Fake Luma search: ``live`` maps a feed ("global", "bengaluru", "mumbai")
+    to the event ids it currently lists."""
+    near = {resolve_place("bengaluru")[0]: "bengaluru", resolve_place("mumbai")[0]: "mumbai"}
+
+    def handler(req):
+        lat = req.url.params.get("latitude")
+        feed = "global" if lat is None else near[float(lat)]
+        entries = [{"event": {"api_id": e, "name": f"{e} Hackathon", "url": e, "location_type": "offline",
+                              "start_at": "2026-12-20T10:00:00Z"}} for e in sorted(live.get(feed, ()))]
+        return httpx.Response(200, json={"entries": entries, "has_more": False})
+
+    return Http(httpx.Client(transport=httpx.MockTransport(handler)), min_interval=0)
+
+
+def _luma_sync(s, http, places):
+    sync(s, [Source.LUMA], http=http, options=SyncOptions(
+        enrich=False, delist_after=2, connector_opts={Source.LUMA: {"places": places}}))
+
+
+def test_reveals_bug_luma_scope_change_delists_listings_still_on_luma():
+    # The admin switches the Luma city from Bengaluru to Mumbai (or runs a one-off
+    # `logr sync --luma-near mumbai`). The Bengaluru-only hackathon wasn't looked
+    # for, but it used to count as missing and was delisted after two syncs.
+    live = {"global": {"g"}, "bengaluru": {"blr"}, "mumbai": {"bom"}}
+    s, http = Store(":memory:"), _luma_api(live)
+    _luma_sync(s, http, ["bengaluru"])
+    _luma_sync(s, http, ["mumbai"])
+    _luma_sync(s, http, ["mumbai"])
+    assert {h.uid for h in s.all()} == {"luma:g", "luma:blr", "luma:bom"}
+    # a hackathon that really disappears from the scope being searched is still delisted
+    live["mumbai"] = set()
+    _luma_sync(s, http, ["mumbai"])
+    _luma_sync(s, http, ["mumbai"])
+    assert {h.uid for h in s.all()} == {"luma:g", "luma:blr"}
+    # and back on the old scope, the Bengaluru listing is checked again
+    live["bengaluru"] = set()
+    _luma_sync(s, http, ["Bengaluru "])  # same place, written differently
+    _luma_sync(s, http, ["bengaluru"])
+    assert {h.uid for h in s.all()} == {"luma:g"}
+
+
 def test_cli_rejects_unknown_place(tmp_path, capsys):
     assert cli.main(["--db", str(tmp_path / "x.db"), "sync", "--luma-near", "atlantis"]) == 2
     assert "unknown place" in capsys.readouterr().err

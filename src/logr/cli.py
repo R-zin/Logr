@@ -21,10 +21,10 @@ from functools import cached_property
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logr import ics, notify
+from logr import ics, locks, notify
 from logr.dedupe import Listing, group
 from logr.models import Hackathon, Mode, Source, utcnow
-from logr.scheduler import Scheduler, resolve_admins
+from logr.scheduler import Scheduler, luma_scope, resolve_admins
 from logr.searches import LOCAL_USER, PREF_KEYS, SECRET_PREF_KEYS, Filter, Preferences, SavedSearches
 from logr.sources import CONNECTORS
 from logr.sources.luma import resolve_place
@@ -192,21 +192,24 @@ def _norm_name(name: str) -> str:
 def cmd_sync(args: argparse.Namespace, ctx: Ctx) -> int:
     sources = [Source(s) for s in args.source] if args.source else None
     places = list(args.luma_near or [])
-    if not places:
-        raw = os.environ.get("LOGR_LUMA_NEAR") or ctx.prefs.get("luma_near") or ""
-        places = [p for p in raw.split(";") if p.strip()]
     try:
         for p in places:
             resolve_place(p)
     except ValueError as exc:
         raise CliError(str(exc), 2) from None
+    if not places:  # the same scope as every other sync (see scheduler.luma_scope)
+        places = luma_scope(ctx.store.db)
     opts = SyncOptions(
         enrich=not args.no_enrich,
         enrich_ttl=timedelta(hours=args.enrich_ttl),
         enrich_limit=args.enrich_limit,
         connector_opts={Source.LUMA: {"places": places}},
     )
-    reports = sync(ctx.store, sources, options=opts)
+    with locks.held(ctx.store.db, locks.SYNC, "cli", locks.SYNC_TTL) as lease:
+        if lease is None:
+            current = locks.holder(ctx.store.db, locks.SYNC)
+            raise CliError(locks.busy_message(current) if current else "a sync is already running", 1)
+        reports = sync(ctx.store, sources, options=opts)
     failed = 0
     for r in reports:
         if r.error:
@@ -525,6 +528,8 @@ def cmd_notify(args: argparse.Namespace, ctx: Ctx) -> int:
         print(f"Dry run: {len(rep.would_send)} message(s) would be sent to {rep.users} user(s).")
         for user, channel, msg in rep.would_send:
             print(f"  {user:<20} {channel:<9} {msg.subject}")
+    elif rep.busy:
+        print("Another notification pass is running; it will send anything due.")
     else:
         print(f"Notification pass: {rep.users} user(s), {rep.sent} sent, {len(rep.failed)} failed.")
     for f in rep.failed:

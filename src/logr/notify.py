@@ -30,6 +30,11 @@ Reminder rules
   hackathon is tracked 2 hours before its deadline).
 - Dedupe key: ``f"rem:{uid}:{d.label}:{d.at.isoformat()}:{int(o.total_seconds())}"``.
   If the deadline moves, ``d.at`` changes, so the reminder schedule restarts.
+  Except: an offset already sent (or suppressed) for the same uid and label at a
+  time up to ``REFINE_WINDOW`` *earlier* isn't sent again. That's the most a
+  date-only deadline (00:00 UTC) moves when the exact time is read, which isn't a
+  move and logs nothing; without this the "7 days" reminder came twice. A real
+  move still gets its "moved" alert, and the remaining offsets follow it.
 
 Moved alerts
 ------------
@@ -73,6 +78,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from logr import locks
 from logr.dedupe import best_records
 from logr.models import Deadline, Hackathon
 from logr.searches import Preferences
@@ -87,6 +93,9 @@ MAX_OFFSET = timedelta(days=60)
 MAX_OFFSETS = 6
 STALE_AFTER = timedelta(hours=24)
 RETRY_FOR = timedelta(days=7)  # an undelivered moved alert is retried this long
+# Most a date-only deadline (stored as 00:00 UTC) moves when its exact time is
+# read: 23:59 on that day at UTC-12 is 35h59m later.
+REFINE_WINDOW = timedelta(hours=36)
 SMTP_TIMEOUT = 15.0
 HTTP_TIMEOUT = 10.0
 TELEGRAM_API = "https://api.telegram.org"
@@ -300,6 +309,12 @@ class Outbox:
                               (user_id, key, channel)).fetchone()
         return row is not None
 
+    def keys_with_prefix(self, user_id: str, prefix: str) -> list[str]:
+        """Distinct keys sent (or suppressed) on any channel that start with ``prefix``."""
+        return [r[0] for r in self.db.execute(
+            "SELECT DISTINCT key FROM notify_sent WHERE user_id=? AND substr(key, 1, ?) = ?",
+            (user_id, len(prefix), prefix))]
+
     def mark_sent(self, user_id: str, key: str, channel: str, at: datetime) -> None:
         """Idempotent."""
         with self.db:
@@ -380,6 +395,7 @@ class PassReport:
     failed: list[str] = field(default_factory=list)  # "user/channel: error" (no secrets)
     skipped_unconfigured: list[str] = field(default_factory=list)  # "user: telegram (no bot token)"
     would_send: list[tuple[str, str, Message]] = field(default_factory=list)  # dry run: (user, channel, msg)
+    busy: bool = False  # skipped: another pass was running (it sends what this one would have)
 
 
 def run_pass(
@@ -396,7 +412,21 @@ def run_pass(
     send every (message, channel) not yet sent; mark sent on success; mark
     suppressed keys; set last_pass = now. Admins additionally get
     health_messages. ``dry_run``: send nothing, mark nothing, don't advance
-    last_pass; fill ``would_send``. ``channel_factory`` is injectable for tests."""
+    last_pass; fill ``would_send``. ``channel_factory`` is injectable for tests.
+
+    Only one pass runs at a time across processes (``locks.NOTIFY``): two
+    overlapping passes would both see a message as not yet sent and send it
+    twice. A pass that finds another running returns at once with ``busy``."""
+    if dry_run:
+        return _run_pass(store, now, config, admins=admins, dry_run=True, channel_factory=channel_factory)
+    with locks.held(store.db, locks.NOTIFY, "notify", locks.NOTIFY_TTL) as lease:
+        if lease is None:
+            return PassReport(busy=True)
+        return _run_pass(store, now, config, admins=admins, dry_run=False, channel_factory=channel_factory)
+
+
+def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: list[str],
+              dry_run: bool, channel_factory) -> PassReport:
     now = _aware(now)
     report = PassReport()
     outbox = Outbox(store.db)
@@ -700,6 +730,19 @@ def _rem_key(uid: str, d: Deadline, offset_seconds: int) -> str:
     return f"rem:{uid}:{d.label}:{d.at.isoformat()}:{offset_seconds}"
 
 
+def _stages_done_before(outbox: Outbox, user_id: str, uid: str, d: Deadline) -> set[int]:
+    """Offsets (seconds) already sent or suppressed, on any channel, for this
+    deadline when it was up to ``REFINE_WINDOW`` earlier (see the module doc)."""
+    prefix = f"rem:{uid}:{d.label}:"
+    out: set[int] = set()
+    for key in outbox.keys_with_prefix(user_id, prefix):
+        at_s, _, off = key[len(prefix):].rpartition(":")
+        at = _parse_dt_opt(at_s)
+        if at is not None and d.at - REFINE_WINDOW <= at < d.at and off.isdigit():
+            out.add(int(off))
+    return out
+
+
 def _fmt_round_value(v: str | None, tz) -> str:
     if v is None:
         return "(none)"
@@ -758,12 +801,16 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     tz = _tz_for(prefs)
     offsets = _offsets_for(prefs)
     tracker = Tracker(store.db, user_id)
+    outbox = Outbox(store.db)  # make sure notify_sent exists (collect() may run before any pass)
     items: list[tuple[datetime, int, str, Message]] = []
     suppressed: list[str] = []
     for t in tracker.all():
         h = best.get(t.uid) or store.get(t.uid)
         for d in upcoming(h, t, now):
             due = [o for o in offsets if d.at - o <= now < d.at]
+            if due:
+                done = _stages_done_before(outbox, user_id, t.uid, d)
+                due = [o for o in due if int(o.total_seconds()) not in done]
             if not due:
                 continue
             smallest = min(due)
@@ -776,11 +823,20 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
         # changes since the previous pass, but never from before the user tracked it
         after = max(since, t.added_at) if since is not None else t.added_at
         own = store.get(t.uid) or h
+        # Your record's history, plus that of the merged group's best record: its
+        # dates are the ones you're shown and reminded of. Twins often report the
+        # same move (in one sync, or a pass apart), so a row whose new value is the
+        # one last seen for that field is an echo. A single record never echoes:
+        # each of its changes differs from the one before.
+        uids = [t.uid] if h is None or h.uid == t.uid else [t.uid, h.uid]
+        last: dict[str, str | None] = {}
         for row in store.db.execute(
-                "SELECT id, field, old_value, new_value, changed_at FROM date_changes WHERE uid=? ORDER BY id",
-                (t.uid,)).fetchall():
+                "SELECT id, field, old_value, new_value, changed_at FROM date_changes "
+                f"WHERE uid IN ({','.join('?' * len(uids))}) ORDER BY id", uids).fetchall():
+            echo = row["field"] in last and last[row["field"]] == row["new_value"]
+            last[row["field"]] = row["new_value"]
             changed = _parse_dt_opt(row["changed_at"])
-            if changed is None or changed <= after or changed > now:
+            if echo or changed is None or changed <= after or changed > now:
                 continue
             msg, sort_at = _moved(row, own, t.uid, tz)
             items.append((sort_at or now, 1, msg.key, msg))

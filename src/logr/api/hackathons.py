@@ -139,6 +139,8 @@ def _parse_when(name: str, value: str | None) -> datetime:
 def _deadline_kind(label: str) -> str:
     if label.startswith("todo: "):
         return "todo"
+    if label.endswith(" starts"):  # Hackathon.milestones(): "event starts", "<round> starts"
+        return "start"
     return "deadline" if label in DEADLINE_LABELS else "round_end"
 
 

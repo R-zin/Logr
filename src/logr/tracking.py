@@ -110,6 +110,9 @@ class Status(StrEnum):
 
 PIPELINE: tuple[Status, ...] = tuple(Status)
 TERMINAL: frozenset[Status] = frozenset({Status.WON, Status.LOST, Status.WITHDRAWN})
+# You're going to the event, so its start is something you must act on. Not
+# "submitted": an idea-round submission doesn't mean you'll be in the finale.
+ATTENDING: frozenset[Status] = frozenset({Status.REGISTERED, Status.TEAM_FORMED, Status.SHORTLISTED})
 
 
 @dataclass
@@ -192,14 +195,16 @@ class Tracker:
         if not self._exists(uid):
             now = _iso(utcnow())
             with self.db:
-                self.db.execute(
+                # ON CONFLICT: another request may have tracked it since the check
+                cur = self.db.execute(
                     "INSERT INTO tracked (user_id, uid, status, added_at, updated_at, notes, repo_url)"
-                    " VALUES (?,?,?,?,?,'',NULL)",
+                    " VALUES (?,?,?,?,?,'',NULL) ON CONFLICT DO NOTHING",
                     (self.user_id, uid, status.value, now, now))
-                self.db.execute(
-                    "INSERT INTO tracked_status_history (user_id, uid, old_status, new_status, changed_at, note)"
-                    " VALUES (?,?,NULL,?,?,NULL)",
-                    (self.user_id, uid, status.value, now))
+                if cur.rowcount == 1:
+                    self.db.execute(
+                        "INSERT INTO tracked_status_history (user_id, uid, old_status, new_status, changed_at, note)"
+                        " VALUES (?,?,NULL,?,?,NULL)",
+                        (self.user_id, uid, status.value, now))
         return self._get_or_raise(uid)
 
     def untrack(self, uid: str) -> bool:
@@ -217,17 +222,37 @@ class Tracker:
         return self._build(row) if row is not None else None
 
     def _build(self, row: sqlite3.Row | tuple) -> Tracked:
-        uid, status, added_at, updated_at, notes, repo_url = tuple(row)
-        team = [r[0] for r in self.db.execute(
-            "SELECT name FROM tracked_team WHERE user_id=? AND uid=? ORDER BY id", (self.user_id, uid))]
-        checklist = [
-            ChecklistItem(id=int(i), text=text, done=bool(done), due_at=_dt_opt(due))
-            for i, text, done, due in (tuple(r) for r in self.db.execute(
-                "SELECT id, text, done, due_at FROM tracked_checklist WHERE user_id=? AND uid=? ORDER BY id",
-                (self.user_id, uid)))
-        ]
-        return Tracked(uid=uid, status=Status(status), added_at=_dt(added_at), updated_at=_dt(updated_at),
-                       notes=notes or "", repo_url=repo_url, team=team, checklist=checklist)
+        return self._build_many([row])[0]
+
+    def _build_many(self, rows: list[sqlite3.Row] | list[tuple]) -> list[Tracked]:
+        """Tracked records for ``tracked`` rows, with team and checklist loaded in
+        one query each (not two per row)."""
+        if not rows:
+            return []
+        uids = [tuple(r)[0] for r in rows]
+        where, args = self._uids_clause(uids)
+        team: dict[str, list[str]] = {u: [] for u in uids}
+        for uid, name in self.db.execute(f"SELECT uid, name FROM tracked_team WHERE {where} ORDER BY id", args):
+            if uid in team:  # the user-wide query also returns rows filtered out
+                team[uid].append(name)
+        checklist: dict[str, list[ChecklistItem]] = {u: [] for u in uids}
+        for uid, i, text, done, due in self.db.execute(
+                f"SELECT uid, id, text, done, due_at FROM tracked_checklist WHERE {where} ORDER BY id", args):
+            if uid in checklist:
+                checklist[uid].append(ChecklistItem(id=int(i), text=text, done=bool(done), due_at=_dt_opt(due)))
+        out = []
+        for row in rows:
+            uid, status, added_at, updated_at, notes, repo_url = tuple(row)
+            out.append(Tracked(uid=uid, status=Status(status), added_at=_dt(added_at), updated_at=_dt(updated_at),
+                               notes=notes or "", repo_url=repo_url, team=team[uid], checklist=checklist[uid]))
+        return out
+
+    def _uids_clause(self, uids: list[str]) -> tuple[str, list[str]]:
+        """``user_id=? AND uid IN (...)`` for a few uids; just ``user_id=?`` (and
+        filter in Python) for many, which stays under SQLite's variable limit."""
+        if len(uids) <= 50:
+            return f"user_id=? AND uid IN ({','.join('?' * len(uids))})", [self.user_id, *uids]
+        return "user_id=?", [self.user_id]
 
     def all(self, statuses: Iterable[Status] | None = None) -> list[Tracked]:
         """Every tracked hackathon (optionally only these statuses), oldest added first."""
@@ -240,7 +265,7 @@ class Tracker:
             sql += f" AND status IN ({','.join('?' * len(wanted))})"
             args += wanted
         sql += " ORDER BY added_at, rowid"
-        return [self._build(r) for r in self.db.execute(sql, args).fetchall()]
+        return self._build_many(self.db.execute(sql, args).fetchall())
 
     def set_status(self, uid: str, status: Status, note: str | None = None) -> Tracked:
         """Change status and record it. Setting the current status again is a no-op
@@ -263,11 +288,21 @@ class Tracker:
 
     def history(self, uid: str) -> list[StatusChange]:
         """Oldest first. Empty list if not tracked."""
-        rows = self.db.execute(
-            "SELECT old_status, new_status, changed_at, note FROM tracked_status_history"
-            " WHERE user_id=? AND uid=? ORDER BY id", (self.user_id, uid)).fetchall()
-        return [StatusChange(old=Status(o) if o is not None else None, new=Status(n), changed_at=_dt(at), note=note)
-                for o, n, at, note in (tuple(r) for r in rows)]
+        return self.histories([uid])[uid]
+
+    def histories(self, uids: list[str]) -> dict[str, list[StatusChange]]:
+        """``history`` for several hackathons in one query."""
+        out: dict[str, list[StatusChange]] = {u: [] for u in uids}
+        if not uids:
+            return out
+        where, args = self._uids_clause(uids)
+        for uid, o, n, at, note in self.db.execute(
+                f"SELECT uid, old_status, new_status, changed_at, note FROM tracked_status_history"
+                f" WHERE {where} ORDER BY id", args):
+            if uid in out:
+                out[uid].append(StatusChange(old=Status(o) if o is not None else None, new=Status(n),
+                                             changed_at=_dt(at), note=note))
+        return out
 
     def append_note(self, uid: str, text: str, now: datetime | None = None) -> Tracked:
         """Append a line ``"[YYYY-MM-DD HH:MM UTC] text"`` to notes (newline-separated)."""
@@ -297,13 +332,10 @@ class Tracker:
         if not name:
             raise ValueError("team member name is empty")
         self._require(uid)
-        key = name.casefold()
-        dup = self.db.execute("SELECT 1 FROM tracked_team WHERE user_id=? AND uid=? AND name_key=?",
-                              (self.user_id, uid, key)).fetchone()
-        if dup is None:
-            with self.db:
-                self.db.execute("INSERT INTO tracked_team (user_id, uid, name, name_key) VALUES (?,?,?,?)",
-                                (self.user_id, uid, name, key))
+        with self.db:
+            cur = self.db.execute("INSERT INTO tracked_team (user_id, uid, name, name_key) VALUES (?,?,?,?)"
+                                  " ON CONFLICT DO NOTHING", (self.user_id, uid, name, name.casefold()))
+            if cur.rowcount == 1:
                 self._touch(uid)
         return self._get_or_raise(uid)
 
@@ -362,6 +394,9 @@ def upcoming(h: Hackathon | None, t: Tracked, now: datetime) -> list[Deadline]:
     - submitted / shortlisted: only submission rounds that haven't *started* yet
       (later stages, e.g. a prototype round after the idea round). The deadline
       you just submitted for, or the generic "submission due", no longer applies.
+    - registered / team_formed / shortlisted also get ``h.milestones()``: when the
+      event (or a finale or demo day) starts, since you're going. Without it a
+      registered Luma event, whose only deadline is its start, had nothing left.
     - plus every not-done checklist item with a due date, labelled ``"todo: <text>"``
       (approximate=False).
 
@@ -378,6 +413,8 @@ def upcoming(h: Hackathon | None, t: Tracked, now: datetime) -> list[Deadline]:
             ds = h.deadlines()
             if t.status is not Status.INTERESTED:
                 ds = [d for d in ds if d.label != "registration closes"]
+        if t.status in ATTENDING:
+            ds = ds + h.milestones()
         out.extend(ds)
     out.extend(Deadline(f"todo: {item.text}", item.due_at, False)
                for item in t.checklist if not item.done and item.due_at is not None)

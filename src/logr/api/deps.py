@@ -15,7 +15,7 @@ from logr.dedupe import Listing, group
 from logr.models import Deadline, Hackathon, utcnow
 from logr.searches import Preferences, SavedSearches, prize_usd
 from logr.store import Store
-from logr.tracking import Tracked, Tracker, next_action
+from logr.tracking import Status, StatusChange, Tracked, Tracker, next_action
 
 from .schemas import (
     AlsoListed,
@@ -112,6 +112,15 @@ class View:
     def group_of(self, uid: str) -> Listing | None:
         return self._group_by_uid.get(uid)
 
+    def record(self, uid: str) -> Hackathon | None:
+        """The uid's own record, from the groups already loaded when possible."""
+        lst = self.group_of(uid)
+        if lst is not None:
+            for h in lst.all:
+                if h.uid == uid:
+                    return h
+        return self.store.get(uid)
+
     def best(self, uid: str) -> Hackathon | None:
         """Record to take deadlines from: the merged primary (see ``cli.Ctx.best``)."""
         lst = self.group_of(uid)
@@ -139,22 +148,36 @@ class View:
 
     def listing_for(self, uid: str) -> ListingOut | None:
         """The uid's own record, with the rest of its merged group as ``also_listed``."""
-        h = self.store.get(uid)
+        h = self.record(uid)
         return self.listing_out(h, self.others_of(h)) if h else None
 
     def next_action_of(self, t: Tracked) -> Deadline | None:
-        h = self.store.get(t.uid)
+        h = self.record(t.uid)
         return next_action(self.best(t.uid) if h else None, t, self.now)
 
     def tracked_out(self, t: Tracked) -> TrackedOut:
+        """One tracked hackathon, just changed or looked up by itself."""
         self.__dict__.pop("tracked_map", None)  # may have changed during this request
+        return self._tracked_out(t, self.tracker.history(t.uid))
+
+    def tracked_list(self, statuses: list[Status] | None = None) -> list[TrackedOut]:
+        """Every tracked hackathon (optionally only these statuses), in a fixed
+        number of queries however many there are."""
+        everything = self.tracker.all()
+        self.__dict__["tracked_map"] = {t.uid: t for t in everything}
+        wanted = set(statuses) if statuses else None
+        ts = [t for t in everything if wanted is None or t.status in wanted]
+        hist = self.tracker.histories([t.uid for t in ts])
+        return [self._tracked_out(t, hist[t.uid]) for t in ts]
+
+    def _tracked_out(self, t: Tracked, history: list[StatusChange]) -> TrackedOut:
         return TrackedOut(
             uid=t.uid, status=t.status, added_at=t.added_at, updated_at=t.updated_at, notes=t.notes,
             repo_url=t.repo_url, team=list(t.team),
             checklist=[ChecklistItemOut(id=i.id, text=i.text, done=i.done, due_at=i.due_at) for i in t.checklist],
             next_action=deadline_out(self.next_action_of(t)),
             history=[StatusChangeOut(old=c.old, new=c.new, changed_at=c.changed_at, note=c.note)
-                     for c in self.tracker.history(t.uid)],
+                     for c in history],
             hackathon=self.listing_for(t.uid),
         )
 
