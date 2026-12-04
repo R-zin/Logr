@@ -469,6 +469,33 @@ Contract, written first (`tests/test_model_v3.py`). Every rule below was checked
 - **HackerEarth:** optional.
 - **Dedupe:** fixture cases check that MLH and Hack Club events merge with their Devpost and Devfolio twins.
 
+Status of Phase 8: built by four agents in parallel on the 8.1 contract, then merged and tested together. Each test was seen failing before its fix and checked by reverting the fix.
+- **8.1 parsers.**
+  - Unstop: kind, eligibility, entry fee, prizes by rank, place.
+  - Devpost: invite-only events kept and flagged, winners announced, submission and gallery links.
+  - Devfolio: time zone, place, prizes by name.
+  - Hack2skill: age range, free tickets, registrations.
+  - Luma: place, time zone.
+  - A malformed value becomes unknown instead of losing the listing. Old time-zone names are stored under their current names (Asia/Calcutta → Asia/Kolkata).
+- **8.2–8.3 discovery.**
+  - Filters `free`, `kind`, `country`, `open_to` and `include_invite_only` work in the CLI, the API, saved searches and the dashboard. A country can be a code or a name.
+  - Profile preferences produce "may not be eligible" badges; they never hide a listing.
+  - Sorting by newest, starts soonest and most participants.
+  - "New since last visit" moves only when the dashboard or `logr list --mark-seen` says the user looked.
+  - "Not interested", with undo.
+  - Changes to prize, mode, location and team size are recorded; alerts stay about dates.
+  - The organizer's time is shown next to the converted one.
+- **8.4 added by hand and suggestions.**
+  - Hand-added listings are private (`logr add`, the API, the dashboard) and get reminders, the calendar and the feed.
+  - Suggestions are capped per user and go to an admin queue with duplicate warnings, approve, reject with a reason, and take-down.
+  - Export, import and account deletion cover both.
+  - Two leaks were found and fixed: a "deadline moved" alert about someone else's private listing, and `logr show` reading another owner's listing.
+- **8.5 sources.** Hack Club, MLH, HackQuest and HackerEarth are built from pages recorded once on 4 December 2026 (robots.txt checked) and stay off until `LOGR_SOURCES` names them. HackQuest reads only its first page of 9, because robots.txt disallows `/api/`.
+- **Tests.**
+  - The browser test now waits for lists that reload instead of racing them (its steps 4 and 27).
+  - The signed-in listings request stays at 9 SQL statements; the tracked list stays at 10 or fewer.
+- **Not verified:** v3 data on a live sync (only on recorded payloads), and `--free --open-to student` on real data, since `demo.db` has no v3 facts.
+
 **Agents:**
 - (a) model v3 and parsers;
 - (b) new sources;
