@@ -22,6 +22,10 @@ class Connector(ABC):
 
     source: Source
     can_enrich: bool = False
+    # Banner and thumbnail images are hotlinked from the source's servers, and a
+    # source's terms may not allow that. The API serves ``image_url`` only for a
+    # source whose owner has said yes (docs/SOURCES.md); the link is stored anyway.
+    images_allowed: bool = False
     # What this connector searched, as a stable key ("" = the whole source).
     # Listings only count as missing when the same scope was searched again
     # (Luma searches chosen cities; one searched elsewhere isn't a miss).

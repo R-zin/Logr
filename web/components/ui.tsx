@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 import { api, ApiError, type Deadline, type Mode, type Source, type Status } from "@/lib/api";
@@ -140,6 +141,19 @@ export function SignInButtons({ compact = false }: { compact?: boolean }) {
           {compact ? (p === "github" ? "GitHub" : p === "google" ? "Google" : p) : `Sign in with ${p === "github" ? "GitHub" : p === "google" ? "Google" : p}`}
         </a>
       ))}
+      {!compact && (
+        <span className="basis-full text-xs text-muted">
+          By signing in you agree to the{" "}
+          <Link href="/terms/" className="underline underline-offset-2 hover:text-ink">
+            Terms
+          </Link>{" "}
+          and the{" "}
+          <Link href="/privacy/" className="underline underline-offset-2 hover:text-ink">
+            Privacy policy
+          </Link>
+          .
+        </span>
+      )}
     </div>
   );
 }

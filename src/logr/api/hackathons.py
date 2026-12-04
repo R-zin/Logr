@@ -103,7 +103,8 @@ def list_hackathons(
 @router.get("/hackathons/{uid}", response_model=HackathonDetail)
 def get_hackathon(uid: str, view: ViewDep) -> HackathonDetail:
     h = view.store.get(uid)
-    if h is None:
+    # a source turned off (LOGR_SOURCES) isn't shown, except to users tracking it
+    if h is None or not (view.store.is_enabled(h.source) or view.tracked_of([h])):
         raise not_found(f"no hackathon {uid!r}")
     base = view.listing_out(h, view.others_of(h))
     meta = view.store.meta(uid)

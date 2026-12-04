@@ -14,6 +14,7 @@ from logr.auth import User
 from logr.dedupe import Listing, group
 from logr.models import Deadline, Hackathon, utcnow
 from logr.searches import Preferences, SavedSearches, prize_usd
+from logr.sources import images_allowed
 from logr.store import Store
 from logr.tracking import Status, StatusChange, Tracked, Tracker, next_action
 
@@ -145,7 +146,8 @@ class View:
             uid=h.uid, title=h.title, url=h.url, organizer=h.organizer, mode=h.mode.value,
             location=h.location, themes=list(h.themes), prize=h.prize, prize_usd=prize_usd(h.prize),
             participants=h.participants, team_size_min=h.team_size_min, team_size_max=h.team_size_max,
-            image_url=h.image_url, source=h.source.value, sources=[x.source.value for x in (h, *others)],
+            image_url=h.image_url if images_allowed(h.source) else None,  # hotlinks only where allowed
+            source=h.source.value, sources=[x.source.value for x in (h, *others)],
             also_listed=[AlsoListed(uid=o.uid, source=o.source.value, url=o.url) for o in others],
             registration_opens_at=h.registration_opens_at, registration_closes_at=h.registration_closes_at,
             submission_deadline=h.submission_deadline, starts_at=h.starts_at, ends_at=h.ends_at,

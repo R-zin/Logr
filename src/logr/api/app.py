@@ -19,8 +19,9 @@ from logr import auth as auth_mod
 from logr import limits
 from logr.auth import AuthConfig
 from logr.notify import NotifierConfig
+from logr.store import enabled_sources
 
-from . import account, admin, feeds, hackathons, health, searches, sync, tracking
+from . import account, admin, feeds, hackathons, health, searches, site, sync, tracking
 from .deps import csrf
 from .ratelimit import RateLimiter, RateLimitMiddleware
 
@@ -45,12 +46,16 @@ def create_app(
 ) -> FastAPI:
     config = auth if auth is not None else AuthConfig.from_env()
     notifier_config = notifier if notifier is not None else NotifierConfig.from_env()
+    # Phase 7.4-7.5: bad LOGR_SOURCES or operator details stop the server here (ValueError)
+    enabled_sources()
+    site_config = site.SiteConfig.from_env()
     # CSRF is an app-wide dependency so it covers every router, auth's included.
     app = FastAPI(title="Logr", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json",
                   dependencies=[Depends(csrf)])
     app.state.db_path = str(db_path)
     app.state.auth = config
     app.state.notifier = notifier_config
+    app.state.site = site_config
     app.state.limiter = RateLimiter()
     app.add_middleware(RateLimitMiddleware, limiter=app.state.limiter)
     auth_mod.ensure_users_table(str(db_path))
@@ -68,6 +73,7 @@ def create_app(
     app.include_router(account.router)
     app.include_router(admin.router)
     app.include_router(health.router)
+    app.include_router(site.router)  # public: operator details for the privacy/terms/contact pages
 
     if static_dir is not None and Path(static_dir).is_dir():
         app.router.routes.append(_StaticMount("/", app=StaticFiles(directory=str(static_dir), html=True),

@@ -53,6 +53,20 @@ await check("email confirmation, bad link", "/confirm-email/?token=not-a-real-to
   expected = null;
   return shown;
 });
+// Phase 7.4 legal pages: the draft notice, the operator's details from /api/site
+// (loaded, not stuck on a skeleton), and the footer linking all three.
+const site = await (await fetch(B + "/api/site")).json();
+const legal = async (t, words) => {
+  if (!/Draft: the operator must review this; not legal advice\./.test(t) || !words.test(t)) return false;
+  if (await page.locator("main [aria-label=loading]").count()) return false;
+  const operator = site.operator?.name;
+  if (operator && !t.includes(operator)) return false;
+  const footer = await page.locator("footer").innerText();
+  return ["Privacy", "Terms", "Contact and takedown"].every((w) => footer.includes(w));
+};
+await check("privacy policy", "/privacy/", (t) => legal(t, /What Logr stores about you[\s\S]*logr_session[\s\S]*opt-in/));
+await check("terms of use", "/terms/", (t) => legal(t, /Always check the deadline/));
+await check("contact and takedown", "/contact/", (t) => legal(t, /If you run a site Logr lists hackathons from/));
 const first = await (await fetch(B + "/api/hackathons?limit=1&no_prefs=1")).json();
 if (first.items?.length) {
   await check("detail", "/hackathon/?uid=" + encodeURIComponent(first.items[0].uid), (t) => t.includes(first.items[0].title));

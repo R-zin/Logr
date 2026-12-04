@@ -1,0 +1,131 @@
+"""The privacy policy (web/app/privacy/page.tsx) must stay true for the code.
+
+When someone adds a table of user data, a preference, a cookie or an outside
+service, or changes a limit the page quotes, these tests fail until the page
+says so. Retention periods aren't checked here: the page reads them from
+GET /api/site (tests/test_site.py), so they can't drift.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+from pathlib import Path
+
+import pytest
+
+from logr import accounts, auth, migrations, notify
+from logr.api.site import RetentionOut
+from logr.searches import PREF_KEYS
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+
+
+def text(rel: str) -> str:
+    """A TSX file's words as a reader sees them: JSX spacing and entities undone."""
+    src = (WEB / rel).read_text()
+    src = src.replace('{" "}', " ")
+    return " ".join(html.unescape(src).split())
+
+
+@pytest.fixture(scope="module")
+def privacy() -> str:
+    return text("app/privacy/page.tsx")
+
+
+# Each table holding a user's data → words on the page that describe it.
+TABLES = {
+    "users": "Your GitHub or Google account id, login name, display name",
+    "sessions": "For each browser you are signed in on",
+    "tracked": "Hackathons you track.",
+    "tracked_status_history": "your status for each and its history",
+    "tracked_team": "the teammates' names you type in",
+    "tracked_checklist": "your to-do list with due dates",
+    "saved_searches": "Your saved filters",
+    "preferences": "Saved searches and preferences.",
+    "feed_tokens": "The secret token in your calendar-feed address",
+    "notify_sent": "Which reminders and alerts went to which of your channels and when",
+    "notify_state": "when your last reminder check ran",
+    "notify_retry": "if a channel failed to deliver a \"deadline moved\" alert, its text",
+    "email_addresses": "Email addresses you confirm.",
+    "invites": "the invite record notes which account used it",
+}
+
+PREFS = {
+    "tz": "timezone",
+    "luma_near": "Luma places",
+    "default_search": "default search",
+    "notify_email": "an email address",
+    "notify_telegram_chat": "a Telegram chat id",
+    "notify_discord_webhook": "a Discord webhook address",
+    "remind_offsets": "when to be reminded",
+}
+
+
+def test_every_table_of_user_data_is_described(privacy):
+    tables = set(migrations.USER_TABLES) | {"users", "invites"}
+    missing = sorted(tables - set(TABLES))
+    assert missing == [], f"describe these tables on the privacy page, then add them to TABLES: {missing}"
+    for table, words in TABLES.items():
+        assert words in privacy, f"{table}: {words!r} not on the privacy page"
+
+
+def test_every_preference_is_described(privacy):
+    assert set(PREF_KEYS) == set(PREFS), "describe new preferences on the privacy page, then add them to PREFS"
+    for key, words in PREFS.items():
+        assert words in privacy, f"pref {key}: {words!r} not on the privacy page"
+
+
+def test_sign_in_providers_and_the_permissions_asked_for(privacy):
+    for name, *_, scope in auth._PROVIDER_ENDPOINTS:
+        assert {"github": "GitHub", "google": "Google"}[name] in privacy
+        assert f"<code>{scope}</code>" in privacy.replace("( <code>", "(<code>"), f"{name} scope {scope!r}"
+    assert "access token they return is used once" in privacy
+
+
+def test_every_outside_service_is_named(privacy):
+    section = privacy.split('<Section id="third-parties"', 1)[1].split("<Section ", 1)[0]
+    for service in ("GitHub or Google", "The operator's email provider", "Telegram", "Discord",
+                    "Hosting and backups:", "An AI (LLM) provider: not used today."):
+        assert f"<strong>{service}</strong>" in section, service
+
+
+def test_cookies_and_browser_storage(privacy):
+    assert f"<code>{auth.SESSION_COOKIE}</code>" in privacy
+    assert f"<code>{auth.STATE_COOKIE}</code> exists for {auth.STATE_MAX_AGE // 60} minutes" in privacy
+    session_js = (WEB / "lib/session.tsx").read_text()
+    assert "sessionStorage" in session_js and "session storage" in privacy
+    assert "localStorage" not in session_js and "no analytics" in privacy.lower()
+
+
+def test_numbers_the_page_quotes_match_the_code(privacy):
+    assert f"user-agent text (first {accounts._UA_MAX} characters)" in privacy
+    assert f"updated at most every {int(accounts.SEEN_EVERY.total_seconds() // 60)} minutes" in privacy
+    assert f"At most {notify.DAILY_CAP} messages a day" in privacy
+
+
+def test_retention_periods_come_from_the_server(privacy):
+    used = set(re.findall(r'<Period k="(\w+)"', privacy))
+    assert used and used <= set(RetentionOut.model_fields), used - set(RetentionOut.model_fields)
+    # no period typed in by hand
+    assert not re.search(r"\b\d+ (days|hours)\b", privacy)
+
+
+def test_reminders_are_opt_in_is_stated(privacy):
+    assert "Reminders and digests are opt-in." in privacy
+    assert "Logr sends you nothing until you add a destination" in privacy
+
+
+@pytest.mark.parametrize("page", ["privacy", "terms", "contact"])
+def test_each_legal_page_carries_the_draft_notice(page):
+    assert "<LegalPage" in text(f"app/{page}/page.tsx")
+    assert "Draft: the operator must review this; not legal advice." in text("components/Legal.tsx")
+
+
+def test_the_footer_links_all_three_and_sign_in_mentions_them():
+    footer = text("components/Footer.tsx")
+    for href in ("/privacy/", "/terms/", "/contact/"):
+        assert f'href="{href}"' in footer
+    assert "<Footer />" in text("app/layout.tsx")
+    ui = text("components/ui.tsx")
+    assert "By signing in you agree to the" in ui and 'href="/terms/"' in ui and 'href="/privacy/"' in ui
