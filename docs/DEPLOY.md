@@ -62,6 +62,17 @@ so even if two processes run the scheduler, each job runs once at a time.
   addresses. Users who had set `notify_email` see "Not confirmed" in Settings
   and get no email reminders until they send themselves a link and open it.
   The single user of local mode (`LOGR_AUTH=local`) is exempt.
+- Schema v5 (Phase 7.7) adds `catalog_version`. Its triggers tell the web
+  server's listings cache when another process, such as `logr daemon`, changed
+  the listings. Nothing to do. Restore a backup only while Logr is stopped (as
+  above), so the cache starts empty.
+
+## Performance
+
+One `logr serve` process keeps the merged listings in memory and answers
+repeat requests from browsers with `304 Not Modified`. How to load-test a
+server, the numbers measured so far, and when to move to Postgres are all in
+`docs/PERFORMANCE.md`.
 
 ## systemd
 

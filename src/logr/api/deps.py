@@ -9,10 +9,11 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 
-from logr import auth
+from logr import auth, catalog
 from logr.auth import User
-from logr.dedupe import Listing, group
-from logr.models import Deadline, Hackathon, utcnow
+from logr.catalog import Listings, ListingsCache
+from logr.dedupe import Listing
+from logr.models import Deadline, Hackathon, Source, utcnow
 from logr.searches import Preferences, SavedSearches, prize_usd
 from logr.sources import images_allowed
 from logr.store import Store
@@ -73,12 +74,19 @@ def dt(s: str) -> datetime:
 
 class View:
     """Everything one request needs: the store, the (optional) user and lazily
-    built per-user stores and cross-source groups — the API's ``cli.Ctx``."""
+    built per-user stores and cross-source groups — the API's ``cli.Ctx``.
 
-    def __init__(self, store: Store, user: User | None, now: datetime | None = None) -> None:
+    Listings come from ``cache`` (the app's ``ListingsCache``, shared by every
+    request) when there is one, else they're loaded for this request alone.
+    Everything per user is applied on top here and never cached."""
+
+    def __init__(self, store: Store, user: User | None, now: datetime | None = None,
+                 cache: ListingsCache | None = None) -> None:
         self.store = store
         self.user = user
         self.now = now or utcnow()
+        self.cache = cache
+        self._sets: dict[catalog.Key, Listings] = {}
 
     # --- per-user stores (only when signed in) ---
 
@@ -114,29 +122,50 @@ class View:
     # --- cross-source groups ---
 
     @cached_property
-    def _group_by_uid(self) -> dict[str, Listing]:
-        out: dict[str, Listing] = {}
-        for lst in group(self.store.all(include_delisted=True)):
-            for h in lst.all:
-                out[h.uid] = lst
-        return out
+    def catalog_version(self) -> int:
+        """Read once per request: every listing set this request uses is at
+        least this new (``logr.catalog``)."""
+        return self.store.catalog_version()
+
+    def listings(self, sources: list[Source] | None = None, include_delisted: bool = False) -> Listings:
+        """The merged listing set for these sources (None: all). The same set
+        for the rest of the request, so its parts agree with each other."""
+        k = catalog.key(sources, include_delisted)
+        got = self._sets.get(k)
+        if got is None:
+            got = (self.cache.get(self.store, k, self.catalog_version) if self.cache is not None
+                   else catalog.load_listings(self.store, *k))
+            self._sets[k] = got
+        return got
 
     def group_of(self, uid: str) -> Listing | None:
-        return self._group_by_uid.get(uid)
+        """The uid's cross-source group, delisted listings included. Every
+        stored listing is in one, so None means it isn't in the database."""
+        return self.listings(include_delisted=True).by_uid.get(uid)
 
     def record(self, uid: str) -> Hackathon | None:
-        """The uid's own record, from the groups already loaded when possible."""
+        """The uid's own record."""
         lst = self.group_of(uid)
         if lst is not None:
-            for h in lst.all:
-                if h.uid == uid:
-                    return h
-        return self.store.get(uid)
+            return next((h for h in lst.all if h.uid == uid), None)
+        return self._turned_off(uid)
 
     def best(self, uid: str) -> Hackathon | None:
         """Record to take deadlines from: the merged primary (see ``cli.Ctx.best``)."""
         lst = self.group_of(uid)
-        return lst.primary if lst else self.store.get(uid)
+        return lst.primary if lst is not None else self._turned_off(uid)
+
+    def _turned_off(self, uid: str) -> Hackathon | None:
+        """A listing of a source LOGR_SOURCES turned off isn't in the (public)
+        cached set, but a user who tracks it still sees it: read it by itself,
+        once per request. A uid of an enabled source that isn't in the set isn't
+        in the database, so that costs no query."""
+        if self.store.is_enabled(uid.split(":", 1)[0]):
+            return None
+        memo: dict[str, Hackathon | None] = self.__dict__.setdefault("_off_records", {})
+        if uid not in memo:
+            memo[uid] = self.store.get(uid)
+        return memo[uid]
 
     # --- shapes ---
 
@@ -195,12 +224,12 @@ class View:
         )
 
 
-def get_view(store: StoreDep, user: MaybeUser) -> View:
-    return View(store, user)
+def get_view(request: Request, store: StoreDep, user: MaybeUser) -> View:
+    return View(store, user, cache=getattr(request.app.state, "listings", None))
 
 
-def get_user_view(store: StoreDep, user: UserDep) -> View:
-    return View(store, user)
+def get_user_view(request: Request, store: StoreDep, user: UserDep) -> View:
+    return View(store, user, cache=getattr(request.app.state, "listings", None))
 
 
 ViewDep = Annotated[View, Depends(get_view)]

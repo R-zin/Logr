@@ -15,6 +15,7 @@ import dataclasses
 import re
 import secrets
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -166,7 +167,8 @@ def _deadlines(h: Hackathon | None, t: Tracked, now: datetime, since: datetime) 
     return past + ahead
 
 
-def tracked_events(store: Store, user_id: str, now: datetime) -> list[IcsEvent]:
+def tracked_events(store: Store, user_id: str, now: datetime,
+                   best: Mapping[str, Hackathon] | None = None) -> list[IcsEvent]:
     """Events for one user's tracked hackathons:
     - every deadline from ``tracking.upcoming(best, t, now - 30 days)`` (so the
       last month stays visible), using the merged group's best record
@@ -177,12 +179,16 @@ def tracked_events(store: Store, user_id: str, now: datetime) -> list[IcsEvent]:
       are going to the event (``ATTENDING``) the span carries the alarms, and the
       instant "event starts" milestone from ``upcoming`` is left out (same moment).
     Deadlines get alarms 1 day and 3 hours before. Descriptions include status
-    and source URL. Terminal statuses contribute nothing."""
+    and source URL. Terminal statuses contribute nothing.
+
+    ``best`` (uid -> best record) saves merging the catalog again when the
+    caller has it already (the web server's listings cache)."""
     since = now - LOOKBACK
     tracked = [t for t in Tracker(store.db, user_id).all() if t.status not in TERMINAL]
     if not tracked:
         return []
-    best = best_records(store.all(include_delisted=True))
+    if best is None:
+        best = best_records(store.all(include_delisted=True))
     events: list[IcsEvent] = []
     used: set[str] = set()
     for t in tracked:
