@@ -242,6 +242,7 @@ def test_unstop_place_from_the_address():
     assert u[BEACH].place == Place(city="Thrissur", region="Kerala", country_code="IN")
     assert u[NEXUS].country_code == "IN"
     assert u[GEMINI].place is None  # online
+    assert unstop_with(NEXUS, region="online").place is None  # an online event's address isn't where it happens
     addr = load("unstop_v3")["data"]["data"][2]["address_with_country_logo"]
     named = dict(addr, country={"id": 1, "name": "United Arab Emirates"})
     assert unstop_with(NEXUS, address_with_country_logo=named).place.country_code == "AE"
@@ -405,6 +406,7 @@ def test_luma_place_and_time_zone():
     assert launch.event_tz == "Europe/Paris"
     online = luma_with(location_type="online", geo_address_info=None)
     assert online.place is None and online.event_tz == "America/Los_Angeles"
+    assert luma_with(location_type="online").place is None  # the host's city isn't where it happens
     geo = load("luma")["entries"][0]["event"]["geo_address_info"]
     assert luma_with(geo_address_info=dict(geo, country_code=None)).place.country_code == "US"  # from the name
     assert luma_with(timezone="Pacific Time").event_tz is None
@@ -459,6 +461,26 @@ def test_the_sync_stores_v3_fields_next_to_enrichment(tmp_path, monkeypatch):
     assert cols["unstop:1825823"] == ("hackathon", "IN")
     assert cols["luma:evt-GBmrVcljPOXQC9S"] == (None, "US")
     assert cols["devfolio:931ca9149c46417bb0526ce1eb44b920"] == ("hackathon", "IN")
+
+
+def test_the_api_serves_the_new_facts(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from logr.api import create_app
+
+    path = tmp_path / "a.db"
+    s = Store(path)
+    run_sync(s, monkeypatch)
+    s.close()
+    monkeypatch.undo()
+    c = TestClient(create_app(path))
+    body = c.get("/api/hackathons/unstop:1825823", headers={"X-Requested-With": "logr"}).json()
+    assert body["kind"] == "hackathon" and body["is_free"] is False
+    assert body["entry_fee"] == {"amount": 599.0, "currency": "INR"}
+    assert body["eligibility"]["students_only"] is True and body["eligibility"]["levels"] == ["undergrad"]
+    assert body["place"]["country_code"] == "IN" and body["prizes"][0]["rank"] == 1
+    luma = c.get("/api/hackathons/luma:evt-GBmrVcljPOXQC9S", headers={"X-Requested-With": "logr"}).json()
+    assert luma["event_tz"] == "America/Los_Angeles" and luma["place"]["region"] == "California"
 
 
 def test_logr_show_prints_the_new_facts(tmp_path, monkeypatch, capsys):
