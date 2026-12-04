@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from logr import accounts, error_reporting, ics, limits, locks, logging_config, migrations, notify, retention, userdata
 from logr.dedupe import Listing, group
-from logr.models import Hackathon, Mode, Source, to_utc, utcnow
+from logr.models import Hackathon, Links, Mode, Prize, Source, to_utc, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
 from logr.searches import LOCAL_USER, PREF_KEYS, SECRET_PREF_KEYS, Filter, Preferences, SavedSearches
 from logr.sources import CONNECTORS, DEFAULT_OFF
@@ -396,6 +396,37 @@ def _print_tracking(t: Tracked, h: Hackathon | None, ctx: Ctx) -> None:
             print(f"      {_fmt_dt(c.changed_at, tz)}  {c.old or '—'} → {c.new}{note}")
 
 
+def _prize_line(p: Prize) -> str:
+    what = f"#{p.rank}" if p.rank else (p.title or "prize")
+    parts = ([f"{p.amount:,.0f} {p.currency or ''}".strip()] if p.amount is not None else []) + [
+        x for x in (p.non_cash,) if x]
+    return f"{what}: {', '.join(parts)}" if parts else what
+
+
+def _v3_facts(h: Hackathon) -> list[tuple[str, str | None]]:
+    """Model v3 facts for ``logr show`` (Phase 8.1); one the source doesn't give is left out."""
+    e, fee, links = h.eligibility, h.entry_fee, h.links or Links()
+    open_to: list[str] = []
+    if e:
+        open_to += [w for w, on in (("invite only", e.invite_only), ("students only", e.students_only)) if on]
+        open_to += [lv.value.replace("_", " ") for lv in e.levels]
+        if e.min_age or e.max_age:
+            open_to.append(f"ages {e.min_age or '?'}–{e.max_age or '?'}")
+        open_to += e.countries
+    prizes = [_prize_line(p) for p in h.prizes[:5]] + ([f"{len(h.prizes) - 5} more"] if len(h.prizes) > 5 else [])
+    return [
+        ("Kind", h.kind.value.replace("_", " ") if h.kind else None),
+        ("Entry fee", None if fee is None else "free" if fee.amount == 0 else f"{fee.amount:,.0f} {fee.currency}"),
+        ("Open to", ", ".join(open_to) or None),
+        ("Eligibility", e.raw_text if e else None),
+        ("Time zone", h.event_tz),
+        ("Prizes", "; ".join(prizes) or None),
+        ("Applications", "reviewed by the organizer" if h.application_required else None),
+        ("Submit at", links.submission), ("Gallery", links.gallery), ("Participants list", links.participants),
+        ("Winners", "announced" if h.winners_announced else None),
+    ]
+
+
 def cmd_show(args: argparse.Namespace, ctx: Ctx) -> int:
     store = ctx.store
     h = store.get(args.uid)
@@ -427,6 +458,7 @@ def cmd_show(args: argparse.Namespace, ctx: Ctx) -> int:
         ("Registration closes", d("registration_closes_at")),
         ("Submission due", d("submission_deadline")),
         ("Starts", d("starts_at")), ("Ends", d("ends_at")),
+        *_v3_facts(h),
     ]:
         if val not in (None, "—"):
             print(f"  {label:<20} {val}")

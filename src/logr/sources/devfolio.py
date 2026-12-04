@@ -9,6 +9,13 @@ Devfolio has no separate project-submission deadline in either the search or the
 detail endpoint (``/api/hackathons/<slug>`` returns the same four dates), and
 projects are submitted during the hack. So ``ends_at`` doubles as the submission
 deadline, flagged approximate. No enrichment request is needed.
+
+Model v3: ``timezone`` (event_tz; Devfolio still writes "Asia/Calcutta"),
+``type`` (kind), ``city``/``state``/``country`` (place) and one Prize per named
+prize. The listing marks sponsor prizes (``is_sponsor_prize``) but doesn't name
+the sponsor, and has no setting saying whether applications are reviewed, so
+``Prize.sponsor`` and ``application_required`` stay unknown. ``tagline`` is
+prose and is never stored.
 """
 
 from __future__ import annotations
@@ -16,12 +23,18 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
-from logr.models import Hackathon, Mode, Source
-from logr.sources.base import Connector, clean, parse_dt
+from logr.countries import country_code
+from logr.models import Hackathon, Mode, Place, Prize, Source
+from logr.sources.base import Connector, clean, iana_zone, kind_of, parse_dt
 
 API = "https://api.devfolio.co/api/search/hackathons"
 TYPES = ("application_open", "upcoming")
 PAGE = 50
+
+
+def parse_place(s: dict[str, Any]) -> Place | None:
+    city, region, code = clean(s.get("city")), clean(s.get("state")), country_code(s.get("country"))
+    return Place(city=city, region=region, country_code=code) if city or region or code else None
 
 
 class DevfolioConnector(Connector):
@@ -73,4 +86,9 @@ class DevfolioConnector(Connector):
                 ends_at=(ends := parse_dt(s.get("ends_at"))),
                 submission_deadline=ends,
                 approx_fields=["submission_deadline"] if ends else [],
+                kind=kind_of(s.get("type")),
+                event_tz=iana_zone(s.get("timezone")),
+                place=None if online else parse_place(s),
+                prizes=[Prize(title=n) for p in s.get("prizes") or [] if isinstance(p, dict)
+                        if (n := clean(p.get("name")))],
             )

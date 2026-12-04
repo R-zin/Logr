@@ -9,6 +9,10 @@ deadline) and flags it approximate.
 Enrichment: ``<hackathon>/details/dates`` is a server-rendered table —
 Period | Begins | Ends — whose cells carry exact ``data-iso-date`` attributes
 (Submissions, Judging, Public Voting, Winners Announced...).
+
+Model v3: invite-only events are kept and flagged (``eligibility.invite_only``;
+Logr hides them by default, PLAN.md 8.2) with Devpost's short statement of who
+is invited; ``winners_announced``; the submission and project-gallery links.
 """
 
 from __future__ import annotations
@@ -20,8 +24,8 @@ from datetime import UTC, date, datetime, time
 from typing import Any
 from urllib.parse import urljoin
 
-from logr.models import Hackathon, Mode, Round, RoundKind, Source, classify_round
-from logr.sources.base import Connector, clean, iso, parse_dt, rounds_json
+from logr.models import Eligibility, Hackathon, Kind, Links, Mode, Round, RoundKind, Source, classify_round
+from logr.sources.base import Connector, clean, iso, link, parse_dt, rounds_json
 
 API = "https://devpost.com/api/hackathons"
 
@@ -103,6 +107,21 @@ def _url(u: str | None) -> str | None:
     return "https:" + u if u.startswith("//") else u
 
 
+def parse_eligibility(h: dict[str, Any]) -> Eligibility | None:
+    """``invite_only`` as sent. The text field is Devpost's statement of who is
+    invited, so it is read only for an invite-only event (the model caps it)."""
+    invite = h.get("invite_only")
+    if not isinstance(invite, bool):
+        return None
+    text = clean(h.get("eligibility_requirement_invite_only_description")) if invite else None
+    return Eligibility(invite_only=invite, raw_text=text)
+
+
+def parse_links(h: dict[str, Any]) -> Links | None:
+    submission, gallery = link(h.get("start_a_submission_url")), link(h.get("submission_gallery_url"))
+    return Links(submission=submission, gallery=gallery) if submission or gallery else None
+
+
 class DevpostConnector(Connector):
     source = Source.DEVPOST
     can_enrich = True
@@ -130,8 +149,6 @@ class DevpostConnector(Connector):
     @staticmethod
     def parse(data: dict[str, Any]) -> Iterator[Hackathon]:
         for h in data.get("hackathons", []):
-            if h.get("invite_only"):
-                continue
             period = parse_period(h.get("submission_period_dates"))
             start = end = None
             if period:
@@ -154,4 +171,8 @@ class DevpostConnector(Connector):
                 starts_at=start,
                 submission_deadline=end,
                 approx_fields=["starts_at", "submission_deadline"],
+                kind=Kind.HACKATHON,
+                eligibility=parse_eligibility(h),
+                links=parse_links(h),
+                winners_announced=w if isinstance(w := h.get("winners_announced"), bool) else None,
             )
