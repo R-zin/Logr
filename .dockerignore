@@ -1,0 +1,23 @@
+# Keep the build context small, and keep secrets and user data out of images.
+.git
+.github
+.claude
+.venv
+**/__pycache__
+**/*.pyc
+**/*.egg-info
+build
+dist
+.pytest_cache
+**/node_modules
+web/.next
+web/out
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.log
+# deploy/ holds .env (secrets); its other files are mounted at run time
+deploy
+.env
+tests
+docs

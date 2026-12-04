@@ -1,0 +1,151 @@
+# Logr in production on one machine:
+#   web        - dashboard + API (`logr serve`), reachable only through Caddy
+#   scheduler  - syncs and reminders (`logr daemon`)
+#   caddy      - HTTPS for $LOGR_DOMAIN (certificates from Let's Encrypt)
+#   litestream - copies the database to S3-compatible storage as it changes
+#   restore    - one-shot at start-up: on an empty volume, restores the latest
+#                copy before Logr starts (does nothing if the database exists)
+#
+#   cp deploy/.env.example deploy/.env && chmod 600 deploy/.env   # then fill it in
+#   docker compose --env-file deploy/.env up -d --build
+#
+# See docs/DEPLOY.md ("Docker Compose") and docs/OPERATIONS.md.
+
+name: logr
+
+x-logr-env: &logr-env
+  LOGR_DB: /data/logr.db
+  LOGR_BASE_URL: https://${LOGR_DOMAIN:?set LOGR_DOMAIN in deploy/.env}
+  # X-Forwarded-For is believed only from Caddy's fixed address
+  LOGR_TRUSTED_PROXIES: ${LOGR_CADDY_IP:-172.30.0.10}
+  LOGR_AUTH: ${LOGR_AUTH:-oauth}
+  LOGR_SESSION_SECRET: ${LOGR_SESSION_SECRET:-}
+  LOGR_SIGNUP: ${LOGR_SIGNUP:-}
+  LOGR_SIGNUP_ALLOW: ${LOGR_SIGNUP_ALLOW:-}
+  LOGR_ADMINS: ${LOGR_ADMINS:-}
+  LOGR_GITHUB_CLIENT_ID: ${LOGR_GITHUB_CLIENT_ID:-}
+  LOGR_GITHUB_CLIENT_SECRET: ${LOGR_GITHUB_CLIENT_SECRET:-}
+  LOGR_GOOGLE_CLIENT_ID: ${LOGR_GOOGLE_CLIENT_ID:-}
+  LOGR_GOOGLE_CLIENT_SECRET: ${LOGR_GOOGLE_CLIENT_SECRET:-}
+  LOGR_SMTP_HOST: ${LOGR_SMTP_HOST:-}
+  LOGR_SMTP_PORT: ${LOGR_SMTP_PORT:-}
+  LOGR_SMTP_USER: ${LOGR_SMTP_USER:-}
+  LOGR_SMTP_PASSWORD: ${LOGR_SMTP_PASSWORD:-}
+  LOGR_SMTP_FROM: ${LOGR_SMTP_FROM:-}
+  LOGR_SMTP_STARTTLS: ${LOGR_SMTP_STARTTLS:-}
+  LOGR_TELEGRAM_BOT_TOKEN: ${LOGR_TELEGRAM_BOT_TOKEN:-}
+  LOGR_TZ: ${LOGR_TZ:-}
+  LOGR_LUMA_NEAR: ${LOGR_LUMA_NEAR:-}
+  LOGR_LOG_FORMAT: ${LOGR_LOG_FORMAT:-json}
+  LOGR_LOG_LEVEL: ${LOGR_LOG_LEVEL:-}
+  LOGR_SENTRY_DSN: ${LOGR_SENTRY_DSN:-}
+  LOGR_SENTRY_ENVIRONMENT: ${LOGR_SENTRY_ENVIRONMENT:-}
+  LOGR_OPERATOR_NAME: ${LOGR_OPERATOR_NAME:-}
+  LOGR_CONTACT_EMAIL: ${LOGR_CONTACT_EMAIL:-}
+  LOGR_GRIEVANCE_NAME: ${LOGR_GRIEVANCE_NAME:-}
+  LOGR_GRIEVANCE_EMAIL: ${LOGR_GRIEVANCE_EMAIL:-}
+  LOGR_SOURCES: ${LOGR_SOURCES:-}
+  LOGR_API_DOCS: ${LOGR_API_DOCS:-}
+
+x-litestream-env: &litestream-env
+  LOGR_DB: /data/logr.db
+  LITESTREAM_BUCKET: ${LITESTREAM_BUCKET:?set LITESTREAM_BUCKET in deploy/.env}
+  LITESTREAM_PATH: ${LITESTREAM_PATH:-logr}
+  LITESTREAM_ENDPOINT: ${LITESTREAM_ENDPOINT:-}
+  LITESTREAM_REGION: ${LITESTREAM_REGION:-}
+  LITESTREAM_ACCESS_KEY_ID: ${LITESTREAM_ACCESS_KEY_ID:-}
+  LITESTREAM_SECRET_ACCESS_KEY: ${LITESTREAM_SECRET_ACCESS_KEY:-}
+
+x-logr-image: &logr-image
+  image: ${LOGR_IMAGE:-logr:local}
+  build:
+    context: .
+    args:
+      LOGR_EXTRAS: ${LOGR_EXTRAS:-web}
+  init: true  # forwards signals and reaps child processes
+  networks: [logr]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+services:
+  restore:
+    <<: *logr-image
+    command: ["litestream", "restore", "-config", "/etc/litestream.yml",
+              "-if-db-not-exists", "-if-replica-exists", "/data/logr.db"]
+    environment: *litestream-env
+    volumes:
+      - data:/data
+      - ./deploy/litestream.yml:/etc/litestream.yml:ro
+    healthcheck: {disable: true}
+    restart: "no"
+
+  web:
+    <<: *logr-image
+    command: ["logr", "serve", "--host", "0.0.0.0", "--port", "8000", "--static", "/app/web/out"]
+    environment: *logr-env
+    volumes:
+      - data:/data
+    # no ports: only Caddy reaches it, on the logr network
+    depends_on:
+      restore: {condition: service_completed_successfully}
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+  scheduler:
+    <<: *logr-image
+    command: ["logr", "daemon", "--sync-every", "${LOGR_SYNC_EVERY:-6}", "--notify-every", "${LOGR_NOTIFY_EVERY:-15}"]
+    environment: *logr-env
+    volumes:
+      - data:/data
+    depends_on:
+      restore: {condition: service_completed_successfully}
+    healthcheck: {disable: true}  # the image's check is for the web port; /api/health reports a stalled scheduler
+    restart: unless-stopped
+    stop_grace_period: 40s  # a running job gets 30 s to finish
+
+  litestream:
+    <<: *logr-image
+    command: ["litestream", "replicate", "-config", "/etc/litestream.yml"]
+    environment: *litestream-env
+    volumes:
+      - data:/data
+      - ./deploy/litestream.yml:/etc/litestream.yml:ro
+    depends_on:
+      web: {condition: service_healthy}  # the database exists and is in WAL mode
+    healthcheck: {disable: true}
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.10-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      LOGR_DOMAIN: ${LOGR_DOMAIN:?set LOGR_DOMAIN in deploy/.env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      logr:
+        ipv4_address: ${LOGR_CADDY_IP:-172.30.0.10}
+    depends_on: [web]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+volumes:
+  data:          # the SQLite database (and Litestream's bookkeeping next to it)
+  caddy-data:    # certificates: keep them, or Let's Encrypt rate limits bite
+  caddy-config:
+
+networks:
+  logr:
+    ipam:
+      config:
+        - subnet: ${LOGR_SUBNET:-172.30.0.0/24}
+          # other containers get addresses from here, so none can take Caddy's
+          ip_range: ${LOGR_IP_RANGE:-172.30.0.128/25}

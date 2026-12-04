@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import copy
-import logging
 import os
-import re
 from pathlib import Path
-from typing import Any
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -17,6 +13,9 @@ from starlette.types import Scope
 from logr import auth as auth_mod
 from logr import limits
 from logr.auth import AuthConfig
+from logr.logging_config import AccessTiming
+from logr.logging_config import RedactSecrets as RedactSecrets  # re-exported
+from logr.logging_config import server_log_config as log_config
 from logr.notify import NotifierConfig
 from logr.store import enabled_sources
 
@@ -83,32 +82,6 @@ def create_app(
     return app
 
 
-# Query parameters that are credentials: the calendar-feed token (polled by
-# calendar apps for months), the one-time OAuth code, and invite codes.
-_SECRET_PARAMS = re.compile(r"([?&](?:token|code|invite)=)[^&#\s]*")
-
-
-class RedactSecrets(logging.Filter):
-    """Blanks credential query parameters in uvicorn's access-log lines (whose
-    args are ``(client, method, path, http_version, status)``)."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.args, tuple):
-            record.args = tuple(_SECRET_PARAMS.sub(r"\1[redacted]", a) if isinstance(a, str) else a
-                                for a in record.args)
-        return True
-
-
-def log_config() -> dict[str, Any]:
-    """Uvicorn's default logging, with ``RedactSecrets`` on the access log."""
-    import uvicorn.config
-
-    cfg = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
-    cfg.setdefault("filters", {})["redact_secrets"] = {"()": RedactSecrets}
-    cfg["handlers"]["access"]["filters"] = ["redact_secrets"]
-    return cfg
-
-
 def api_docs_enabled(config: AuthConfig, env: dict[str, str] | None = None) -> bool:
     """Serve the interactive docs page (``/api/docs``)? ``LOGR_API_DOCS=on|off``;
     by default on in local mode only. The page runs Swagger UI's scripts from a
@@ -135,5 +108,6 @@ def run(db_path: str | Path, host: str = "127.0.0.1", port: int = 8000,
         static_dir: str | Path | None = None) -> None:
     import uvicorn
 
-    uvicorn.run(create_app(db_path, static_dir=static_dir), host=host, port=port, log_config=log_config(),
+    uvicorn.run(AccessTiming(create_app(db_path, static_dir=static_dir)), host=host, port=port,
+                log_config=log_config(),
                 proxy_headers=True, forwarded_allow_ips=trusted_proxies())

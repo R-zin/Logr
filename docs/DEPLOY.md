@@ -23,8 +23,9 @@ LOGR_AUTH=oauth logr serve --schedule --sync-every 4 --notify-every 10 --host 0.
 ```
 
 `--sync-every` is in hours, `--notify-every` in minutes. Logs go to stderr
-(`$LOGR_LOG_LEVEL`, default INFO); the calendar-feed `token=` and OAuth `code=`
-are blanked in access-log lines.
+(`$LOGR_LOG_LEVEL`, default INFO; `LOGR_LOG_FORMAT=json` for one JSON object per
+line); the calendar-feed `token=`, OAuth `code=` and invite codes are blanked in
+logged URLs.
 
 Local auth mode has no sign-in, so `serve` refuses a non-loopback `--host` in
 that mode unless you pass `--allow-remote` (only on a network that is yours
@@ -46,6 +47,9 @@ so even if two processes run the scheduler, each job runs once at a time.
 - `logr backup [FILE]` makes a consistent copy while Logr runs (`VACUUM INTO`,
   then an integrity check). Run it from cron and keep the copies off the
   machine. To restore: stop Logr, copy the file over the database, start Logr.
+  The Docker Compose setup also copies the database continuously with
+  Litestream; restoring and the monthly restore drill are in
+  [OPERATIONS.md](OPERATIONS.md).
 - `GET /api/health` is for uptime monitors and load balancers: 200 with
   `"status": "ok"` or `"degraded"` (and why), 503 if the database can't be read.
 - Old data is pruned after every scheduled sync (`logr prune --dry-run` shows
@@ -113,6 +117,118 @@ a proxy on another host or in another container must be listed there, and
 clients can't pick an address by sending the header themselves. The proxy must
 set the header, overwriting any the client sent (Caddy and nginx's
 `proxy_set_header X-Forwarded-For $remote_addr` do).
+
+## Docker Compose (a public server)
+
+`compose.yaml` runs Logr on one Linux machine (a small VM is plenty) as five
+containers from one image (the `Dockerfile`: the built dashboard, Logr, and
+Litestream, running as a non-root user):
+
+| Service | What it runs |
+|---|---|
+| `web` | `logr serve` on port 8000: dashboard and API. Publishes no port; only Caddy reaches it |
+| `scheduler` | `logr daemon`: syncs every 6 hours, reminder passes every 15 minutes |
+| `caddy` | HTTPS for `LOGR_DOMAIN`, certificates from Let's Encrypt (ports 80 and 443) |
+| `litestream` | copies every change to the database to S3-compatible storage, within about a second |
+| `restore` | at start-up only: on an empty volume, restores the latest copy before Logr starts |
+
+The database is one SQLite file on the named volume `data` (`/data/logr.db`),
+shared by `web`, `scheduler` and `litestream`. That is safe: SQLite locks work
+between containers on one machine, and syncs and reminder passes take a lease in
+the database, so "Sync now" and the scheduler's sync never overlap. Use a Linux
+host; Docker Desktop's shared volumes can corrupt WAL databases.
+
+1. A Linux machine with Docker Engine and the Compose plugin, ports 80 and 443
+   open, and DNS A/AAAA records for your domain pointing at it.
+2. A bucket at an S3-compatible provider (AWS S3, Backblaze B2, Cloudflare R2...)
+   and an access key that can only use that bucket.
+3. A GitHub and/or Google OAuth app (callbacks below), and an email provider
+   (see [Email deliverability](#email-deliverability)).
+4. Settings: `cp deploy/.env.example deploy/.env && chmod 600 deploy/.env`, then
+   fill it in. `openssl rand -base64 48` makes a session secret.
+5. Start: `docker compose --env-file deploy/.env up -d --build`.
+6. Check: `docker compose --env-file deploy/.env ps` and
+   `curl https://<domain>/api/health`. Admins (`LOGR_ADMINS`) can sign in
+   without an invite; create invites on the Admin page.
+7. Run the restore drill once ([OPERATIONS.md](OPERATIONS.md#monthly-restore-drill)):
+   the launch checklist needs a verified restore.
+
+Notes:
+- `export COMPOSE_ENV_FILES=deploy/.env` (Compose 2.24+) saves typing
+  `--env-file` on every command.
+- Logr believes `X-Forwarded-For` only from Caddy's fixed address on the
+  internal network (`LOGR_CADDY_IP`, default `172.30.0.10`), and Caddy ignores a
+  client's own `X-Forwarded-For`, so rate limits see real addresses. With a CDN in
+  front of Caddy, set Caddy's `trusted_proxies` to the CDN's ranges.
+- Compose sets `LOGR_AUTH=oauth` and JSON logs by default (`docker compose logs -f
+  web scheduler`). The image refuses local mode on `0.0.0.0` unless told
+  `--allow-remote`.
+- For Sentry, build with `LOGR_EXTRAS=web,sentry` and set `LOGR_SENTRY_DSN`.
+- Running it, upgrading, rolling back and rotating secrets:
+  [OPERATIONS.md](OPERATIONS.md).
+
+## Uptime checks
+
+Point an external monitor (UptimeRobot, Better Stack, Healthchecks.io, or a cron
+job on another machine) at `https://<domain>/api/health` every 1 to 5 minutes.
+From outside, it also covers DNS, the certificate and Caddy; Docker's own health
+check only sees the `web` container. The response is public and holds no error
+texts, URLs or user data.
+
+| Answer | Meaning | Alert |
+|---|---|---|
+| 200, `"status": "ok"` | the database reads, a source synced in the last 24 hours, reminders went out within the hour | no |
+| 200, `"status": "degraded"` | Logr is serving, but `problems` says what's behind (below) | yes, but not at night |
+| 503, `"status": "down"` | the database can't be read (or is newer than this Logr) | at once |
+| no answer, TLS error | `web` or Caddy is down, or the certificate didn't renew | at once |
+
+`"degraded"` problems:
+- `no successful sync yet`: a new instance before its first sync (the first
+  runs a minute after the scheduler starts).
+- `no successful sync for N hours`: no source synced in 24 hours. The scheduler
+  is stopped, or every source is failing (see the Admin page).
+- `reminders last went out N hours ago`: the reminder pass hasn't run for over
+  an hour. The `scheduler` container is down or stuck: reminders aren't being
+  sent, so treat it as urgent.
+
+Degraded still answers 200, so load balancers keep sending traffic. To be told
+about it, use a keyword check for `"status":"ok"`. The target is 99.5% a month
+(docs/PLAN.md §6).
+
+## Email deliverability
+
+Mail from a personal account (Gmail with an app password, say) hits sending
+limits, lands in spam, and puts that account at risk. Use a transactional
+provider over SMTP (Postmark, Amazon SES, Mailgun, Resend, Brevo, SendGrid...).
+Logr only needs SMTP, so any of them works, and switching is a settings change.
+
+1. **Sender.** Send from a domain you control, e.g.
+   `LOGR_SMTP_FROM=Logr <reminders@logr.example.org>`. Verify the domain with the
+   provider.
+2. **SPF.** One TXT record on the domain that appears as the envelope sender
+   (Return-Path), listing the provider: `v=spf1 include:<provider's domain>
+   ~all`. Many providers use their own bounce subdomain; set up their "custom
+   Return-Path" (a CNAME) so SPF aligns with your domain. Keep a single SPF record
+   per name.
+3. **DKIM.** Add the CNAME or TXT records the provider gives
+   (`<selector>._domainkey.<domain>`) and wait for its dashboard to show them as
+   verified. Mail signed with your domain, not the provider's, is what DMARC
+   counts.
+4. **DMARC.** A TXT record at `_dmarc.<domain>`. Start with
+   `v=DMARC1; p=none; rua=mailto:dmarc-reports@<domain>` to collect reports;
+   once they show SPF or DKIM passing and aligned for all your mail (a couple of
+   weeks), move to `p=quarantine`, then `p=reject`.
+5. **Logr's settings.** `LOGR_SMTP_HOST` (e.g. `smtp.postmarkapp.com`,
+   `email-smtp.<region>.amazonaws.com`), port 587 with STARTTLS (the default) or
+   465 with `LOGR_SMTP_STARTTLS=false`, and the provider's SMTP user name and
+   password (for SES, its SMTP credentials, not IAM access keys).
+6. **Check.** Send yourself a test from Settings, open the message's headers
+   ("Show original" in Gmail) and look for `spf=pass`, `dkim=pass` and
+   `dmarc=pass`.
+7. **Bounces.** Logr stops email to an address when the server refuses it
+   outright (SMTP 5xx). Bounces that come back later go to the provider: turn on
+   its suppression list, so it refuses suppressed addresses and Logr sees the
+   5xx. Watch its bounce and complaint rates.
 
 ## Alternative: cron
 
@@ -235,6 +351,15 @@ start-up with a message.
 | `LOGR_CONTACT_EMAIL` | Where people send privacy requests, questions and takedown requests. Must be an email address. |
 | `LOGR_GRIEVANCE_NAME` / `LOGR_GRIEVANCE_EMAIL` | The grievance officer India's DPDP Act asks you to publish. Default: `LOGR_OPERATOR_NAME` and `LOGR_CONTACT_EMAIL`. |
 | `LOGR_SOURCES` | Comma-separated sources to use: `devpost,devfolio,unstop,hack2skill,luma`, or `none`. Default (unset or empty): all of them. A source left out is not synced (scheduler, `logr sync`), its listings disappear from every public list, search and calendar at once, and health checks ignore it. Hackathons users already track stay visible to them. Untracked listings of the source are deleted at the next prune (after every scheduled sync, or `logr prune`). See [SOURCES.md](SOURCES.md) for takedown requests. |
+
+### Logs and error reporting
+
+| Variable | What it does |
+|---|---|
+| `LOGR_LOG_LEVEL` | `DEBUG`, `INFO` (default), `WARNING` or `ERROR`, for Logr's own messages. |
+| `LOGR_LOG_FORMAT` | `text` (default) or `json`: `serve` and `daemon` then write one JSON object per line (`time`, `level`, `logger`, `message`; access lines add `method`, `path`, `status`, `duration_ms`). Credentials in URLs are blanked either way. Anything else is a start-up error. `compose.yaml` defaults to `json`. |
+| `LOGR_SENTRY_DSN` | Report errors to Sentry (or GlitchTip). Needs the `sentry-sdk` package (`pip install 'logr[sentry]'`, or the image built with `LOGR_EXTRAS=web,sentry`); without it Logr logs one warning and runs on. Sends no user details, request bodies, cookies, credential headers, client addresses or local variables, and blanks URL credentials everywhere in the report. The DSN is a credential. |
+| `LOGR_SENTRY_ENVIRONMENT` | Environment name shown in Sentry (default `production`). |
 
 ## Setting up your channels
 
