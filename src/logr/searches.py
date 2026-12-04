@@ -19,7 +19,7 @@ from functools import lru_cache
 from typing import Any
 
 from logr import limits, migrations
-from logr.models import Hackathon, Mode, Source
+from logr.models import Eligibility, Hackathon, Kind, Level, Mode, Source
 
 LOCAL_USER = "local"
 
@@ -217,6 +217,43 @@ def search_matches(query: str, have: list[str]) -> bool:
     return False
 
 
+# --- eligibility (Phase 8.2) ------------------------------------------------
+
+# Who ``Filter.open_to`` asks about, and the levels that let each in.
+OPEN_TO: dict[str, frozenset[Level]] = {
+    "student": frozenset({Level.UNDERGRAD, Level.GRAD}),
+    "professional": frozenset({Level.PROFESSIONAL}),
+    "high_school": frozenset({Level.HIGH_SCHOOL}),
+}
+OPEN_TO_LABEL = {"student": "students", "professional": "professionals", "high_school": "high school students"}
+_ISO2 = re.compile(r"[A-Z]{2}")
+
+
+def norm_country(code: str) -> str:
+    """An ISO 3166-1 alpha-2 code in capitals ("in" → "IN"); ValueError otherwise."""
+    c = code.strip().upper() if isinstance(code, str) else ""
+    if not _ISO2.fullmatch(c):
+        raise ValueError(f"country must be a two-letter ISO code like IN or US, not {code!r}")
+    return c
+
+
+def country_matches(country: str, h: Hackathon) -> bool:
+    """Held in ``country``, or open only to people from a list that includes it.
+    An online event open to everyone isn't "in" any country, just as it isn't in a region."""
+    c = country.strip().upper()
+    return h.country_code == c or (h.eligibility is not None and c in h.eligibility.countries)
+
+
+def may_be_open_to(who: str, e: Eligibility | None) -> bool:
+    """False only when the source says ``who`` can't take part. Sources are
+    incomplete, so an event that says nothing counts as possibly open."""
+    if e is None:
+        return True
+    if who == "professional" and e.students_only:
+        return False
+    return not e.levels or bool(OPEN_TO[who] & set(e.levels))
+
+
 # --- filter -----------------------------------------------------------------
 
 
@@ -239,6 +276,14 @@ class Filter:
     - min_prize_usd → ``prize_usd(h.prize)`` is not None and >= value
     - team_size → fits ``[h.team_size_min or 1, h.team_size_max or ∞]``; unknown
       bounds don't exclude
+    - free → the entry fee is known and 0 (``h.is_free``); unknown doesn't match
+    - kinds → ``h.kind`` is one of them; an unstated kind doesn't match
+    - country → ``country_matches``: held there, or open only to a list of
+      countries that includes it
+    - open_to (student | professional | high_school) → ``may_be_open_to``:
+      unknown eligibility counts as possibly open
+    - include_invite_only False → invite-only listings are left out (a tracked
+      one still shows in its tracker's list, which isn't filtered)
     """
 
     sources: list[Source] | None = None
@@ -250,9 +295,25 @@ class Filter:
     region: str | None = None
     min_prize_usd: float | None = None
     team_size: int | None = None
+    # Phase 8.2
+    free: bool = False
+    kinds: list[Kind] | None = None
+    country: str | None = None
+    open_to: str | None = None
+    include_invite_only: bool = False
 
     def matches(self, h: Hackathon, now: datetime) -> bool:
         if not self.include_closed and not h.is_open(now):
+            return False
+        if not self.include_invite_only and h.invite_only:
+            return False
+        if self.free and h.is_free is not True:
+            return False
+        if self.kinds and h.kind not in self.kinds:
+            return False
+        if self.country and not country_matches(self.country, h):
+            return False
+        if self.open_to and not may_be_open_to(self.open_to, h.eligibility):
             return False
         if self.within_days is not None:
             nd = h.next_deadline(now)
@@ -288,13 +349,13 @@ class Filter:
         changes: dict[str, Any] = {}
         for f in fields(self):
             v = getattr(override, f.name)
-            if f.name == "include_closed":
+            if f.name in _FLAGS:
                 if v:
                     changes[f.name] = True
             elif v is not None:
                 changes[f.name] = list(v) if isinstance(v, list) else v
         out = replace(self, **changes)
-        for name in ("sources", "modes", "themes"):  # don't share lists with self
+        for name in _LISTS:  # don't share lists with self
             if getattr(out, name) is not None and name not in changes:
                 setattr(out, name, list(getattr(out, name)))
         return out
@@ -324,6 +385,16 @@ class Filter:
             d["min_prize_usd"] = self.min_prize_usd
         if self.team_size is not None:
             d["team_size"] = self.team_size
+        if self.free:
+            d["free"] = True
+        if self.kinds:
+            d["kinds"] = [Kind(k).value for k in self.kinds]
+        if self.country is not None and self.country.strip():
+            d["country"] = self.country.strip().upper()
+        if self.open_to:
+            d["open_to"] = self.open_to
+        if self.include_invite_only:
+            d["include_invite_only"] = True
         return d
 
     @classmethod
@@ -339,13 +410,15 @@ class Filter:
         for key, v in d.items():
             if v is None:
                 continue
-            if key in ("sources", "modes", "themes"):
+            if key in _LISTS:
                 if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
                     raise ValueError(f"{key} must be a list of strings")
                 if key == "sources":
                     v = [Source(x) for x in v]  # ValueError on a bad value
                 elif key == "modes":
                     v = [Mode(x) for x in v]
+                elif key == "kinds":
+                    v = [Kind(x) for x in v]
                 else:
                     v = list(v)
             elif key in ("within_days", "min_prize_usd"):
@@ -357,9 +430,14 @@ class Filter:
             elif key in ("search", "region"):
                 if not isinstance(v, str):
                     raise ValueError(f"{key} must be a string")
-            elif key == "include_closed":
+            elif key in _FLAGS:
                 if not isinstance(v, bool):
-                    raise ValueError("include_closed must be true or false")
+                    raise ValueError(f"{key} must be true or false")
+            elif key == "country":
+                v = norm_country(v)
+            elif key == "open_to":
+                if v not in OPEN_TO:
+                    raise ValueError(f"open_to must be one of {', '.join(OPEN_TO)}")
             kw[key] = v
         return cls(**kw)
 
@@ -371,21 +449,36 @@ class Filter:
             parts.append("from " + ", ".join(Source(s).value for s in self.sources))
         if self.modes:
             parts.append(", ".join(Mode(m).value for m in self.modes))
+        if self.kinds:
+            parts.append(", ".join(Kind(k).value.replace("_", " ") for k in self.kinds))
         if self.search:
             parts.append(f'matching "{self.search}"')
         if self.themes:
             parts.append("themes " + ", ".join(self.themes))
         if self.region is not None and self.region.strip():
             parts.append(f"in {self.region.strip()}")
+        if self.country is not None and self.country.strip():
+            parts.append(f"country {self.country.strip().upper()}")
+        if self.open_to:
+            parts.append(f"open to {OPEN_TO_LABEL.get(self.open_to, self.open_to)}")
         if self.min_prize_usd is not None:
             parts.append(f"≥ ${self.min_prize_usd:,.0f}")
+        if self.free:
+            parts.append("free to enter")
         if self.team_size is not None:
             parts.append(f"team of {self.team_size}")
         if self.within_days is not None:
             parts.append(f"within {_fmt_num(self.within_days)}d")
         if self.include_closed:
             parts.append("incl. closed")
+        if self.include_invite_only:
+            parts.append("incl. invite-only")
         return " · ".join(parts) if parts else "(everything)"
+
+
+# Criteria that only count when True, and the list-valued ones.
+_FLAGS = ("include_closed", "free", "include_invite_only")
+_LISTS = ("sources", "modes", "themes", "kinds")
 
 
 # --- persistence ------------------------------------------------------------
@@ -402,11 +495,12 @@ def _norm_name(name: str) -> str:
 
 
 class SavedSearches:
-    def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER) -> None:
-        """Tables come from ``logr.migrations``."""
+    def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER, *, migrate: bool = True) -> None:
+        """Tables come from ``logr.migrations`` (``migrate=False``: see ``Preferences``)."""
         self.user_id = user_id
         self.db = db
-        migrations.migrate(db)
+        if migrate:
+            migrations.migrate(db)
 
     def save(self, name: str, f: Filter) -> None:
         """Insert or replace. Name is stripped and lower-cased; must match
@@ -461,6 +555,14 @@ PREF_KEYS: dict[str, str] = {
     "notify_telegram_chat": "Telegram chat id for reminders (message the bot first; numeric id or @channel)",
     "notify_discord_webhook": "Discord webhook URL for reminders (secret: shown masked)",
     "remind_offsets": "when to remind before each deadline, e.g. 7d,1d,3h (default)",
+    # Phase 8.2-8.3 — validated by logr.discovery.validate_pref. The profile only
+    # adds "may not be eligible" badges; it never hides a listing.
+    "profile_student": "are you a student? yes or no (only for \"may not be eligible\" badges)",
+    "profile_country": "your country as a two-letter code, e.g. IN (only for \"may not be eligible\" badges)",
+    "profile_age": "your age in years (only for \"may not be eligible\" badges)",
+    "skills": "your skills, comma-separated, e.g. python, design (kept with your profile)",
+    "discover_seen_at": "when you last looked at Discover; listings first seen after it are marked new "
+                        "(the dashboard sets it; so does `logr list --mark-seen`)",
 }
 
 # Pref values that are secrets: display layers show them masked.
@@ -468,11 +570,14 @@ SECRET_PREF_KEYS: frozenset[str] = frozenset({"notify_discord_webhook"})
 
 
 class Preferences:
-    def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER) -> None:
-        """Tables come from ``logr.migrations``."""
+    def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER, *, migrate: bool = True) -> None:
+        """Tables come from ``logr.migrations``. ``migrate=False`` when the
+        caller's ``Store`` has just migrated this connection (one statement less
+        per API request)."""
         self.user_id = user_id
         self.db = db
-        migrations.migrate(db)
+        if migrate:
+            migrations.migrate(db)
 
     def get(self, key: str) -> str | None:
         row = self.db.execute(

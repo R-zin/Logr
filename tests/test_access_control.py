@@ -151,6 +151,12 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("GET", "/api/prefs"): Route(PER_USER, _one("GET", "/api/prefs")),
     ("PUT", "/api/prefs/{key}"): Route(KEYED, _one("PUT", "/api/prefs/tz", {"value": "Asia/Kolkata"})),
     ("DELETE", "/api/prefs/{key}"): Route(KEYED, _one("DELETE", "/api/prefs/tz"), ok=204),
+    # discovery (Phase 8.3): each user hid their own hackathon in _populate
+    ("GET", "/api/not-interested"): Route(PER_USER, _one("GET", "/api/not-interested")),
+    ("POST", "/api/not-interested"): Route(PER_USER, _one("POST", "/api/not-interested", {"uid": OPEN}), ok=201),
+    ("DELETE", "/api/not-interested/{uid}"): Route(OWNED, lambda o: [
+        Call("DELETE", f"/api/not-interested/{o.uid}")], ok=204),
+    ("POST", "/api/discover/seen"): Route(PER_USER, _one("POST", "/api/discover/seen")),
     # calendar feed and notifications
     ("GET", "/api/calendar.ics"): Route(TOKEN, lambda o: [
         Call("GET", "/api/calendar.ics", params={"token": o.feed_token})]),
@@ -238,6 +244,7 @@ def _populate(c: TestClient, name: str, uid: str, n: int) -> dict[str, Any]:
     shared = _ok(c.post(f"/api/tracked/{SHARED}/todos", headers=CSRF,
                         json={"text": f"{name} shared todo", "due_at": due}), 201)
     _ok(c.put(f"/api/searches/{name}-search", headers=CSRF, json={"filter": {"search": f"{name}query"}}))
+    _ok(c.post("/api/not-interested", headers=CSRF, json={"uid": uid}), 201)
     for key, value in [("tz", "Pacific/Chatham" if name == "alice" else "Europe/Oslo"),
                        ("default_search", f"{name}-search"), ("notify_email", f"{name}@example.com"),
                        ("notify_discord_webhook", f"https://discord.com/api/webhooks/{10000 + n}/{name}{'x' * 30}"),

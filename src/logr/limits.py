@@ -35,3 +35,8 @@ def check_count(n: int, limit: int, what: str) -> None:
 # Phase 8.4: listings added by hand, and suggestions for the public catalog
 MANUAL_MAX = 200  # listings one user has added by hand
 SUGGESTIONS_PENDING_MAX = 10  # one user's suggestions waiting for review
+
+# Phase 8.2-8.3: the profile, and listings marked "not interested"
+SKILLS_MAX = 20  # skills in one profile
+SKILL_CHARS = 40  # one skill
+NOT_INTERESTED_MAX = 2_000  # listings one user has hidden

@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Request, Response
 
-from logr import notify
+from logr import discovery, notify
 from logr.searches import PREF_KEYS, SECRET_PREF_KEYS, Filter
 from logr.sources.luma import resolve_place
 
@@ -108,6 +108,11 @@ def validate_pref(key: str, value: str, view: View) -> str:
                 raise bad_request("enter the full webhook URL")
         try:
             value = notify.validate_pref(key, value)
+        except ValueError as exc:
+            raise bad_request(str(exc)) from None
+    elif key in discovery.PREF_KEYS:  # the profile and the last look at Discover (Phase 8.2-8.3)
+        try:
+            value = discovery.validate_pref(key, value)
         except ValueError as exc:
             raise bad_request(str(exc)) from None
     return value

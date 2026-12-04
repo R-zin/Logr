@@ -155,7 +155,8 @@ def test_list_default_merges_and_sorts_by_deadline(client):
         "approx_fields", "next_deadline", "tracked_status",
         # model v3 (Phase 8.1)
         "kind", "eligibility", "entry_fee", "is_free", "place", "event_tz", "prizes", "application_required",
-        "links", "winners_announced", "eligibility_warnings", "owned", "suggested_by"}
+        "links", "winners_announced", "eligibility_warnings", "owned", "suggested_by",
+        "new", "hidden"}  # Phase 8.3
 
 
 def test_list_no_merge_and_include_closed(client):

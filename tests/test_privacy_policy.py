@@ -61,6 +61,12 @@ PREFS = {
     "notify_telegram_chat": "a Telegram chat id",
     "notify_discord_webhook": "a Discord webhook address",
     "remind_offsets": "when to be reminded",
+    # Phase 8.2-8.3: the profile and the last look at Discover
+    "profile_student": "whether you are a student",
+    "profile_country": "your country",
+    "profile_age": "your age",
+    "skills": "the skills you list",
+    "discover_seen_at": "when you last looked at Discover",
 }
 
 

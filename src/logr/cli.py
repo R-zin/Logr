@@ -25,11 +25,32 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logr import accounts, error_reporting, ics, limits, locks, logging_config, migrations, notify, retention, userdata
+from logr import (
+    accounts,
+    discovery,
+    error_reporting,
+    ics,
+    limits,
+    locks,
+    logging_config,
+    migrations,
+    notify,
+    retention,
+    userdata,
+)
 from logr.dedupe import Listing, group
-from logr.models import Hackathon, Mode, Source, utcnow
+from logr.models import Hackathon, Kind, Mode, Source, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
-from logr.searches import LOCAL_USER, PREF_KEYS, SECRET_PREF_KEYS, Filter, Preferences, SavedSearches
+from logr.searches import (
+    LOCAL_USER,
+    OPEN_TO,
+    PREF_KEYS,
+    SECRET_PREF_KEYS,
+    Filter,
+    Preferences,
+    SavedSearches,
+    norm_country,
+)
 from logr.sources import CONNECTORS
 from logr.sources.luma import resolve_place
 from logr.store import Store, enabled_sources
@@ -71,11 +92,13 @@ def _clip(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 3] + "..."
 
 
-def _sort_key(h: Hackathon, now: datetime) -> tuple[int, datetime]:
+def _sort_key(h: Hackathon, now: datetime) -> tuple[int, datetime, str]:
+    """Soonest deadline first; ties by uid, so the order never depends on the
+    order rows came out of the database (pages don't shuffle)."""
     nd = h.next_deadline(now)
     if nd:
-        return (0, nd.at)
-    return (1, h.starts_at or h.ends_at or datetime.max.replace(tzinfo=now.tzinfo))
+        return (0, nd.at, h.uid)
+    return (1, h.starts_at or h.ends_at or datetime.max.replace(tzinfo=now.tzinfo), h.uid)
 
 
 def select(
@@ -259,6 +282,10 @@ def cmd_sync(args: argparse.Namespace, ctx: Ctx) -> int:
 
 
 def _filter_from_args(args: argparse.Namespace) -> Filter:
+    try:
+        country = norm_country(args.country) if args.country else None
+    except ValueError as exc:
+        raise CliError(str(exc), 2) from None
     return Filter(
         sources=[Source(s) for s in args.source] if args.source else None,
         modes=[Mode(m) for m in args.mode] if args.mode else None,
@@ -269,6 +296,11 @@ def _filter_from_args(args: argparse.Namespace) -> Filter:
         region=args.region or None,
         min_prize_usd=args.min_prize,
         team_size=args.team_size,
+        free=args.free,
+        kinds=[Kind(k) for k in args.kind] if args.kind else None,
+        country=country,
+        open_to=args.open_to,
+        include_invite_only=args.include_invite_only,
     )
 
 
@@ -296,12 +328,30 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
         f = base.merged(f)
     rows = select(ctx.store.all(f.sources, include_delisted=f.include_closed), now=now,
                   merge=not args.no_merge, filter=f)
+    # Phase 8.2-8.3: hidden listings, the order, new since the last visit, the profile
+    prefs = ctx.prefs.all()
+    if not args.include_hidden:
+        rows = discovery.without_hidden(rows, discovery.NotInterested(ctx.store.db).uids())
+    first_seen = ctx.store.first_seen()
+    rows = discovery.sort_listings(rows, args.sort, now, first_seen)
+    since = discovery.last_visit(prefs)
+    new = {id(lst) for lst in rows if discovery.is_new(lst, first_seen, since)}
+    if args.new:
+        rows = [lst for lst in rows if id(lst) in new]
+    profile = discovery.Profile.from_prefs(prefs)
+
+    def warnings_of(lst: Listing) -> list[str]:
+        return discovery.eligibility_warnings(lst.primary.eligibility, profile)
+
     if args.limit:
         rows = rows[: args.limit]
     tracked = ctx.tracked_map()
 
     def tracked_of(lst: Listing) -> Tracked | None:
         return next((tracked[h.uid] for h in lst.all if h.uid in tracked), None)
+
+    if args.mark_seen:  # after reading the last visit above, so this listing still shows what was new
+        discovery.mark_seen(ctx.prefs, now)
 
     if args.format == "json":
         out = []
@@ -314,6 +364,8 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
                 "next_deadline": nd._asdict() | {"at": nd.at.isoformat()} if nd else None,
                 "also_listed": [{"uid": o.uid, "url": o.url} for o in lst.others],
                 "tracked_status": t.status.value if t else None,
+                "eligibility_warnings": warnings_of(lst),
+                "new": id(lst) in new,
             })
         json.dump(out, sys.stdout, indent=2)
         print()
@@ -340,25 +392,36 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
         print("No hackathons match. Run `logr sync` first, or widen the filters.")
         if using:
             print(using + (" Use --no-prefs to ignore it." if args.saved is None else ""))
+        if args.mark_seen:
+            print("Marked as seen: listings added from now on will show as new.")
         return 0
     print(f"{'NEXT DEADLINE':<22} {'IN':>8}  {'SOURCE':<16} {'MODE':<7} TITLE")
     for lst in rows:
         h = lst.primary
         nd = h.next_deadline(now)
         when, left = (_fmt_dt(nd.at, tz, nd.approximate), _fmt_delta(nd.at, now)) if nd else ("—", "")
-        title = ("★ " if tracked_of(lst) else "") + h.title
+        marks = [m for m, on in (("★", tracked_of(lst)), ("•", id(lst) in new), ("!", warnings_of(lst))) if on]
+        title = "".join(f"{m} " for m in marks) + h.title
         print(f"{when:<22} {left:>8}  {_src_label(lst):<16} {h.mode:<7} {_clip(title, 60)}")
         if args.verbose:
             kind = nd.label if nd else "no deadline published"
             print(f"{'':<50}{kind} · {h.uid} · {h.url}")
             for o in lst.others:
                 print(f"{'':<50}also on {o.source}: {o.url}")
+            if warnings_of(lst):
+                print(f"{'':<50}may not be eligible: {' · '.join(warnings_of(lst))}")
     merged = sum(len(lst.others) for lst in rows)
     note = f" ({merged} duplicate listing(s) merged)" if merged else ""
     star = " '★' = tracked." if any(tracked_of(lst) for lst in rows) else ""
+    if any(id(lst) in new for lst in rows) and since is not None:
+        star += f" '•' = new since you last looked ({_fmt_dt(since, tz)})."
+    if any(warnings_of(lst) for lst in rows):
+        star += " '!' = may not be eligible (-v says why)."
     print(f"\n{len(rows)} hackathon(s){note}. '~' = approximate.{star} Times in {ctx.tz_label}.")
     if using:
         print(using + (" Use --no-prefs to ignore it." if args.saved is None else ""))
+    if args.mark_seen:
+        print("Marked as seen: listings added from now on will show as new.")
     return 0
 
 
@@ -424,10 +487,25 @@ def cmd_show(args: argparse.Namespace, ctx: Ctx) -> int:
     ]:
         if val not in (None, "—"):
             print(f"  {label:<20} {val}")
+    # Phase 8.2-8.3: who may take part and what it costs, checked against your profile
+    warnings = discovery.eligibility_warnings(h.eligibility, discovery.Profile.from_prefs(ctx.prefs.all()))
+    for label, val in [
+        ("Kind", h.kind.value.replace("_", " ") if h.kind else None),
+        ("Entry fee", discovery.describe_fee(h.entry_fee)),
+        ("Eligibility", discovery.describe_eligibility(h.eligibility)),
+        ("May not be eligible", " · ".join(warnings) or None),
+        ("Organizer's zone", h.event_tz),
+        ("Participants page", h.links.participants if h.links else None),
+    ]:
+        if val is not None:
+            print(f"  {label:<20} {val}")
     nd = h.next_deadline()
     if nd:
         when = _fmt_dt(nd.at, tz, nd.approximate)
-        print(f"  {'Next deadline':<20} {nd.label}, {when} (in {_fmt_delta(nd.at, utcnow())})")
+        theirs = ""  # the organizer's own clock, when it reads differently from yours
+        if h.event_tz and _fmt_dt(nd.at, ZoneInfo(h.event_tz)) != _fmt_dt(nd.at, tz):
+            theirs = f"; {_fmt_dt(nd.at, ZoneInfo(h.event_tz), nd.approximate)} organizer's time"
+        print(f"  {'Next deadline':<20} {nd.label}, {when} (in {_fmt_delta(nd.at, utcnow())}){theirs}")
     if h.rounds:
         print("  Timeline:")
         for r in h.rounds:
@@ -440,7 +518,7 @@ def cmd_show(args: argparse.Namespace, ctx: Ctx) -> int:
                 print(f"    {o.source:<11} {o.url}  ({o.uid})")
     hist = store.history(h.uid)
     if hist:
-        print("  Date changes:")
+        print("  Changes (dates, prize, mode, location, team size):")
         for r in hist:
             print(f"    {r['changed_at'][:16]}  {r['field']}: {r['old_value'] or '—'} → {r['new_value'] or '—'}")
     if t:
@@ -1003,6 +1081,35 @@ def cmd_search_rm(args: argparse.Namespace, ctx: Ctx) -> int:
     return 0
 
 
+def cmd_not_interested(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Hide a listing from your lists, undo that, or (no uid) list what's hidden."""
+    ni = discovery.NotInterested(ctx.store.db)
+    if args.uid is None:
+        if args.undo:
+            raise CliError("which listing? `logr not-interested --undo UID`", 2)
+        rows = ni.all()
+        if not rows:
+            print("Nothing hidden. Hide a listing with `logr not-interested UID`.")
+            return 0
+        for uid, at in rows:
+            h = ctx.store.get_for(uid, LOCAL_USER)
+            print(f"  {_fmt_dt(at, ctx.tz)}  {uid:<40} {h.title if h else '(no longer listed)'}")
+        print(f"\n{len(rows)} hidden. `logr list --include-hidden` shows them; "
+              "`logr not-interested --undo UID` brings one back.")
+        return 0
+    if args.undo:
+        if not ni.remove(args.uid):
+            raise CliError(f"{args.uid} is not hidden")
+        print(f"Showing {args.uid} again.")
+        return 0
+    h = ctx.store.get_for(args.uid, LOCAL_USER)
+    if h is None:
+        raise CliError(f"no hackathon {args.uid}")
+    ni.add(args.uid)
+    print(f"Hidden: {h.title} ({args.uid}). Undo with `logr not-interested --undo {args.uid}`.")
+    return 0
+
+
 NOTIFY_PREF_KEYS = frozenset({"notify_email", "notify_telegram_chat", "notify_discord_webhook", "remind_offsets"})
 
 
@@ -1043,6 +1150,11 @@ def _validate_pref(key: str, value: str, ctx: Ctx) -> str:
     elif key in NOTIFY_PREF_KEYS:
         try:
             value = notify.validate_pref(key, value)
+        except ValueError as exc:
+            raise CliError(f"{key}: {exc}", 2) from None
+    elif key in discovery.PREF_KEYS:  # the profile and the last look at Discover
+        try:
+            value = discovery.validate_pref(key, value)
         except ValueError as exc:
             raise CliError(f"{key}: {exc}", 2) from None
     return value
@@ -1097,6 +1209,15 @@ def _add_filter_args(p: argparse.ArgumentParser, src_choices: list[str]) -> None
     p.add_argument("--region", metavar="R", help="city/region in the location, e.g. bengaluru")
     p.add_argument("--min-prize", type=float, metavar="USD", help="prize worth at least this many USD (approx.)")
     p.add_argument("--team-size", type=_positive_int, metavar="N", help="hackathons that allow a team of N")
+    # Phase 8.2
+    p.add_argument("--free", action="store_true", help="only events whose entry fee is known to be zero")
+    p.add_argument("--kind", action="append", choices=[k.value for k in Kind],
+                   help="hackathon, ideathon, quiz, case_study or other (repeatable)")
+    p.add_argument("--country", metavar="CC",
+                   help="two-letter country code: held there, or open only to people from a list including it")
+    p.add_argument("--open-to", choices=list(OPEN_TO),
+                   help="leave out events that say they don't admit you (unknown eligibility stays in)")
+    p.add_argument("--include-invite-only", action="store_true", help="also show invite-only events")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1128,7 +1249,19 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--limit", "-n", type=int)
     ls.add_argument("--format", "-f", choices=["table", "json", "csv"], default="table")
     ls.add_argument("--verbose", "-v", action="store_true", help="show uid, url and other listings")
+    # Phase 8.3
+    ls.add_argument("--sort", choices=list(discovery.SORTS), default="deadline",
+                    help="deadline (default), prize, newest (first seen), starts (soonest) or participants")
+    ls.add_argument("--include-hidden", action="store_true", help="also show listings marked not interested")
+    ls.add_argument("--new", action="store_true", help="only listings new since you last looked (--mark-seen)")
+    ls.add_argument("--mark-seen", action="store_true",
+                    help="afterwards, record this as your last look (what's new is measured from it)")
     ls.set_defaults(fn=cmd_list)
+
+    ni = sub.add_parser("not-interested", help="hide a hackathon from your lists (--undo; no UID: list them)")
+    ni.add_argument("uid", nargs="?")
+    ni.add_argument("--undo", action="store_true", help="show it in your lists again")
+    ni.set_defaults(fn=cmd_not_interested)
 
     sh = sub.add_parser("show", help="details, timeline, date changes and your tracking for one hackathon")
     sh.add_argument("uid", help="e.g. devfolio:931ca9149c46417bb0526ce1eb44b920")
