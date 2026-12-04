@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logr import accounts, ics, limits, locks, migrations, notify, retention, userdata
+from logr import accounts, error_reporting, ics, limits, locks, logging_config, migrations, notify, retention, userdata
 from logr.dedupe import Listing, group
 from logr.models import Hackathon, Mode, Source, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
@@ -428,17 +428,19 @@ def cmd_serve(args: argparse.Namespace, ctx: Ctx) -> int:
         from logr.api import run  # needs the [web] extra
     except ImportError as exc:
         raise CliError(f"the web server needs extra packages: pip install -e '.[web]' ({exc.name} missing)") from None
+    _check_log_format()
     auth_mode = (os.environ.get("LOGR_AUTH") or "local").strip().lower()
     if auth_mode == "local" and not _is_loopback(args.host) and not args.allow_remote:
         raise CliError(f"refusing to serve local mode on {args.host}: local mode has no sign-in, so anyone who "
                        "can reach this port can read and change your data. Use LOGR_AUTH=oauth for a shared "
                        "server, or pass --allow-remote if the network is yours alone.", 2)
+    _setup_logging()
     static = args.static or (DEFAULT_WEB_DIR if DEFAULT_WEB_DIR.is_dir() else None)
     if static is None:
-        print("note: no built dashboard found (web/out); serving the API only. "
-              "Build it with: cd web && npm install && npm run build", file=sys.stderr)
+        _say("no built dashboard found (web/out); serving the API only. "
+             "Build it with: cd web && npm install && npm run build", logging.WARNING, text_prefix="note: ")
     ctx.store.close()  # the server opens its own connection per request
-    _setup_logging()
+    error_reporting.init("web")
     sched = _make_scheduler(args) if args.schedule else None
     if sched is not None:
         sched.start()
@@ -462,16 +464,26 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _check_log_format() -> None:
+    try:
+        logging_config.log_format()
+    except ValueError as exc:
+        raise CliError(str(exc), 2) from None
+
+
 def _setup_logging() -> None:
-    """Log ``logr.*`` to stderr at ``$LOGR_LOG_LEVEL`` (default INFO), for the
-    long-running commands (serve, daemon)."""
-    root = logging.getLogger("logr")
-    if not root.handlers:
-        h = logging.StreamHandler(sys.stderr)
-        h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-        root.addHandler(h)
-        level = (os.environ.get("LOGR_LOG_LEVEL") or "INFO").strip().upper()
-        root.setLevel(level if level in logging.getLevelNamesMapping() else logging.INFO)
+    """Log ``logr.*`` to stderr at ``$LOGR_LOG_LEVEL`` (default INFO), as text
+    or JSON lines (``$LOGR_LOG_FORMAT``), for the long-running commands (serve, daemon)."""
+    logging_config.setup()
+
+
+def _say(msg: str, level: int = logging.INFO, text_prefix: str = "") -> None:
+    """A status line from serve or daemon: plain text on stderr, or a log
+    record when logging JSON, so that every line is one JSON object."""
+    if logging_config.log_format() == "json":
+        logging.getLogger("logr.cli").log(level, msg)
+    else:
+        print(text_prefix + msg, file=sys.stderr)
 
 
 def _notifier_config() -> notify.NotifierConfig:
@@ -513,18 +525,20 @@ def _wait_for_shutdown() -> None:
 
 
 def cmd_daemon(args: argparse.Namespace, ctx: Ctx) -> int:
+    _check_log_format()
     ctx.store.close()  # each job opens its own Store
     sched = _make_scheduler(args)
     _setup_logging()
+    error_reporting.init("scheduler")
     sched.start()
-    print(f"logr daemon: syncing every {args.sync_every:g}h, notifying every {args.notify_every:g}min "
-          f"(db {args.db}). Ctrl-C to stop.", file=sys.stderr)
+    _say(f"logr daemon: syncing every {args.sync_every:g}h, notifying every {args.notify_every:g}min "
+         f"(db {args.db}). Ctrl-C to stop.")
     try:
         _wait_for_shutdown()
     finally:
-        print("logr daemon: shutting down...", file=sys.stderr)
+        _say("logr daemon: shutting down...")
         if not sched.stop(timeout=30):
-            print("logr daemon: a job is still running; exiting anyway", file=sys.stderr)
+            _say("logr daemon: a job is still running; exiting anyway", logging.WARNING)
     return 0
 
 
