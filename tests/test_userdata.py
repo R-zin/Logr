@@ -125,7 +125,7 @@ def test_export_import_round_trip_into_another_database(db_path, tmp_path):
     dst = Store(tmp_path / "other.db")
     counts = userdata.import_user(dst.db, json.loads(json.dumps(data)), "github:9")
     assert counts == {"tracked": 2, "tracked_status_history": 3, "tracked_team": 2, "tracked_checklist": 2,
-                      "saved_searches": 1, "preferences": 1}
+                      "saved_searches": 1, "preferences": 1, "hackathons": 0}
     again = userdata.export_user(dst.db, "github:9")
     assert again["tables"] == data["tables"]
     t = Tracker(dst.db, "github:9").get("devfolio:a")

@@ -73,6 +73,25 @@ def _round_map(data: dict[str, Any]) -> dict[str, str]:
     return {r["name"]: f"{r.get('starts_at') or '—'} → {r.get('ends_at') or '—'}" for r in data.get("rounds") or []}
 
 
+def _columns(h: Hackathon) -> tuple[Any, ...]:
+    """The columns copied out of the record, for queries and filters."""
+    return (h.title, h.url, _iso(h.registration_closes_at), _iso(h.submission_deadline), _iso(h.starts_at),
+            h.owner, h.kind.value if h.kind else None, h.country_code)
+
+
+def insert_listing(db: sqlite3.Connection, h: Hackathon, now: str, *, blob: str | None = None) -> None:
+    """Add a listing not stored yet, in the caller's transaction: ``upsert_many``,
+    and ``userdata.import_user``, which must not commit half an import."""
+    if blob is None:
+        blob = json.dumps(h.model_dump(mode="json", exclude={"fetched_at"}), sort_keys=True)
+    db.execute(
+        "INSERT INTO hackathons (uid, source, source_id, title, url, registration_closes_at,"
+        " submission_deadline, starts_at, owner, kind, country_code, data, first_seen_at, last_seen_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (h.uid, h.source.value, h.source_id, *_columns(h), blob, now, now),
+    )
+
+
 @dataclass
 class UpsertResult:
     created: int = 0
@@ -132,21 +151,15 @@ class Store:
 
     def upsert_many(self, items: Iterable[Hackathon]) -> UpsertResult:
         res = UpsertResult()
-        now = _iso(utcnow())
+        now = _iso(utcnow()) or ""
         with self.db:
             for h in items:
                 row = self.db.execute("SELECT data FROM hackathons WHERE uid = ?", (h.uid,)).fetchone()
                 payload = h.model_dump(mode="json", exclude={"fetched_at"})
                 blob = json.dumps(payload, sort_keys=True)
-                cols = (h.title, h.url, _iso(h.registration_closes_at), _iso(h.submission_deadline), _iso(h.starts_at),
-                        h.owner, h.kind.value if h.kind else None, h.country_code)
+                cols = _columns(h)
                 if row is None:
-                    self.db.execute(
-                        "INSERT INTO hackathons (uid, source, source_id, title, url, registration_closes_at,"
-                        " submission_deadline, starts_at, owner, kind, country_code, data, first_seen_at, last_seen_at)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (h.uid, h.source.value, h.source_id, *cols, blob, now, now),
-                    )
+                    insert_listing(self.db, h, now, blob=blob)
                     res.created += 1
                     continue
                 old_raw = json.loads(row["data"])

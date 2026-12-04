@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PlainSerializer
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
 
+from logr.manual import ListingFields
 from logr.models import Eligibility, Links, Money, Place, Prize
 from logr.tracking import Status
 
@@ -341,3 +342,75 @@ class InviteCreated(BaseModel):
     invite: InviteOut
     code: str  # shown this once; only its hash is stored
     url: str  # the dashboard with ?invite=<code>, ready to send
+
+
+# --- hackathons added by hand and suggestions for everyone (Phase 8.4) -----------
+# A hackathon added by hand is sent as ``logr.manual.ListingFields`` (POST and
+# PUT /api/hackathons) and comes back as a ListingOut with ``owned: true``.
+
+SuggestionStatus = Literal["pending", "approved", "rejected"]
+
+
+class SuggestionIn(BaseModel):
+    """Either ``uid`` (a hackathon you added by hand) or ``listing`` (a new one)."""
+
+    model_config = ConfigDict(extra="forbid")
+    uid: str | None = None
+    listing: ListingFields | None = None
+    credit: bool = True  # show your login on the listing once it's approved
+
+    @model_validator(mode="after")
+    def _one(self) -> SuggestionIn:
+        if (self.uid is None) == (self.listing is None):
+            raise ValueError("give either uid (a hackathon you added) or listing (a new one)")
+        return self
+
+
+class SuggestionOut(BaseModel):
+    id: int
+    listing: ListingFields
+    credit: bool
+    status: SuggestionStatus
+    created_at: UTCDateTime
+    reviewed_at: UTCDateTime | None
+    reason: str | None  # why it was rejected or taken down
+    uid: str | None  # the public listing, once approved
+
+
+class SuggestionsOut(BaseModel):
+    suggestions: list[SuggestionOut]
+
+
+class DuplicateOut(BaseModel):
+    uid: str
+    title: str
+    url: str
+    source: str
+    why: Literal["same link", "same title and dates"]
+
+
+class AdminSuggestionOut(SuggestionOut):
+    user_id: str
+    login: str | None  # None once the account is deleted
+    reviewed_by: str | None
+    duplicates: list[DuplicateOut]  # public listings it may repeat (pending ones only)
+
+
+class AdminSuggestionsOut(BaseModel):
+    suggestions: list[AdminSuggestionOut]
+
+
+class ReasonIn(BaseModel):
+    reason: str = Field(max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("give a reason")
+        return v
+
+
+class TakeDownIn(BaseModel):
+    reason: str = Field(default="", max_length=500)
