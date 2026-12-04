@@ -30,7 +30,7 @@ from logr.dedupe import Listing, group
 from logr.models import Hackathon, Mode, Source, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
 from logr.searches import LOCAL_USER, PREF_KEYS, SECRET_PREF_KEYS, Filter, Preferences, SavedSearches
-from logr.sources import CONNECTORS
+from logr.sources import CONNECTORS, DEFAULT_OFF
 from logr.sources.luma import resolve_place
 from logr.store import Store, enabled_sources
 from logr.sync import SyncOptions, sync
@@ -210,6 +210,9 @@ def _only_enabled(sources: list[Source] | None, ctx: Ctx, verb: str) -> list[Sou
     left = [s for s in wanted if ctx.store.is_enabled(s)]
     if off and sources:
         msg = f"{', '.join(off)} {'is' if len(off) == 1 else 'are'} turned off (LOGR_SOURCES)"
+        if any(Source(s) in DEFAULT_OFF for s in off):  # nobody turned these off: they start off
+            msg += ("; sources awaiting their owners' permission stay off until LOGR_SOURCES names them "
+                    "(see docs/SOURCES.md)")
         if not left:
             raise CliError(f"{msg}; not {verb}", 2)
         print(f"note: {msg}; skipped", file=sys.stderr)

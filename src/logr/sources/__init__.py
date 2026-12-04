@@ -3,7 +3,11 @@ from logr.sources.base import Connector
 from logr.sources.devfolio import DevfolioConnector
 from logr.sources.devpost import DevpostConnector
 from logr.sources.hack2skill import Hack2skillConnector
+from logr.sources.hackclub import HackClubConnector
+from logr.sources.hackerearth import HackerEarthConnector
+from logr.sources.hackquest import HackQuestConnector
 from logr.sources.luma import LumaConnector
+from logr.sources.mlh import MLHConnector
 from logr.sources.unstop import UnstopConnector
 
 # LinkedIn is intentionally absent: it has no public listings API and its terms
@@ -14,6 +18,11 @@ CONNECTORS: dict[Source, type[Connector]] = {
     Source.UNSTOP: UnstopConnector,
     Source.HACK2SKILL: Hack2skillConnector,
     Source.LUMA: LumaConnector,
+    # Phase 8.5: registered, but off unless LOGR_SOURCES names them (DEFAULT_OFF below)
+    Source.HACKCLUB: HackClubConnector,
+    Source.MLH: MLHConnector,
+    Source.HACKQUEST: HackQuestConnector,
+    Source.HACKEREARTH: HackerEarthConnector,
 }
 
 # Connectors left off unless LOGR_SOURCES names them: their owners' permission

@@ -16,7 +16,7 @@ from logr.api import create_app
 from logr.auth import AuthConfig
 from logr.http import Http
 from logr.models import Hackathon, Mode, Source
-from logr.sources import CONNECTORS
+from logr.sources import CONNECTORS, DEFAULT_OFF
 from logr.store import Store, enabled_sources
 from logr.sync import sync
 from logr.tracking import Tracker
@@ -68,8 +68,15 @@ def client_for(db, monkeypatch, sources: str | None) -> TestClient:
 
 
 def test_default_is_every_source_logr_can_sync():
-    assert enabled_sources({}) == frozenset(CONNECTORS)
-    assert enabled_sources({"LOGR_SOURCES": "  "}) == frozenset(CONNECTORS)
+    # ...except the connectors whose owners haven't agreed yet (DEFAULT_OFF, Phase 8.5)
+    original = {Source.DEVPOST, Source.DEVFOLIO, Source.UNSTOP, Source.HACK2SKILL, Source.LUMA}
+    assert enabled_sources({}) == frozenset(CONNECTORS) - DEFAULT_OFF == original
+    assert enabled_sources({"LOGR_SOURCES": "  "}) == original
+
+
+def test_the_sources_awaiting_permission_can_be_named():
+    assert enabled_sources({"LOGR_SOURCES": "MLH, hackclub,hackquest ,hackerearth"}) == {
+        Source.MLH, Source.HACKCLUB, Source.HACKQUEST, Source.HACKEREARTH}
 
 
 def test_a_list_enables_only_those_sources():
@@ -78,7 +85,7 @@ def test_a_list_enables_only_those_sources():
     assert enabled_sources({"LOGR_SOURCES": "none"}) == frozenset()
 
 
-@pytest.mark.parametrize("value, bad", [("devpost,mlh", "'mlh'"), ("devpots", "'devpots'"),
+@pytest.mark.parametrize("value, bad", [("devpost,taikai", "'taikai'"), ("devpots", "'devpots'"),
                                         ("linkedin", "'linkedin'"), (",", "no sources")])
 def test_unknown_names_are_refused_with_the_valid_ones_listed(value, bad):
     with pytest.raises(ValueError) as e:
