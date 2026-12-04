@@ -94,10 +94,14 @@ export default function PrivacyPage() {
             delete your account.
           </li>
           <li>
-            <strong>Hackathons you add or suggest.</strong> A hackathon you add by hand is stored with its details
-            and seen only by you; it is kept until you remove it or delete your account. A hackathon you suggest for
-            everyone waits for an administrator with your account noted; if they approve it, it joins the public list,
-            crediting your login unless you delete your account, and if they reject it, the reason is kept with it.
+            <strong>Hackathons you add or suggest.</strong> A hackathon you add by hand is stored with the details you
+            type and seen only by you, never by other users or in the public list. It is kept until you remove it or
+            delete your account, and it is in your data download. A hackathon you suggest for everyone waits for an
+            administrator with your account noted, and they can correct its details before deciding. If they approve it,
+            a copy joins the public list, showing your login only if you ticked &ldquo;Credit me&rdquo;; your login is
+            removed from it if you delete your account. If they reject it or take it down, the reason is kept with your
+            suggestion. You see the status of each suggestion on the &ldquo;Add a hackathon&rdquo; page; suggestions are
+            in your data download and kept until you delete your account.
           </li>
           <li>
             <strong>Hackathons you hide.</strong> Which listings you marked &ldquo;Not interested&rdquo;, and when. Kept
@@ -150,7 +154,9 @@ export default function PrivacyPage() {
         <p>
           Listings are public facts about events, taken from the public pages of <EnabledSources />: the title, dates,
           mode and place, prize, team size, themes, links, and the organiser as the source names them, which for a small
-          event can be a person&apos;s name. Logr does not copy event descriptions. If you are named in a listing and
+          event can be a person&apos;s name. Logr does not copy event descriptions. Listings that users suggested
+          appear only once an administrator approves them, and show the suggester&apos;s login only if they asked for
+          credit. If you are named in a listing and
           want it removed, see <Link href="/contact/">Contact and takedown</Link>.
         </p>
       </Section>

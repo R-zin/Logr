@@ -90,7 +90,8 @@ def list_hackathons(
             f = base.merged(params)
 
     merged = view.listings(f.sources, f.include_closed)
-    rows = select_listings(merged.groups if merge else [Listing(h) for h in merged.records], now=view.now, filter=f)
+    listed = merged.groups if merge else [Listing(h) for h in merged.records]
+    rows = select_listings([*listed, *view.own_groups()], now=view.now, filter=f)  # 8.4: plus your own
     if sort == "prize":
         # descending USD value, unknown last; ties keep deadline order (stable sort)
         rows.sort(key=lambda lst: (prize_usd(lst.primary.prize) is None, -(prize_usd(lst.primary.prize) or 0.0)))
@@ -191,7 +192,7 @@ def calendar(
             for d in upcoming(best, t, start):
                 add(t.uid, title, d.label, d.at, d.approximate, _deadline_kind(d.label), t.status)
     else:
-        for lst in select_listings(view.listings().groups, now=start, filter=Filter()):
+        for lst in select_listings([*view.listings().groups, *view.own_groups()], now=start, filter=Filter()):
             h: Hackathon = lst.primary
             t = view.tracked_of(lst.all)
             status = t.status if t else None

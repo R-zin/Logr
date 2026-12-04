@@ -37,3 +37,4 @@ def check_count(n: int, limit: int, what: str) -> None:
 # Phase 8.4: listings added by hand, and suggestions for the public catalog
 MANUAL_MAX = 200  # listings one user has added by hand
 SUGGESTIONS_PENDING_MAX = 10  # one user's suggestions waiting for review
+SUGGESTIONS_DAY_MAX = 20  # suggestions one user makes in any 24 hours (rejected ones count)

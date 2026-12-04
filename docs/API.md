@@ -135,10 +135,12 @@ Any of these on a uid that isn't tracked returns 404.
  "tables": {"tracked": [{"uid": "devfolio:x", "status": "registered", "added_at": "...", "updated_at": "...", "notes": "", "repo_url": null}],
             "tracked_status_history": [...], "tracked_team": [...], "tracked_checklist": [...],
             "saved_searches": [...], "preferences": [...]},
- "email_addresses": [{"address": "you@example.com", "confirmed_at": "...", "bounced_at": null}]}
+ "email_addresses": [{"address": "you@example.com", "confirmed_at": "...", "bounced_at": null}],
+ "hackathons": [{"uid": "manual:…", "source": "manual", "source_id": "…", "title": "...", "url": "https://...", ...}],
+ "suggestions": [{"id": 3, "listing": ListingIn, "credit": true, "status": "approved", "created_at": "...", "reviewed_at": "...", "reason": null, "uid": "community:3"}]}
 ```
 
-Rows are the table's columns without `user_id` and autoincrement `id`, in their original order. Not exported: the calendar-feed token (a credential; make a new one after importing) and notification bookkeeping. `email_addresses` is for the user to read and isn't imported: an address is confirmed again on the new server. Import validates the format version, table and column names and statuses, and writes everything in one transaction or nothing.
+Rows are the table's columns without `user_id` and autoincrement `id`, in their original order. Not exported: the calendar-feed token (a credential; make a new one after importing) and notification bookkeeping. `email_addresses` is for the user to read and isn't imported: an address is confirmed again on the new server. `hackathons` (Phase 8.4) are the ones the user added by hand, without `owner`: import gives them to the importing user (checked like `POST /api/hackathons`, at most `MANUAL_MAX`, under a new uid if theirs is already taken) and tracking rows follow the new uid; a tracking row naming a hackathon added by hand that isn't in the file is refused. `suggestions` are for the user to read and aren't imported. Import validates the format version, table and column names and statuses, and writes everything in one transaction or nothing.
 
 ## Admin (Phase 7)
 Admins only (`LOGR_ADMINS`; 401 signed out, 403 otherwise).
@@ -153,6 +155,48 @@ Admins only (`LOGR_ADMINS`; 401 signed out, 403 otherwise).
 | `DELETE /api/admin/invites/{id}` | — | 204; 404 unknown |
 
 The dashboard reads `?invite=` from the address bar, removes it, and sends it with the next sign-in. Invite codes, like feed tokens and OAuth codes, are blanked in access logs.
+
+## Hackathons added by hand and suggestions (Phase 8.4)
+`ListingIn` is a hackathon as a person types it (unknown keys are refused):
+```json
+{"title": "Garage Hack", "url": "https://garage.example.org/hack", "organizer": null, "mode": "online|offline|hybrid|unknown",
+ "location": null, "prize": null, "themes": ["AI"], "team_size_min": 1, "team_size_max": 4, "kind": "hackathon"|null,
+ "registration_opens_at": null, "registration_closes_at": "…Z", "submission_deadline": null, "starts_at": null, "ends_at": null}
+```
+`title` and `url` are required. The URL must be `https://`, at most 500 characters, with a dotted host and no user name or password. Short text fields are at most 200 characters, with whitespace collapsed (an empty string becomes null). Themes are deduplicated ignoring case, at most 10 of up to 50 characters each. Dates must carry a timezone and are stored in UTC. Team sizes are 1–100 with min ≤ max; `ends_at` ≥ `starts_at`; registration closes ≥ opens. A bad body is 422.
+
+**Added by hand** (signed in, CSRF header). These are `source: "manual"` listings with a random uid. Only their owner sees them: in `GET /api/hackathons` (`"owned": true`, never merged with a public listing of the same event), the detail, tracking, the calendar, the feed and reminders. For anyone else they don't exist (404), and they never count in the catalog version.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `POST /api/hackathons` | `ListingIn` | 201 `ListingOut`; 400 past `MANUAL_MAX` (200) per user |
+| `PUT /api/hackathons/{uid}` | `ListingIn` (replaces every field) | `ListingOut`; date changes are recorded and alert only the owner. 404 unless it is yours. |
+| `DELETE /api/hackathons/{uid}` | — | 204: the listing, its date history and your tracking of it are deleted. 404 unless it is yours. |
+
+The CLI has the same commands: `logr add TITLE URL [--closes … --due … --mode … --theme …]`, `logr edit UID [...]` (`none` clears a field) and `logr remove UID`.
+
+**Suggestions** (signed in, CSRF header for POST). A suggestion asks the administrators to add a hackathon to the public list.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `POST /api/suggestions` | `{"listing": ListingIn}` or `{"uid": "<one you added by hand>"}` (exactly one), `"credit"?: bool (true)` | 201 `Suggestion`. 400 past `SUGGESTIONS_PENDING_MAX` (10) waiting for review, or `SUGGESTIONS_DAY_MAX` (20) in any 24 hours; 404 for a uid that isn't yours. |
+| `GET /api/suggestions` | — | `{"suggestions": [Suggestion]}`, your own only, newest first |
+
+`Suggestion` is `{"id", "listing": ListingIn, "credit", "status": "pending"|"approved"|"rejected", "created_at", "reviewed_at", "reason", "uid"}`: `reason` says why it was rejected or taken down, and `uid` is the public listing once approved. There is no withdraw route: a suggestion stays until the account is deleted.
+
+**Review** (admins only; 401 signed out, 403 otherwise).
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/admin/suggestions?status=pending\|approved\|rejected\|all` | — | `{"suggestions": [AdminSuggestion]}` (default `pending`; pending ones oldest first, reviewed ones latest decision first, `all` newest first) |
+| `PUT /api/admin/suggestions/{id}` | `ListingIn` | `AdminSuggestion` with the corrected listing; 409 once reviewed |
+| `POST /api/admin/suggestions/{id}/approve` | — | `AdminSuggestion`. Adds a public `source: "community"` listing (uid `community:{id}`, `suggested_by` = the suggester's login if they asked for credit) in the same transaction as the decision, so the catalog version moves. 409 once reviewed, 404 unknown. |
+| `POST /api/admin/suggestions/{id}/reject` | `{"reason": str 1–500}` | `AdminSuggestion`; the suggester sees the reason. 409 once reviewed. |
+| `POST /api/admin/hackathons/{uid}/take-down` | `{"reason"?: str ≤500}` | 204: deletes a community listing and its date history (trackers keep their rows; the listing just no longer shows), and marks its suggestion rejected with "Taken down: reason". 404 for any other listing. |
+
+`AdminSuggestion` is `Suggestion` plus `user_id`, `login` (null once the account is deleted), `reviewed_by` (`"(deleted)"` once that admin's account is deleted) and `duplicates`: for pending ones, the public listings it may repeat, `[{"uid", "title", "url", "source", "why": "same link"|"same title and dates"}]`. A link matches ignoring scheme, `www.`, case of the host and a trailing slash; titles and dates match as in cross-source merging. Private listings are never compared.
+
+Deleting an account deletes its hackathons added by hand (with everyone's tracking of them) and its suggestions, and removes its login from the community listings it suggested.
 
 ## Notifications and calendar feed (Phase 5)
 Behaviour is defined in `logr/notify.py` and `logr/ics.py`.

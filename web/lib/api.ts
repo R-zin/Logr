@@ -491,3 +491,73 @@ export const api = {
   feed: () => request<Feed>("GET", "/feed"),
   rotateFeed: () => request<Feed>("POST", "/feed/rotate"),
 };
+
+// --- hackathons added by hand and suggestions for everyone (Phase 8.4) -------
+
+/** A hackathon as a person types it in (POST/PUT /api/hackathons, suggestions). */
+export interface ListingIn {
+  title: string;
+  /** https:// only */
+  url: string;
+  organizer?: string | null;
+  mode?: Mode;
+  location?: string | null;
+  prize?: string | null;
+  themes?: string[];
+  team_size_min?: number | null;
+  team_size_max?: number | null;
+  kind?: Kind | null;
+  registration_opens_at?: string | null;
+  registration_closes_at?: string | null;
+  submission_deadline?: string | null;
+  starts_at?: string | null;
+  ends_at?: string | null;
+}
+
+export type SuggestionStatus = "pending" | "approved" | "rejected";
+
+export interface Suggestion {
+  id: number;
+  listing: ListingIn;
+  /** Show the suggester's login on the listing once approved. */
+  credit: boolean;
+  status: SuggestionStatus;
+  created_at: string;
+  reviewed_at: string | null;
+  /** Why it was rejected or taken down. */
+  reason: string | null;
+  /** The public listing, once approved. */
+  uid: string | null;
+}
+
+export interface Duplicate {
+  uid: string;
+  title: string;
+  url: string;
+  source: Source;
+  why: "same link" | "same title and dates";
+}
+
+export interface AdminSuggestion extends Suggestion {
+  user_id: string;
+  login: string | null;
+  reviewed_by: string | null;
+  /** Public listings it may repeat (pending suggestions only). */
+  duplicates: Duplicate[];
+}
+
+export const contributions = {
+  add: (listing: ListingIn) => request<ListingOut>("POST", "/hackathons", { body: listing }),
+  edit: (uid: string, listing: ListingIn) => request<ListingOut>("PUT", `/hackathons/${enc(uid)}`, { body: listing }),
+  remove: (uid: string) => request<void>("DELETE", `/hackathons/${enc(uid)}`),
+  /** A new hackathon (`listing`) or one you added by hand (`uid`). */
+  suggest: (body: { listing?: ListingIn; uid?: string; credit: boolean }) => request<Suggestion>("POST", "/suggestions", { body }),
+  mine: () => request<{ suggestions: Suggestion[] }>("GET", "/suggestions"),
+  // admins
+  queue: (status: SuggestionStatus | "all" = "pending") =>
+    request<{ suggestions: AdminSuggestion[] }>("GET", "/admin/suggestions", { query: { status } }),
+  correct: (id: number, listing: ListingIn) => request<AdminSuggestion>("PUT", `/admin/suggestions/${id}`, { body: listing }),
+  approve: (id: number) => request<AdminSuggestion>("POST", `/admin/suggestions/${id}/approve`),
+  reject: (id: number, reason: string) => request<AdminSuggestion>("POST", `/admin/suggestions/${id}/reject`, { body: { reason } }),
+  takeDown: (uid: string, reason: string) => request<void>("POST", `/admin/hackathons/${enc(uid)}/take-down`, { body: { reason } }),
+};

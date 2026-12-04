@@ -5,24 +5,40 @@ Export format (``FORMAT``/``VERSION`` below; documented in docs/API.md)::
     {"format": "logr-export", "version": 1, "schema_version": 1,
      "exported_at": "2026-12-03T10:00:00Z", "user_id": "github:1",
      "user": {"provider": "github", "login": "...", "name": "...", ...} | null,
-     "tables": {"tracked": [{"uid": ..., "status": ..., ...}, ...], ...}}
+     "tables": {"tracked": [{"uid": ..., "status": ..., ...}, ...], ...},
+     "hackathons": [{"source": "manual", "source_id": ..., "title": ..., ...}, ...],
+     "suggestions": [{"id": 3, "listing": {...}, "status": "approved", ...}, ...]}
 
 Rows are the table's columns minus ``user_id`` and autoincrement ``id`` (row
 order is kept, so history and checklists import in order). Not exported: the
 calendar-feed token (a credential; import issues none, the user makes a new
 one) and notification bookkeeping (``notify_*``: state, not the user's data).
+
+``hackathons`` (Phase 8.4) are the ones the user added by hand, without
+``owner``: an import gives them to the importing user, checked like ``logr
+add``, under a new uid if theirs is taken, so a file can never claim someone
+else's listing; tracking rows follow the new uid. A tracking row naming a
+listing added by hand that isn't in the file is refused. ``suggestions`` are
+for the user to see and aren't imported: they were decisions on this server.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logr import limits, migrations, notify
+from pydantic import ValidationError
+
+from logr import limits, manual, migrations, notify, suggestions
+from logr.limits import MANUAL_MAX
+from logr.manual import ListingFields
+from logr.models import Hackathon, Source, owner_key
 from logr.searches import PREF_KEYS
+from logr.store import insert_listing
 from logr.tracking import Status
 
 FORMAT = "logr-export"
@@ -75,7 +91,29 @@ def export_user(db: sqlite3.Connection, user_id: str) -> dict[str, Any]:
         "SELECT address, confirmed_at, bounced_at FROM email_addresses WHERE user_id=? ORDER BY address", (user_id,))]
     return {"format": FORMAT, "version": VERSION, "schema_version": migrations.version(db),
             "exported_at": _now_iso(), "user_id": user_id, "user": user, "tables": tables,
-            "email_addresses": emails}
+            "email_addresses": emails, "hackathons": _own_listings(db, user_id),
+            "suggestions": _suggestions(db, user_id)}
+
+
+def _own_listings(db: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:
+    out = []
+    for (data,) in db.execute("SELECT data FROM hackathons WHERE owner=? ORDER BY first_seen_at, rowid",
+                              (owner_key(user_id),)):
+        d = json.loads(data)
+        d.pop("owner", None)
+        out.append(d)
+    return out
+
+
+def _suggestions(db: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:
+    """Without ``reviewed_by``: that's the admin's id, not the user's data."""
+    return [{"id": s.id, "listing": s.listing.model_dump(mode="json"), "credit": s.credit, "status": s.status,
+             "created_at": _iso(s.created_at), "reviewed_at": _iso(s.reviewed_at) if s.reviewed_at else None,
+             "reason": s.reason, "uid": s.uid} for s in reversed(suggestions.mine(db, user_id))]
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 # --- import ------------------------------------------------------------------
@@ -108,6 +146,61 @@ def _validate(db: sqlite3.Connection, data: Any) -> dict[str, list[dict[str, Any
             if t == "preferences":
                 _check_pref(i, r)
     return tables
+
+
+def _validate_listings(data: dict[str, Any]) -> list[Hackathon]:
+    """The file's listings added by hand, checked like ``logr add`` (a file
+    anyone can edit could otherwise hold an http: link, or a public listing)."""
+    raw = data.get("hackathons", [])
+    if not isinstance(raw, list) or not all(isinstance(r, dict) for r in raw):
+        raise BadExport("\"hackathons\" must be a list of objects")
+    if len(raw) > MANUAL_MAX:
+        raise BadExport(f"at most {MANUAL_MAX} hackathons added by hand")
+    out: list[Hackathon] = []
+    for i, r in enumerate(raw):
+        if r.get("source") != Source.MANUAL.value:
+            raise BadExport(f"hackathons[{i}]: only hackathons added by hand can be imported")
+        if r.get("owner") is not None:
+            raise BadExport(f"hackathons[{i}]: owner can't be set: it's whoever imports the file")
+        try:
+            h = Hackathon.model_validate(r | {"owner": "u:"})
+            ListingFields.from_hackathon(h)
+        except ValidationError as exc:
+            e = exc.errors()[0]
+            raise BadExport(f"hackathons[{i}].{'.'.join(map(str, e['loc']))}: "
+                            f"{e['msg'].removeprefix('Value error, ')}") from None
+        if any(o.source_id == h.source_id for o in out):
+            raise BadExport(f"hackathons[{i}]: {h.uid} is in the file twice")
+        out.append(h)
+    return out
+
+
+_UID_TABLES = tuple(t for t in EXPORT_TABLES if t.startswith("tracked"))
+
+
+def _check_manual_refs(tables: dict[str, list[dict[str, Any]]], listings: list[Hackathon]) -> None:
+    """Tracking rows may name a listing added by hand only if it's in the file:
+    an export never names someone else's, and an edited one mustn't."""
+    own = {h.uid for h in listings}
+    for t in _UID_TABLES:
+        for i, r in enumerate(tables.get(t) or []):
+            uid = str(r.get("uid") or "")
+            if uid.startswith(f"{Source.MANUAL.value}:") and uid not in own:
+                raise BadExport(f"{t}[{i}]: {uid} is a hackathon added by hand that isn't in this file")
+
+
+def _restore_listings(db: sqlite3.Connection, listings: list[Hackathon], user_id: str) -> dict[str, str]:
+    """Insert them as ``user_id``'s, in the caller's transaction; returns
+    old uid -> new uid for those whose uid was taken (by anyone else)."""
+    moved: dict[str, str] = {}
+    now = _now_iso()
+    for h in listings:
+        mine = h.model_copy(update={"owner": owner_key(user_id)})
+        if db.execute("SELECT 1 FROM hackathons WHERE uid=?", (h.uid,)).fetchone():
+            mine = mine.model_copy(update={"source_id": manual.new_source_id()})
+            moved[h.uid] = mine.uid
+        insert_listing(db, Hackathon.model_validate(mine.model_dump()), now)
+    return moved
 
 
 def _check_pref(i: int, row: dict[str, Any]) -> None:
@@ -146,20 +239,28 @@ def import_user(db: sqlite3.Connection, data: Any, user_id: str, *, replace: boo
     the same deadlines aren't sent again."""
     migrations.migrate(db)
     tables = _validate(db, data)
+    listings = _validate_listings(data)
+    _check_manual_refs(tables, listings)
     if db.in_transaction:
         db.commit()
     db.execute("BEGIN IMMEDIATE")
     try:
         existing = {t: n for t, n in _counts(db, user_id, EXPORT_TABLES).items() if n}
+        if manual.count(db, user_id):
+            existing["hackathons added by hand"] = manual.count(db, user_id)
         if existing and not replace:
             raise BadExport(f"{user_id} already has data ({', '.join(f'{n} {t}' for t, n in existing.items())});"
                                " use replace to delete it first")
         for t in EXPORT_TABLES:
             db.execute(f"DELETE FROM {t} WHERE user_id=?", (user_id,))
+        manual.purge(db, manual.owned_uids(db, user_id))
+        moved = _restore_listings(db, listings, user_id)
         out: dict[str, int] = {}
         for t in EXPORT_TABLES:
             rows = tables.get(t) or []
             for r in rows:
+                if "uid" in r and r["uid"] in moved:
+                    r = r | {"uid": moved[r["uid"]]}
                 cols = ["user_id", *r]
                 vals = [user_id, *r.values()]
                 if t == "tracked_team" and "name_key" not in r and "name" in r:
@@ -167,6 +268,7 @@ def import_user(db: sqlite3.Connection, data: Any, user_id: str, *, replace: boo
                     vals.append(str(r["name"]).strip().casefold())
                 db.execute(f"INSERT INTO {t} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", vals)
             out[t] = len(rows)
+        out["hackathons"] = len(listings)
         db.commit()
     except sqlite3.IntegrityError as exc:
         db.rollback()
@@ -183,14 +285,20 @@ def import_user(db: sqlite3.Connection, data: Any, user_id: str, *, replace: boo
 def delete_user(db: sqlite3.Connection, user_id: str) -> dict[str, int]:
     """Delete every row of ``user_id`` (all of ``migrations.USER_TABLES`` and the
     ``users`` row) in one transaction; return rows deleted per table. Invites
-    the user created or used are kept for the admin's records, without the id."""
+    the user created or used are kept for the admin's records, without the id.
+    So are suggestions they reviewed as an admin. The hackathons they added by
+    hand go, with everything keyed on them; community listings they suggested
+    stay public, without their login."""
     migrations.migrate(db)
     if db.in_transaction:
         db.commit()
     db.execute("BEGIN IMMEDIATE")
     try:
+        credits = suggestions.forget_user(db, user_id)  # before their suggestions go
+        listings = manual.purge(db, manual.owned_uids(db, user_id))
         out = {t: db.execute(f"DELETE FROM {t} WHERE user_id=?", (user_id,)).rowcount
                for t in migrations.USER_TABLES}
+        out["hackathons"], out["credits_removed"] = listings, credits
         out["users"] = db.execute("DELETE FROM users WHERE id=?", (user_id,)).rowcount
         db.execute("UPDATE invites SET used_by='(deleted)' WHERE used_by=?", (user_id,))
         db.execute("UPDATE invites SET created_by='(deleted)' WHERE created_by=?", (user_id,))

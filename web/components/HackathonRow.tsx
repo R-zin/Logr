@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { ListingOut, Status } from "@/lib/api";
 import { MODE_LABEL, teamSize } from "@/lib/labels";
 import { IconGlobe, IconPin, IconTrophy, IconUsers } from "./icons";
+import { OwnedBadge, SuggestedBy } from "./Contributions";
 import { TrackButton } from "./TrackButton";
 import { NextDeadline, SourceBadges, Skeleton, UrgencyDot } from "./ui";
 
@@ -32,8 +33,9 @@ export function HackathonRow({
           </h3>
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-          <SourceBadges sources={h.sources.length ? h.sources : [h.source]} />
+          {h.owned ? <OwnedBadge /> : <SourceBadges sources={h.sources.length ? h.sources : [h.source]} />}
           {h.organizer && <span className="truncate">by {h.organizer}</span>}
+          {h.suggested_by && <SuggestedBy login={h.suggested_by} />}
         </div>
         <dl className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
           <div className="flex items-center gap-1">

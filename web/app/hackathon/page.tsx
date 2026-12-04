@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { OwnedBadge, OwnerPanel, SuggestedBy, TakeDown } from "@/components/Contributions";
 import { IconChevronLeft, IconExternal, IconGlobe, IconPin, IconTrophy, IconUsers } from "@/components/icons";
 import { TrackButton } from "@/components/TrackButton";
 import { TrackingPanel } from "@/components/TrackingPanel";
@@ -182,7 +183,8 @@ function Detail() {
   if (error)
     return error instanceof ApiError && error.status === 404 ? (
       <EmptyState title="Hackathon not found" action={<Link href="/" className="btn-secondary">Back to Discover</Link>}>
-        Nothing is stored under <code className="font-mono text-xs">{uid}</code>. It may have been removed after a sync.
+        Nothing you can see is stored under <code className="font-mono text-xs">{uid}</code>. It may have been removed after a sync, or added by
+        someone else for themselves.
       </EmptyState>
     ) : (
       <ErrorState error={error} onRetry={load} />
@@ -204,7 +206,9 @@ function Detail() {
       <header className="mb-8 flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0">
           <div className="mb-2 flex flex-wrap items-center gap-2">
-            <SourceBadges sources={h.sources.length ? h.sources : [h.source]} />
+            {h.owned ? <OwnedBadge /> : <SourceBadges sources={h.sources.length ? h.sources : [h.source]} />}
+            {h.suggested_by && <SuggestedBy login={h.suggested_by} />}
+            {me?.is_admin && h.source === "community" && <TakeDown uid={h.uid} />}
             {h.delisted_at && <span className="chip bg-warm-soft text-warm">Delisted {formatDate(h.delisted_at, tz)}</span>}
           </div>
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{h.title}</h1>
@@ -244,7 +248,7 @@ function Detail() {
           {!h.tracking && <TrackButton uid={h.uid} status={null} size="md" onTracked={() => void load()} />}
           {links.map((l) => (
             <a key={l.uid} href={l.url} target="_blank" rel="noreferrer" className="btn-secondary">
-              {sourceLabel(l.source)} <IconExternal width={14} height={14} />
+              {l.source === "manual" || l.source === "community" ? "Event page" : sourceLabel(l.source)} <IconExternal width={14} height={14} />
             </a>
           ))}
         </div>
@@ -321,6 +325,7 @@ function Detail() {
               </div>
             </div>
           )}
+          {h.owned && <OwnerPanel h={h} tz={tz} onChanged={() => void load()} />}
         </aside>
       </div>
     </article>

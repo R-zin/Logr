@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { FilterBar, type Patch } from "@/components/FilterBar";
@@ -188,6 +189,7 @@ function Discover() {
       <PageHeader
         title="Discover"
         subtitle="Open hackathons across Devpost, Devfolio, Unstop, Hack2skill and Luma, soonest deadline first."
+        actions={signedIn && <Link href="/add/" className="btn-secondary">Add a hackathon</Link>}
       />
       <FilterBar params={sp as unknown as URLSearchParams} onChange={update} savedSearches={searches} signedIn={signedIn} />
 

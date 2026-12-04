@@ -170,6 +170,15 @@ class View:
             return {}
         return {h.uid: h for h in self.store.owned(owner_key(self.user.id), include_delisted=True)}
 
+    # Phase 8.4: the signed-in user's own listings join their lists, each by itself
+    def owns(self, h: Hackathon) -> bool:
+        return h.owner is not None and self.user is not None and h.owner == owner_key(self.user.id)
+
+    def own_groups(self) -> list[Listing]:
+        """The user's listings added by hand, each its own group: never merged
+        with a public twin, so the shared cached groups stay the same for all."""
+        return [Listing(h) for h in self.own_listings.values()]
+
     def _outside_cache(self, uid: str) -> Hackathon | None:
         """Listings the (public) cached set leaves out but this user may still
         see: the ones they added by hand, and ones of a source LOGR_SOURCES
@@ -201,6 +210,7 @@ class View:
             submission_deadline=h.submission_deadline, starts_at=h.starts_at, ends_at=h.ends_at,
             approx_fields=list(h.approx_fields), next_deadline=deadline_out(h.next_deadline(self.now)),
             tracked_status=t.status if t else None,
+            owned=self.owns(h),
             kind=h.kind.value if h.kind else None, eligibility=h.eligibility, entry_fee=h.entry_fee,
             is_free=h.is_free, place=h.place, event_tz=h.event_tz, prizes=list(h.prizes),
             application_required=h.application_required, links=h.links, winners_announced=h.winners_announced,

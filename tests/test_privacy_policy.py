@@ -113,6 +113,18 @@ def test_retention_periods_come_from_the_server(privacy):
     assert not re.search(r"\b\d+ (days|hours)\b", privacy)
 
 
+def test_listings_you_add_or_suggest_are_described(privacy):
+    # Phase 8.4: who sees them, the credit choice, what an admin may do, what a deletion clears
+    for words in ("seen only by you, never by other users or in the public list",
+                  "it is in your data download",
+                  "they can correct its details before deciding",
+                  "showing your login only if you ticked “Credit me”",
+                  "your login is removed from it if you delete your account",
+                  "If they reject it or take it down, the reason is kept with your suggestion",
+                  "show the suggester's login only if they asked for credit"):
+        assert words in privacy, words
+
+
 def test_reminders_are_opt_in_is_stated(privacy):
     assert "Reminders and digests are opt-in." in privacy
     assert "Logr sends you nothing until you add a destination" in privacy

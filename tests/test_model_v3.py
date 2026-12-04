@@ -238,7 +238,9 @@ def test_the_owner_sees_and_tracks_their_own_listing_and_nobody_else_can(tmp_pat
     tracked = c.get("/api/tracked", headers=H).json()
     assert [(t["uid"], (t["hackathon"] or {}).get("title")) for t in tracked] == [("manual:m1", "Mine m1")]
     assert c.post("/api/tracked", json={"uid": "manual:m2"}, headers=H).status_code == 404
-    assert [i["uid"] for i in c.get("/api/hackathons", headers=H).json()["items"]] == ["devfolio:p1"]
+    # Phase 8.4: the owner's Discover list has their own listing, marked as theirs
+    items = c.get("/api/hackathons", headers=H).json()["items"]
+    assert {i["uid"]: i["owned"] for i in items} == {"devfolio:p1": False, "manual:m1": True}
 
 
 def test_reminders_and_the_calendar_never_read_someone_elses_listing(tmp_path):

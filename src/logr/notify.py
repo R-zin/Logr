@@ -908,6 +908,8 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
             suppressed.extend(_rem_key(t.uid, d, int(o.total_seconds())) for o in due if o != smallest)
         if not moved or t.status in TERMINAL:
             continue
+        if h is None and store.get(t.uid) is not None:
+            continue  # someone else's listing added by hand: not even that it moved (Phase 8.4)
         # changes since the previous pass, but never from before the user tracked it
         after = max(since, t.added_at) if since is not None else t.added_at
         own = store.get_for(t.uid, user_id) or h
