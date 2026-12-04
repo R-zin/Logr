@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from logr import accounts, error_reporting, ics, limits, locks, logging_config, migrations, notify, retention, userdata
 from logr.dedupe import Listing, group
-from logr.models import Hackathon, Mode, Source, utcnow
+from logr.models import Hackathon, Mode, Source, to_utc, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
 from logr.searches import LOCAL_USER, PREF_KEYS, SECRET_PREF_KEYS, Filter, Preferences, SavedSearches
 from logr.sources import CONNECTORS
@@ -190,8 +190,11 @@ def _parse_due(text: str, tz: tzinfo | None) -> datetime:
             continue
         if end_of_day:
             dt = dt.replace(hour=23, minute=59)
-        local = dt.replace(tzinfo=tz) if tz is not None else dt.astimezone()
-        return local.astimezone(UTC)
+        try:
+            local = dt.replace(tzinfo=tz) if tz is not None else dt.astimezone()
+            return to_utc(local, f"--due {text!r}")
+        except (OverflowError, ValueError):  # dt.astimezone() can overflow near year 1 too
+            raise CliError(f"--due {text!r} is out of range", 2) from None
     raise CliError(f"bad --due {text!r}; use YYYY-MM-DD or 'YYYY-MM-DD HH:MM'", 2)
 
 
@@ -608,7 +611,7 @@ def cmd_notify(args: argparse.Namespace, ctx: Ctx) -> int:
     for s in rep.skipped_unconfigured:
         print(f"  - skipped: {s}")
     for b in rep.bounced:
-        print(f"  ✗ bounced, email stopped until confirmed again: {b}")
+        print(f"  ✗ email to {b} bounced, stopped until the address is confirmed again")
     for u in rep.capped:
         print(f"  - {u}: reached {notify.DAILY_CAP} messages in 24 hours; the rest waits")
     return 1 if rep.failed else 0

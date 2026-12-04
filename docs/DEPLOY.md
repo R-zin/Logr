@@ -127,7 +127,12 @@ only on connections from `LOGR_TRUSTED_PROXIES` (default: the same machine), so
 a proxy on another host or in another container must be listed there, and
 clients can't pick an address by sending the header themselves. The proxy must
 set the header, overwriting any the client sent (Caddy and nginx's
-`proxy_set_header X-Forwarded-For $remote_addr` do).
+`proxy_set_header X-Forwarded-For $remote_addr` do). An IPv6 client is keyed by
+its /64 network, so one machine can't dodge a limit by changing addresses.
+
+Logr refuses request bodies over 1 MiB (413). A proxy in front should refuse
+them too, before passing them on: `deploy/Caddyfile` has
+`request_body { max_size 1MiB }`; for nginx, `client_max_body_size 1m;`.
 
 ## Docker Compose (a public server)
 

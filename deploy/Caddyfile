@@ -13,5 +13,11 @@
 	@static not path /api/*
 	encode @static zstd gzip
 
+	# The largest request Logr accepts (logr/api/bodylimit.py; the app refuses
+	# bigger ones too): refuse it here, before it is streamed to the app.
+	request_body {
+		max_size 1MiB
+	}
+
 	reverse_proxy web:8000
 }

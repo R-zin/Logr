@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from logr import limits, migrations
-from logr.models import Deadline, Hackathon, RoundKind, utcnow
+from logr.models import Deadline, Hackathon, RoundKind, to_utc, utcnow
 
 LOCAL_USER = "local"
 
@@ -50,7 +50,7 @@ def _aware_utc(dt: datetime | None, what: str) -> datetime | None:
         return None
     if dt.tzinfo is None or dt.tzinfo.utcoffset(dt) is None:
         raise ValueError(f"{what} must be timezone-aware")
-    return dt.astimezone(UTC)
+    return to_utc(dt, what)
 
 
 class Status(StrEnum):
@@ -245,6 +245,11 @@ class Tracker:
                 "INSERT INTO tracked_status_history (user_id, uid, old_status, new_status, changed_at, note)"
                 " VALUES (?,?,?,?,?,?)",
                 (self.user_id, uid, cur.status.value, status.value, now, note))
+            # keep the latest limits.HISTORY_MAX: flipping a status back and forth can't fill the disk
+            self.db.execute(
+                "DELETE FROM tracked_status_history WHERE user_id=? AND uid=? AND id NOT IN"
+                " (SELECT id FROM tracked_status_history WHERE user_id=? AND uid=? ORDER BY id DESC LIMIT ?)",
+                (self.user_id, uid, self.user_id, uid, limits.HISTORY_MAX))
         return self._get_or_raise(uid)
 
     def history(self, uid: str) -> list[StatusChange]:

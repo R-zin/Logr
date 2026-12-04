@@ -4,9 +4,14 @@ The web dashboard and any other client talk to this API. `logr serve` runs it wi
 
 ## Conventions
 - **JSON everywhere.** Timestamps are ISO-8601 UTC with a `Z` suffix, e.g. `"2026-12-04T22:00:00Z"`.
-- **Errors** look like `{"detail": "message"}`. The status codes are 400 (bad input, or a size limit reached), 401 (login needed), 403 (forbidden), 404 (unknown uid, search or todo), 422 (validation, FastAPI's default shape) and 429 (rate limited, with `Retry-After` in seconds).
-- **Rate limits** (`logr.api.ratelimit`, in memory). Per client address: sign-in redirects and callbacks (`GET /api/auth/*`) 30 per 10 minutes, other reads 1200 a minute. Per session (per address when signed out): writes 120 a minute. Per user: test notifications 5 an hour, confirmation emails 3 an hour, invites 50 an hour. The client address comes from `X-Forwarded-For` only when the connection is from `LOGR_TRUSTED_PROXIES`.
-- **Size limits** (`logr.limits`, per user; 400 with the limit in the message): 500 tracked hackathons; per tracked hackathon, notes up to 2000 characters each and 50000 in all, 100 to-dos of up to 500 characters, 50 teammates; 50 saved searches; repo URL 500 characters.
+- **Errors** look like `{"detail": "message"}`. The status codes are 400 (bad input, or a size limit reached), 401 (login needed), 403 (forbidden), 404 (unknown uid, search or todo), 413 (request body over 1 MiB), 422 (validation, FastAPI's default shape) and 429 (rate limited, with `Retry-After` in seconds). A date off either end of the calendar (say `0001-01-01T00:00:00+23:59`, which is in year 0 in UTC) is a 400, like any bad date.
+- **Rate limits** (`logr.api.ratelimit`, in memory). Per client address: sign-in redirects and callbacks (`GET /api/auth/*`) 30 per 10 minutes, other reads 1200 a minute, writes 600 a minute (everyone behind one address together, signed in or not). Per session (per address when signed out): writes 120 a minute. Per user: test notifications 5 an hour, confirmation emails 3 an hour, invites 50 an hour.
+  - The client address comes from `X-Forwarded-For` only when the connection is from `LOGR_TRUSTED_PROXIES`. An IPv6 client counts by its /64 network (one home connection or server has all of those addresses); an IPv4-mapped IPv6 address counts as its IPv4 address.
+  - The session is the `logr_session` cookie the request is signed in with (the last one, if a request sends several), and only if it is a real session: a made-up cookie counts as signed out.
+  - At most 50,000 keys are kept; past that the least recently used are forgotten.
+- **Size limits** (`logr.limits`, per user; 400 with the limit in the message): 500 tracked hackathons; per tracked hackathon, notes up to 2000 characters each and 50000 in all, 100 to-dos of up to 500 characters, 50 teammates; 50 saved searches; repo URL 500 characters; a preference value 1000 characters. Each tracked hackathon keeps its latest 100 status changes; older ones are dropped.
+- **Request bodies** are at most 1 MiB (`logr.api.bodylimit`); a bigger one gets 413 before the route runs (by `Content-Length`, or as soon as a chunked body passes the limit). `deploy/Caddyfile` sets the same limit.
+- **Caching.** Every `/api` response is `Cache-Control: private, no-store` unless the route sets its own: most answers are someone's own data, and no shared cache may keep them. The routes with their own are the conditional GETs below, `GET /api/calendar.ics` (`private, max-age=300`), and the export and health checks (`no-store`).
 - **A uid contains a colon**, e.g. `unstop:1794479`. In paths it is URL-encoded (`unstop%3A1794479`); the server accepts the raw colon too.
 - **CSRF.** Every non-GET request must carry the header `X-Requested-With: logr`; without it the server returns 403. Browsers can't add this header cross-site without CORS, and the API sends no CORS headers.
 - **Times are UTC.** The API never formats dates for display. The client renders them in the user's `tz` preference, falling back to the browser's timezone.
@@ -175,7 +180,7 @@ Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
 **Images.** `image_url` is null unless the listing's source allows hotlinking its images (`Connector.images_allowed`, off for every source until the source agrees; see `docs/SOURCES.md`). The dashboard doesn't show listing images today.
 
 ## Security headers (Phase 7.3)
-Every response carries these headers (`logr.api.security`): the API, the calendar feed, dashboard pages and files, redirects, errors and 429s.
+Every response carries these headers (`logr.api.security`): the API, the calendar feed, dashboard pages and files, redirects, errors, 413s, 429s and 500s (the middleware wraps everything, Starlette's error handler included).
 
 | Header | Value | Why |
 |---|---|---|

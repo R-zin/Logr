@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -127,6 +127,25 @@ def classify_round(name: str) -> RoundKind:
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+# A day in from either end of what datetime can hold: a time in this range can
+# be shown in any timezone (offsets are under a day) without OverflowError.
+EARLIEST = datetime.min.replace(tzinfo=UTC) + timedelta(days=1)
+LATEST = datetime.max.replace(tzinfo=UTC) - timedelta(days=1)
+
+
+def to_utc(dt: datetime, what: str) -> datetime:
+    """A timezone-aware ``dt`` in UTC. ValueError, not OverflowError, for a time
+    off either end of the calendar (``0001-01-01T00:00+23:59`` is in year 0 in
+    UTC) or within a day of one."""
+    try:
+        out = dt.astimezone(UTC)
+    except OverflowError:
+        raise ValueError(f"{what} is out of range") from None
+    if not EARLIEST <= out <= LATEST:
+        raise ValueError(f"{what} is out of range")
+    return out
 
 
 def _utc(v: datetime | None) -> datetime | None:

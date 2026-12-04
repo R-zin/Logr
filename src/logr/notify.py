@@ -353,9 +353,12 @@ class Outbox:
                             " VALUES (?,?,?,?,?)", (user_id, key, channel, _iso(at), int(suppressed)))
 
     def delivered_since(self, user_id: str, since: datetime) -> int:
-        """Messages actually sent to the user since ``since`` (all channels)."""
+        """Messages actually sent to the user since ``since`` (all channels).
+        Compared as times (julianday, to the millisecond), not as text:
+        ``isoformat`` leaves out a zero fraction, so "…:00.5Z" sorts before
+        "…:00Z"; rows written as "+00:00" by older versions compare right too."""
         return self.db.execute(
-            "SELECT COUNT(*) FROM notify_sent WHERE user_id=? AND suppressed=0 AND replace(sent_at,'+00:00','Z') > ?",
+            "SELECT COUNT(*) FROM notify_sent WHERE user_id=? AND suppressed=0 AND julianday(sent_at) > julianday(?)",
             (user_id, _iso(since))).fetchone()[0]
 
     def last_pass(self, user_id: str) -> datetime | None:
@@ -500,7 +503,9 @@ class PassReport:
     would_send: list[tuple[str, str, Message]] = field(default_factory=list)  # dry run: (user, channel, msg)
     busy: bool = False  # skipped: another pass was running (it sends what this one would have)
     capped: list[str] = field(default_factory=list)  # users at DAILY_CAP this pass (the rest waits)
-    bounced: list[str] = field(default_factory=list)  # "user: address" refused for good; email stopped
+    # user ids whose address was refused for good (email stopped); never the address,
+    # since the report goes to the log and to error reports
+    bounced: list[str] = field(default_factory=list)
 
 
 def run_pass(
@@ -540,7 +545,8 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
     users = [r[0] for r in store.db.execute(
         "SELECT DISTINCT t.user_id FROM tracked t LEFT JOIN users u ON u.id = t.user_id"
         " WHERE u.disabled_at IS NULL ORDER BY t.user_id")]
-    admin_set = list(dict.fromkeys(a for a in admins if a))
+    disabled = {r[0] for r in store.db.execute("SELECT id FROM users WHERE disabled_at IS NOT NULL")}
+    admin_set = list(dict.fromkeys(a for a in admins if a and a not in disabled))
     users = list(dict.fromkeys([*users, *admin_set]))
     best = _best_map(store)
     health = health_messages(store, now) if admin_set else []
@@ -593,7 +599,7 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
                         bounced.add(ch.name)
                         if emailconfirm.needs_confirmation(user):
                             emailconfirm.mark_bounced(store.db, user, prefs.get("notify_email", ""))
-                            report.bounced.append(f"{user}: {prefs.get('notify_email', '')}")
+                            report.bounced.append(user)
                         continue
                     except Exception as exc:  # noqa: BLE001 - one bad channel must not stop the pass
                         report.failed.append(f"{user}/{ch.name}: {_safe_error(exc, prefs, config)}")

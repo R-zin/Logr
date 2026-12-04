@@ -21,6 +21,7 @@ from logr.notify import NotifierConfig
 from logr.store import enabled_sources
 
 from . import account, admin, feeds, hackathons, health, searches, security, site, sync, tracking
+from .bodylimit import BodyLimit
 from .deps import csrf
 from .ratelimit import RateLimiter, RateLimitMiddleware
 
@@ -59,7 +60,9 @@ def create_app(
     app.state.site = site_config
     app.state.limiter = RateLimiter()
     app.state.listings = ListingsCache()  # merged listings between requests (logr.catalog)
-    app.add_middleware(RateLimitMiddleware, limiter=app.state.limiter)
+    app.add_middleware(BodyLimit)  # 413 over bodylimit.MAX_BODY; inside the rate limit, which counts it
+    app.add_middleware(RateLimitMiddleware, limiter=app.state.limiter,
+                       db_path=str(db_path) if config.mode == "oauth" else None)
     auth_mod.ensure_users_table(str(db_path))
 
     @app.exception_handler(limits.LimitReached)

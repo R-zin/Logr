@@ -1,8 +1,11 @@
 """Security headers on every response, and the dashboard's Content Security Policy.
 
-Every response (API, calendar feed, dashboard pages and assets, errors and 429s)
-gets ``COMMON_HEADERS`` and, unless it set its own, ``API_CSP``: JSON can't run
-scripts, so it may load nothing and may not be framed. ``Strict-Transport-Security``
+Every response (API, calendar feed, dashboard pages and assets, errors, 413s,
+429s and 500s) gets ``COMMON_HEADERS`` and, unless it set its own, ``API_CSP``:
+JSON can't run scripts, so it may load nothing and may not be framed. Every
+``/api`` response also gets ``Cache-Control: private, no-store`` unless the
+route chose its own (the ETag'd reads and the calendar feed do): most answers
+are someone's own data, and a shared cache must never hand them to another. ``Strict-Transport-Security``
 is added only when the request arrived over HTTPS: behind a proxy uvicorn takes
 the scheme from ``X-Forwarded-Proto``, but only from ``LOGR_TRUSTED_PROXIES``
 (``logr.api.app.run``), so a client on plain http can't switch it on.
@@ -67,6 +70,7 @@ COMMON_HEADERS = {
 # JSON, the calendar feed, assets, redirects: nothing to load, nothing to run.
 # base-uri and form-action don't fall back to default-src, so they're set too.
 API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+API_CACHE = "private, no-store"
 # Profile pictures in the navigation: GitHub's and Google's avatar hosts.
 AVATAR_HOSTS = ("https://avatars.githubusercontent.com", "https://lh3.googleusercontent.com")
 # FastAPI's interactive docs page loads Swagger UI from this CDN.
@@ -215,8 +219,9 @@ class DashboardFiles(StaticFiles):
 
 
 class SecurityHeaders:
-    """Adds the headers to every HTTP response; outermost of Logr's middleware,
-    so rate-limit refusals get them too."""
+    """Adds the headers to every HTTP response. ``install`` puts it outside
+    everything, Starlette's error handler included, so rate-limit refusals and
+    500s get them too."""
 
     def __init__(self, app: ASGIApp, docs_path: str | None = None) -> None:
         self.app = app
@@ -227,6 +232,7 @@ class SecurityHeaders:
             await self.app(scope, receive, send)
             return
         https = scope.get("scheme") == "https"
+        api = scope["path"] == "/api" or scope["path"].startswith("/api/")
 
         def add(message: Message, csp: str) -> None:
             headers = MutableHeaders(scope=message)
@@ -235,6 +241,8 @@ class SecurityHeaders:
             if https:
                 headers.setdefault("Strict-Transport-Security", HSTS)
             headers.setdefault(CSP, csp)
+            if api:
+                headers.setdefault("Cache-Control", API_CACHE)
 
         if scope["path"] == self.docs_path:
             await self._docs(scope, receive, send, add)
@@ -273,5 +281,13 @@ class SecurityHeaders:
 
 
 def install(app: Any) -> None:
-    """Add the headers middleware to a FastAPI app (call it last, so it's outermost)."""
-    app.add_middleware(SecurityHeaders, docs_path=getattr(app, "docs_url", None))
+    """Wrap a FastAPI app's whole middleware stack in ``SecurityHeaders``.
+    ``add_middleware`` would put it inside Starlette's ServerErrorMiddleware,
+    whose 500 for an unhandled exception would then go out without them."""
+    build = app.build_middleware_stack
+    docs_path = getattr(app, "docs_url", None)
+
+    def build_with_headers() -> ASGIApp:
+        return SecurityHeaders(build(), docs_path=docs_path)
+
+    app.build_middleware_stack = build_with_headers

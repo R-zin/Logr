@@ -368,6 +368,27 @@ Status of 7.7: done; measured on an Apple M2, not yet on a 2-vCPU server. Deviat
 - **Before the cache**, at the same rate, listings p50 was 42 s, with drops and timeouts.
 - **Statement count.** The tracked list runs exactly 10 statements.
 
+Review of Phase 7 (two adversarial reviewers, security and correctness): 15 findings, each proven by a test that failed on the code, then fixed. Each fix was checked by reverting it and watching its test fail again.
+- **Rate limits.**
+  - Writes count per address (600 a minute), and per session only when the session exists, using the cookie the server signs in with. Made-up or decoy cookies dodged the write limit before.
+  - IPv6 clients are keyed by their /64.
+  - The limiter drops its least recently used keys past its cap, and counts in integer nanoseconds, so a full burst is no longer one short.
+- **Bodies and sizes.**
+  - Request bodies are capped at 1 MiB, in the app and in Caddy.
+  - A preference value is capped at 1,000 characters.
+  - A tracked hackathon keeps its latest 100 status changes.
+- **Headers.**
+  - 500 responses carry the security headers too.
+  - Every `/api` response is `private, no-store` unless the route chose its own caching.
+  - A time off the end of the calendar is now a 400, not a 500.
+- **Logs.**
+  - Exception text is redacted.
+  - A bounced address no longer reaches the logs or error reports; only the user id does.
+- **Reminders.**
+  - The daily cap compares times, not text.
+  - A disabled admin gets no reminders or health alerts.
+- **Owner's call:** the numbers above (600 writes a minute per address, 1 MiB, 1,000 characters, 100 history rows).
+
 **Agents:**
 - (a) accounts, sessions and abuse limits;
 - (b) web security and the access-control suite;

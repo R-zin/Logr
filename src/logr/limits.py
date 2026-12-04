@@ -16,6 +16,8 @@ SEARCHES_MAX = 50  # saved searches per user
 FILTER_CHARS = 4_000  # one saved search's filter, as JSON
 URL_CHARS = 500  # project repo URL
 STATUS_NOTE_CHARS = 500
+PREF_CHARS = 1_000  # one preference value (an address, a webhook URL, Luma places)
+HISTORY_MAX = 100  # status changes kept per tracked hackathon (the oldest go first)
 
 
 class LimitReached(ValueError):

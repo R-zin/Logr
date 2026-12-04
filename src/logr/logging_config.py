@@ -5,9 +5,10 @@ Text by default. ``LOGR_LOG_FORMAT=json`` writes one JSON object per line
 ``status`` and ``duration_ms`` on access lines) for a log collector, which
 can then filter on fields instead of parsing text.
 
-Either way, credentials that travel in URLs are blanked: the calendar-feed
-``token=`` (polled by calendar apps for months), the one-time OAuth ``code=``,
-invite codes, Telegram bot tokens and Discord webhook tokens.
+Either way, credentials that travel in URLs are blanked, in the message, its
+arguments and any exception text: the calendar-feed ``token=`` (polled by
+calendar apps for months), the one-time OAuth ``code=``, invite codes, Telegram
+bot tokens and Discord webhook tokens.
 """
 
 from __future__ import annotations
@@ -57,15 +58,38 @@ def log_level(env: Mapping[str, str] | None = None) -> int:
     return logging.getLevelNamesMapping().get(name, logging.INFO)
 
 
+def _redact_arg(arg: object) -> object:
+    """A %-argument with credentials blanked. Anything but text (an exception,
+    a URL object) becomes its redacted text only when it held one, so numbers
+    and the rest keep their type for ``%d`` and friends."""
+    if isinstance(arg, str):
+        return redact(arg)
+    if arg is None or isinstance(arg, (int, float)):
+        return arg
+    text = str(arg)
+    clean = redact(text)
+    return clean if clean != text else arg
+
+
 class RedactSecrets(logging.Filter):
-    """Blanks credentials in a record's message and arguments, e.g. uvicorn's
-    access-log lines (whose args are ``(client, method, path, http_version, status)``)."""
+    """Blanks credentials in a record's message, arguments and exception text,
+    e.g. uvicorn's access-log lines (whose args are ``(client, method, path,
+    http_version, status)``) or an httpx error whose message holds the URL.
+
+    The exception is formatted here, once, and kept in ``exc_text``, which
+    ``logging.Formatter`` then prints instead of formatting it again."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
             record.msg = redact(record.msg)
         if isinstance(record.args, tuple):
-            record.args = tuple(redact(a) if isinstance(a, str) else a for a in record.args)
+            record.args = tuple(_redact_arg(a) for a in record.args)
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = redact(record.exc_text)
+        if record.stack_info:
+            record.stack_info = redact(record.stack_info)
         return True
 
 
