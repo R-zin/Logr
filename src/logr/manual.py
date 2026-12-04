@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import secrets
 import sqlite3
-from datetime import UTC, datetime
+from datetime import datetime
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from logr.limits import MANUAL_MAX, URL_CHARS, check_count
-from logr.models import DATE_FIELDS, SHORT_TEXT, Hackathon, Kind, Mode, Source, owner_key
+from logr.models import DATE_FIELDS, SHORT_TEXT, Hackathon, Kind, Mode, Source, owner_key, to_utc
 from logr.store import Store
 
 THEMES_MAX = 10
@@ -121,10 +121,12 @@ class ListingFields(BaseModel):
 
     @field_validator(*DATE_FIELDS)
     @classmethod
-    def _aware(cls, v: datetime | None) -> datetime | None:
-        if v is not None and v.tzinfo is None:
+    def _aware(cls, v: datetime | None, info: ValidationInfo) -> datetime | None:
+        if v is None:
+            return None
+        if v.tzinfo is None:
             raise ValueError("give the time with its timezone, e.g. 2026-12-20T18:30:00+05:30 or ...Z")
-        return v.astimezone(UTC) if v is not None else None
+        return to_utc(v, str(info.field_name).replace("_", " "))  # ValueError near either end of the calendar
 
     @model_validator(mode="after")
     def _in_order(self) -> ListingFields:

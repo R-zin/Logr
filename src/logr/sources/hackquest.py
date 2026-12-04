@@ -25,21 +25,38 @@ from typing import Any
 from urllib.parse import quote
 
 from logr.models import Hackathon, Kind, Mode, Round, Source
-from logr.sources.base import Connector, clean, http_url, parse_dt, zone
+from logr.sources.base import Connector, clean, each_event, http_url, number, parse_dt, zone
 
 SITE = "https://www.hackquest.io"
 PAGE = f"{SITE}/hackathons"
-_PUSH = re.compile(r"self\.__next_f\.push\((\[.*?\])\)</script>", re.S)
+# The stream's scripts: ``self.__next_f.push(`` ... ``)</script>``, found with
+# str.find. A lazy regex (``(\[.*?\])\)</script>``) rescans to the end of the
+# page from every opening, quadratic on a page of them.
+_PUSH_OPEN, _PUSH_CLOSE = "self.__next_f.push(", ")</script>"
 _ROW = re.compile(rb"([0-9a-f]+):")
 _TEXT = re.compile(rb"T([0-9a-f]+),")
 _MODES = {"ONLINE": Mode.ONLINE, "OFFLINE": Mode.OFFLINE, "HYBRID": Mode.HYBRID}
 _TICKER = re.compile(r"[A-Z0-9]{2,6}")
 
 
+def _pushes(page: str) -> Iterator[str]:
+    """The argument of every ``self.__next_f.push([...])</script>``, in order."""
+    pos = 0
+    while (start := page.find(_PUSH_OPEN, pos)) >= 0:
+        start += len(_PUSH_OPEN)
+        end = page.find(_PUSH_CLOSE, start)
+        if end < 0:
+            return
+        chunk = page[start:end]
+        if chunk.startswith("[") and chunk.endswith("]"):
+            yield chunk
+        pos = end + len(_PUSH_CLOSE)
+
+
 def rsc_stream(page: str) -> str:
     """The React Server Components stream a Next.js page carries in its scripts."""
     out = []
-    for chunk in _PUSH.findall(page):
+    for chunk in _pushes(page):
         try:
             arr = json.loads(chunk)
         except ValueError:
@@ -115,8 +132,8 @@ def _prize(rewards: Any) -> str | None:
     """Prize pools summed per currency: "$17,000", "100,000 USDG", "$500 + 1,000 other"."""
     totals: dict[str, float] = {}
     for r in rewards if isinstance(rewards, list) else []:
-        amount = r.get("totalRewards") if isinstance(r, dict) else None
-        if isinstance(amount, bool) or not isinstance(amount, int | float) or amount <= 0:
+        amount = number(r.get("totalRewards")) if isinstance(r, dict) else None
+        if amount is None or amount <= 0:
             continue
         cur = clean(r.get("currency")) or ""
         label = "USD" if cur.upper() == "USD" else cur if _TICKER.fullmatch(cur) else "other"
@@ -148,33 +165,46 @@ class HackQuestConnector(Connector):
     @staticmethod
     def parse(page: str) -> Iterator[Hackathon]:
         seen: set[str] = set()
-        for h in open_hackathons(page):
-            sid, name = clean(h.get("id")), clean(h.get("name"))
-            if not sid or not name or sid in seen:
-                continue
-            seen.add(sid)
-            raw_info, raw_tl = h.get("info"), h.get("timeline")
-            info: dict[str, Any] = raw_info if isinstance(raw_info, dict) else {}
-            tl: dict[str, Any] = raw_tl if isinstance(raw_tl, dict) else {}
-            alias = clean(h.get("alias"))
-            participants = h.get("participants")
-            yield Hackathon(
-                source=Source.HACKQUEST,
-                source_id=sid,
-                title=name,
-                url=f"{PAGE}/{quote(alias, safe='-_.~')}" if alias else PAGE,
-                organizer=clean(info.get("host")),
-                kind=Kind.HACKATHON,
-                mode=_MODES.get(str(info.get("mode") or "").upper(), Mode.UNKNOWN),
-                themes=[t for t in (clean(x) for x in info.get("teachStack") or []) if t and t.lower() != "all"],
-                prize=_prize(h.get("rewards")),
-                participants=participants if type(participants) is int and participants >= 0 else None,
-                image_url=http_url(info.get("image")),
-                event_tz=zone(tl.get("timeZone")),
-                registration_opens_at=parse_dt(tl.get("registrationOpen")),
-                registration_closes_at=parse_dt(tl.get("registrationClose")),
-                # building starts when submissions open
-                starts_at=parse_dt(tl.get("submissionOpen")),
-                submission_deadline=parse_dt(tl.get("submissionClose")),
-                rounds=_rounds(tl),
-            )
+
+        def once(h: Any) -> Hackathon | None:
+            out = _event(h)
+            if out is None or out.source_id in seen:
+                return None
+            seen.add(out.source_id)
+            return out
+
+        return each_event(Source.HACKQUEST, open_hackathons(page), once)
+
+
+def _event(h: Any) -> Hackathon | None:
+    if not isinstance(h, dict):
+        return None
+    sid, name = clean(h.get("id")), clean(h.get("name"))
+    if not sid or not name:
+        return None
+    raw_info, raw_tl = h.get("info"), h.get("timeline")
+    info: dict[str, Any] = raw_info if isinstance(raw_info, dict) else {}
+    tl: dict[str, Any] = raw_tl if isinstance(raw_tl, dict) else {}
+    alias = clean(h.get("alias"))
+    participants = h.get("participants")
+    stack = info.get("teachStack")
+    return Hackathon(
+        source=Source.HACKQUEST,
+        source_id=sid,
+        title=name,
+        url=f"{PAGE}/{quote(alias, safe='-_.~')}" if alias else PAGE,
+        organizer=clean(info.get("host")),
+        kind=Kind.HACKATHON,
+        mode=_MODES.get(str(info.get("mode") or "").upper(), Mode.UNKNOWN),
+        themes=[t for t in (clean(x) for x in stack) if t and t.lower() != "all"] if isinstance(stack, list) else [],
+        prize=_prize(h.get("rewards")),
+        participants=participants if type(participants) is int and 0 <= participants <= 10**9 else None,
+        image_url=http_url(info.get("image")),
+        event_tz=zone(tl.get("timeZone")),
+        registration_opens_at=parse_dt(tl.get("registrationOpen")),
+        registration_closes_at=parse_dt(tl.get("registrationClose")),
+        # building starts when submissions open
+        starts_at=parse_dt(tl.get("submissionOpen")),
+        submission_deadline=parse_dt(tl.get("submissionClose")),
+        rounds=_rounds(tl),
+    )

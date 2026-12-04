@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { contributions, type ListingOut, type Suggestion, type SuggestionStatus } from "@/lib/api";
+import { useSession } from "@/lib/session";
 import { formatShort, relative } from "@/lib/time";
 import { ListingForm, listingIn, problem } from "./ListingForm";
 import { ErrorState, Skeleton, cx } from "./ui";
@@ -43,15 +44,61 @@ export function SuggestionStatusChip({ status }: { status: SuggestionStatus }) {
   );
 }
 
+/** Credit shows a GitHub user name. A Google account's login is its email
+ * address, which Logr never shows, so it can't be credited. */
+export function useCanCredit(): boolean {
+  return useSession().me?.user?.provider === "github";
+}
+
 export function CreditChoice({ credit, setCredit, id }: { credit: boolean; setCredit: (v: boolean) => void; id: string }) {
+  const canCredit = useCanCredit();
+  if (!canCredit)
+    return (
+      <p className="text-sm text-muted" data-testid="no-credit">
+        Sent without credit: a listing can only show a GitHub user name, and Logr never shows your email address. An
+        administrator reviews every suggestion first and always sees who sent it.
+      </p>
+    );
   return (
     <label htmlFor={id} className="flex items-start gap-2 text-sm">
       <input id={id} type="checkbox" className="mt-1" checked={credit} onChange={(e) => setCredit(e.target.checked)} />
       <span>
-        Credit me: show my login on the listing once it&apos;s approved
-        <span className="block text-xs text-muted">An administrator reviews every suggestion first and always sees who sent it.</span>
+        Credit me: show my GitHub user name on the listing once it&apos;s approved
+        <span className="block text-xs text-muted">
+          You can take it off again at any time. An administrator reviews every suggestion first and always sees who sent it.
+        </span>
       </span>
     </label>
+  );
+}
+
+/** Take your name off one of your suggestions (and its public listing). */
+function WithdrawCredit({ id, onDone }: { id: number; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  return (
+    <span className="inline-flex items-center gap-2">
+      <button
+        type="button"
+        className="btn-ghost btn-sm"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            await contributions.withdrawCredit(id);
+            onDone();
+          } catch (e) {
+            setError(e);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Remove my name
+      </button>
+      {error ? <span className="text-xs text-warm">{problem(error)}</span> : null}
+    </span>
   );
 }
 
@@ -91,11 +138,14 @@ export function MySuggestions({ tz, now, reloadKey }: { tz: string; now: Date; r
             <p className="text-xs text-muted" title={formatShort(s.created_at, tz, now)}>
               Suggested {relative(s.created_at, now)}
               {s.reviewed_at && ` · reviewed ${relative(s.reviewed_at, now)}`}
-              {!s.credit && " · without credit"}
+              {s.credit ? " · credited to you" : " · without credit"}
             </p>
             {s.reason && <p className="mt-1 text-xs text-ink">Reason: {s.reason}</p>}
           </div>
-          <SuggestionStatusChip status={s.status} />
+          <div className="flex items-center gap-2">
+            {s.credit && <WithdrawCredit id={s.id} onDone={load} />}
+            <SuggestionStatusChip status={s.status} />
+          </div>
         </li>
       ))}
     </ul>
@@ -106,10 +156,11 @@ export function MySuggestions({ tz, now, reloadKey }: { tz: string; now: Date; r
 export function OwnerPanel({ h, tz, onChanged }: { h: ListingOut; tz: string; onChanged: () => void }) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
-  const [credit, setCredit] = useState(true);
+  const [credit, setCredit] = useState(false);
   const [suggested, setSuggested] = useState<Suggestion | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const canCredit = useCanCredit();
 
   const remove = async () => {
     if (!window.confirm(`Delete “${h.title}”? Your tracking of it, its notes and to-dos go too.`)) return;
@@ -127,7 +178,7 @@ export function OwnerPanel({ h, tz, onChanged }: { h: ListingOut; tz: string; on
     setBusy(true);
     setError(null);
     try {
-      setSuggested(await contributions.suggest({ uid: h.uid, credit }));
+      setSuggested(await contributions.suggest({ uid: h.uid, credit: credit && canCredit }));
     } catch (e) {
       setError(e);
     } finally {

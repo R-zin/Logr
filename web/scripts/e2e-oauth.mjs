@@ -158,6 +158,9 @@ expect(garage.startsWith("manual:") && /Added by you/.test(await main(ada)), "it
 await ada.goto(B + "/add/");
 await ada.waitForLoadState("networkidle");
 await ada.getByRole("radio", { name: /Suggest for everyone/ }).check();
+const creditBox = ada.getByRole("checkbox", { name: /Credit me/ });
+expect(!(await creditBox.isChecked()), "credit starts unticked");
+await creditBox.check(); // Ada signs in with GitHub: her user name may be shown
 await fillListing(ada, "Community Jam", "https://jam.example.org/2027");
 await ada.getByRole("button", { name: "Send suggestion" }).click();
 await ada.getByText(/is waiting for review/).waitFor().then(() => ok("suggestion sent"), () => fail("suggestion sent"));
@@ -187,6 +190,12 @@ expect(/Community Jam/.test(await main(admin)), "the admin sees it in Discover t
 await ada.goto(B + "/add/");
 await ada.waitForLoadState("networkidle");
 expect(/Community Jam[\s\S]*Approved/.test(await main(ada)), "Ada sees her suggestion approved");
+await ada.getByRole("button", { name: "Remove my name" }).click();
+await until(ada, /Community Jam[\s\S]*without credit/);
+expect(/Community Jam[\s\S]*without credit/.test(await main(ada)), "Ada took her name off");
+await visitor.goto(B + "/?no_prefs=1&q=Community+Jam");
+await visitor.waitForLoadState("networkidle");
+expect(/Community Jam/.test(await main(visitor)) && !/Suggested by/.test(await main(visitor)), "the public listing no longer names her");
 
 // 5. The admin disables Ada: she's signed out at once and can't sign back in.
 await admin.goto(B + "/admin/");

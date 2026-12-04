@@ -1,7 +1,8 @@
 """Suggestions for everyone (Phase 8.4).
 
 Signed in: POST /api/suggestions (a new hackathon, or one you added by hand),
-GET /api/suggestions (yours, with their status and any reason).
+GET /api/suggestions (yours, with their status and any reason), DELETE
+/api/suggestions/{id}/credit (take your name off it, also once approved).
 Admins: GET /api/admin/suggestions (the review queue, with warnings about
 listings already public), PUT /api/admin/suggestions/{id} (correct it),
 POST .../approve and .../reject, and POST /api/admin/hackathons/{uid}/take-down
@@ -17,7 +18,7 @@ from logr import manual, suggestions
 from logr.manual import ListingFields
 from logr.store import Store
 
-from .deps import AdminDep, StoreDep, UserViewDep, not_found
+from .deps import AdminDep, StoreDep, UserViewDep, bad_request, not_found
 from .schemas import (
     AdminSuggestionOut,
     AdminSuggestionsOut,
@@ -61,15 +62,26 @@ def _conflict(exc: Exception) -> HTTPException:
 
 @router.post("", response_model=SuggestionOut, status_code=201)
 def make_suggestion(body: SuggestionIn, view: UserViewDep) -> SuggestionOut:
-    if body.uid is not None:
-        try:
+    try:
+        if body.uid is not None:
             s = suggestions.suggest_own(view.store, view.user_id, body.uid, credit=body.credit)
-        except manual.NotYours:
-            raise not_found(f"no hackathon {body.uid!r} that you added") from None
-    else:
-        assert body.listing is not None  # SuggestionIn checks there's one of them
-        s = suggestions.suggest(view.store.db, view.user_id, body.listing, credit=body.credit)
+        else:
+            assert body.listing is not None  # SuggestionIn checks there's one of them
+            s = suggestions.suggest(view.store.db, view.user_id, body.listing, credit=body.credit)
+    except manual.NotYours:
+        raise not_found(f"no hackathon {body.uid!r} that you added") from None
+    except suggestions.NoPublicName as exc:
+        raise bad_request(str(exc)) from None
     return _out(s)
+
+
+@router.delete("/{suggestion_id}/credit", response_model=SuggestionOut)
+def withdraw_credit(suggestion_id: int, view: UserViewDep) -> SuggestionOut:
+    """Take your name off a suggestion, and off its public listing once approved."""
+    try:
+        return _out(suggestions.withdraw_credit(view.store.db, view.user_id, suggestion_id))
+    except suggestions.NotFound as exc:
+        raise not_found(str(exc)) from None
 
 
 @router.get("", response_model=SuggestionsOut)

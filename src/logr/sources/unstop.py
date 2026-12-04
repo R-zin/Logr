@@ -40,7 +40,17 @@ from logr.models import (
     Source,
     classify_round,
 )
-from logr.sources.base import Connector, clean, currency_code, iso, kind_of, number, parse_dt, rounds_json
+from logr.sources.base import (
+    Connector,
+    clean,
+    currency_code,
+    each_event,
+    iso,
+    kind_of,
+    number,
+    parse_dt,
+    rounds_json,
+)
 
 API = "https://unstop.com/api/public/opportunity/search-result"
 DETAIL = "https://unstop.com/api/public/competition/{id}"
@@ -56,9 +66,9 @@ def _prize(prizes: list[dict[str, Any]] | None) -> str | None:
     for p in prizes:
         if not isinstance(p, dict):
             continue
-        cash = p.get("cash")
-        if isinstance(cash, (int, float)) and cash > 0:
-            ccy = p.get("currencyCode") or "INR"
+        cash = number(p.get("cash"))
+        if cash is not None and cash > 0:
+            ccy = currency_code(p.get("currencyCode")) or "INR"
             by_ccy[ccy] = by_ccy.get(ccy, 0) + cash
     if not by_ccy:
         return None
@@ -126,6 +136,9 @@ _FILTER_LEVELS = {
 _SECTOR_LEVELS = {"fresher": Level.PROFESSIONAL, "professional": Level.PROFESSIONAL,
                   "professionals": Level.PROFESSIONAL, "experienced": Level.PROFESSIONAL}
 _STUDENT_SECTORS = {"students"}
+_STUDENT_LEVELS = {Level.UNDERGRAD, Level.GRAD}
+_ANY_STUDENT = _STUDENT_LEVELS | {Level.HIGH_SCHOOL}
+_STUDENTS = re.compile(r"\bstudents?\b", re.I)
 _EVERYONE = {"all", "everyone"}
 
 
@@ -142,6 +155,13 @@ def _sectors(regn: Any) -> list[str]:
     return [s.strip().lower() for s in sector if isinstance(s, str) and s.strip()] if isinstance(sector, list) else []
 
 
+def _admits_students(names: list[str], sectors: list[str]) -> bool:
+    """The form or a filter lets students in ("Engineering Students"; a
+    school-students filter names its own level)."""
+    return bool(set(sectors) & _STUDENT_SECTORS) or any(
+        _STUDENTS.search(n) and n.lower() not in _FILTER_LEVELS for n in names)
+
+
 def parse_eligibility(x: dict[str, Any]) -> Eligibility | None:
     names = [n for f in x.get("filters") or [] if isinstance(f, dict) and f.get("type") == "eligible"
              if (n := clean(f.get("name")))]
@@ -150,6 +170,10 @@ def parse_eligibility(x: dict[str, Any]) -> Eligibility | None:
         return None
     levels = {_FILTER_LEVELS[n.lower()] for n in names if n.lower() in _FILTER_LEVELS}
     levels |= {_SECTOR_LEVELS[s] for s in sectors if s in _SECTOR_LEVELS}
+    if levels and not levels & _ANY_STUDENT and _admits_students(names, sectors):
+        # "students and freshers": the levels named are only part of who may
+        # enter, and a student must not read "for professionals"
+        levels |= _STUDENT_LEVELS
     students_only: bool | None
     if sectors:
         # the registration form's own rule; a sector Logr doesn't know leaves it open
@@ -247,33 +271,36 @@ class UnstopConnector(Connector):
 
     @staticmethod
     def parse(data: dict[str, Any]) -> Iterator[Hackathon]:
-        for x in (data.get("data") or {}).get("data") or []:
-            regn = x.get("regnRequirements") or {}
-            region = (x.get("region") or "").lower()
-            mode = {"online": Mode.ONLINE, "offline": Mode.OFFLINE, "hybrid": Mode.HYBRID}.get(region, Mode.UNKNOWN)
-            addr = x.get("address_with_country_logo") or {}
-            place = ", ".join(p for p in (addr.get("city"), addr.get("state")) if p) or None
-            url = x.get("seo_url") or f"https://unstop.com/{x.get('public_url', '')}"
-            yield Hackathon(
-                source=Source.UNSTOP,
-                source_id=str(x["id"]),
-                title=clean(x.get("title")) or "Untitled",
-                url=url,
-                organizer=clean((x.get("organisation") or {}).get("name")),
-                mode=mode,
-                location=None if mode is Mode.ONLINE else place,
-                themes=[w["name"] for w in x.get("workfunction") or [] if w.get("name")][:6],
-                prize=_prize(x.get("prizes")),
-                participants=x.get("registerCount"),
-                team_size_min=regn.get("min_team_size"),
-                team_size_max=regn.get("max_team_size"),
-                image_url=x.get("logoUrl2"),
-                registration_opens_at=parse_dt(regn.get("start_regn_dt")),
-                registration_closes_at=parse_dt(regn.get("end_regn_dt")),
-                ends_at=parse_dt(x.get("end_date")),
-                kind=kind_of(x.get("subtype")),
-                eligibility=parse_eligibility(x),
-                entry_fee=parse_entry_fee(x),
-                place=None if mode is Mode.ONLINE else parse_place(addr),
-                prizes=parse_prizes(x.get("prizes")),
-            )
+        return each_event(Source.UNSTOP, (data.get("data") or {}).get("data"), _event)
+
+
+def _event(x: dict[str, Any]) -> Hackathon:
+    regn = x.get("regnRequirements") or {}
+    region = (x.get("region") or "").lower()
+    mode = {"online": Mode.ONLINE, "offline": Mode.OFFLINE, "hybrid": Mode.HYBRID}.get(region, Mode.UNKNOWN)
+    addr = x.get("address_with_country_logo") or {}
+    place = ", ".join(p for p in (addr.get("city"), addr.get("state")) if p) or None
+    url = x.get("seo_url") or f"https://unstop.com/{x.get('public_url', '')}"
+    return Hackathon(
+        source=Source.UNSTOP,
+        source_id=str(x["id"]),
+        title=clean(x.get("title")) or "Untitled",
+        url=url,
+        organizer=clean((x.get("organisation") or {}).get("name")),
+        mode=mode,
+        location=None if mode is Mode.ONLINE else place,
+        themes=[w["name"] for w in x.get("workfunction") or [] if w.get("name")][:6],
+        prize=_prize(x.get("prizes")),
+        participants=x.get("registerCount"),
+        team_size_min=regn.get("min_team_size"),
+        team_size_max=regn.get("max_team_size"),
+        image_url=x.get("logoUrl2"),
+        registration_opens_at=parse_dt(regn.get("start_regn_dt")),
+        registration_closes_at=parse_dt(regn.get("end_regn_dt")),
+        ends_at=parse_dt(x.get("end_date")),
+        kind=kind_of(x.get("subtype")),
+        eligibility=parse_eligibility(x),
+        entry_fee=parse_entry_fee(x),
+        place=None if mode is Mode.ONLINE else parse_place(addr),
+        prizes=parse_prizes(x.get("prizes")),
+    )

@@ -5,8 +5,14 @@ by hand (which stays private and theirs). It waits in the ``suggestions`` table
 until an admin approves, edits or rejects it. Approval adds a public listing,
 ``source=community`` with ``source_id`` the suggestion's id, through
 ``Store.upsert_many`` in the same transaction as the decision, so the catalog
-version moves and every web process shows it. The listing credits the
-suggester's login (``suggested_by``) unless they asked not to be credited.
+version moves and every web process shows it.
+
+Credit: the listing shows "Suggested by @<login>" only if the suggester asked
+for it (off unless they do), and only a public user name: a GitHub login. A
+Google account's login is its email address, so a Google (or local) user can't
+ask for credit (``NoPublicName``), and nothing from a Google account is ever
+published. The suggester can withdraw the credit at any time, also after
+approval (``withdraw_credit``), which takes their name off the listing.
 
 Limits: ``SUGGESTIONS_PENDING_MAX`` waiting per user, ``SUGGESTIONS_DAY_MAX``
 made in any 24 hours. The admin is warned when a public listing already has the
@@ -48,6 +54,14 @@ class NotPending(ValueError):
     """Already approved or rejected: decided once, by one admin."""
 
 
+class NoPublicName(ValueError):
+    """Credit asked for by an account with no public user name to show."""
+
+
+NO_PUBLIC_NAME = ("credit shows a GitHub user name, and this account has none (a Google account's login is its "
+                  "email address, which Logr never shows): send it without credit")
+
+
 def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
@@ -61,7 +75,7 @@ class Suggestion:
     id: int
     user_id: str
     listing: ListingFields
-    credit: bool  # show the suggester's login on the listing once approved
+    credit: bool  # show the suggester's GitHub login on the listing once approved
     status: str
     created_at: datetime
     reviewed_by: str | None
@@ -73,7 +87,7 @@ class Suggestion:
     def from_row(cls, r: sqlite3.Row | Sequence[Any]) -> Suggestion:
         sid, user_id, data, status, created_at, reviewed_by, reviewed_at, reason, uid = tuple(r)
         d = json.loads(data)
-        credit = bool(d.pop("credit", True))
+        credit = bool(d.pop("credit", False))
         return cls(id=sid, user_id=user_id, listing=ListingFields.model_validate(d), credit=credit, status=status,
                    created_at=_dt(created_at) or utcnow(), reviewed_by=reviewed_by, reviewed_at=_dt(reviewed_at),
                    reason=reason, uid=uid)
@@ -98,10 +112,20 @@ def _require(db: sqlite3.Connection, sid: int) -> Suggestion:
     return s
 
 
-def suggest(db: sqlite3.Connection, user_id: str, listing: ListingFields, *, credit: bool = True,
+def public_name(db: sqlite3.Connection, user_id: str) -> str | None:
+    """The name "Suggested by" may show for this user: their GitHub login.
+    None for any other account (a Google login is an email address)."""
+    row = db.execute("SELECT provider, login FROM users WHERE id = ?", (user_id,)).fetchone()
+    return row[1] if row is not None and row[0] == "github" and row[1] else None
+
+
+def suggest(db: sqlite3.Connection, user_id: str, listing: ListingFields, *, credit: bool = False,
             now: datetime | None = None) -> Suggestion:
-    """Queue a suggestion for review, within the user's limits."""
+    """Queue a suggestion for review, within the user's limits. ``credit``
+    needs a public user name (``NoPublicName``)."""
     now = now or utcnow()
+    if credit and public_name(db, user_id) is None:
+        raise NoPublicName(NO_PUBLIC_NAME)
     pending = db.execute("SELECT COUNT(*) FROM suggestions WHERE user_id = ? AND status = ?",
                          (user_id, PENDING)).fetchone()[0]
     check_count(pending, SUGGESTIONS_PENDING_MAX, "suggestions waiting for review")
@@ -115,7 +139,7 @@ def suggest(db: sqlite3.Connection, user_id: str, listing: ListingFields, *, cre
     return _require(db, cur.lastrowid)
 
 
-def suggest_own(store: Store, user_id: str, uid: str, *, credit: bool = True,
+def suggest_own(store: Store, user_id: str, uid: str, *, credit: bool = False,
                 now: datetime | None = None) -> Suggestion:
     """Suggest a copy of a listing the user added by hand (``manual.NotYours``
     for anyone else's). Theirs stays private; approval makes a separate one."""
@@ -162,7 +186,7 @@ def approve(store: Store, sid: int, admin_id: str, *, now: datetime | None = Non
     s = _require(store.db, sid)
     if s.status != PENDING:
         raise NotPending(f"suggestion #{sid} was already reviewed")
-    credit = logins(store.db, [s.user_id]).get(s.user_id) if s.credit else None
+    credit = public_name(store.db, s.user_id) if s.credit else None
     h = s.listing.to_hackathon(Source.COMMUNITY, str(sid), suggested_by=credit)
     with store.db:
         cur = store.db.execute(
@@ -172,6 +196,36 @@ def approve(store: Store, sid: int, admin_id: str, *, now: datetime | None = Non
             raise NotPending(f"suggestion #{sid} was already reviewed")
         store.upsert_many([h])  # commits both; bumps the catalog version
     return _require(store.db, sid)
+
+
+def withdraw_credit(db: sqlite3.Connection, user_id: str, sid: int) -> Suggestion:
+    """The suggester takes their name off: the suggestion no longer asks for
+    credit and, once approved, its public listing no longer shows who
+    suggested it (the catalog version moves). ``NotFound`` for a suggestion
+    that isn't theirs."""
+    s = get(db, sid)
+    if s is None or s.user_id != user_id:
+        raise NotFound(f"no suggestion #{sid} of yours")
+    with db:
+        db.execute("UPDATE suggestions SET data = ? WHERE id = ?", (_data(s.listing, False), sid))
+        if s.uid is not None:
+            _uncredit(db, s.uid)
+    return _require(db, sid)
+
+
+def _uncredit(db: sqlite3.Connection, uid: str) -> bool:
+    """Take the credit off one community listing, in the caller's transaction;
+    True if it had one. The catalog_version trigger sees the change."""
+    row = db.execute("SELECT data FROM hackathons WHERE uid = ? AND source = ?",
+                     (uid, Source.COMMUNITY.value)).fetchone()
+    if row is None:
+        return False
+    data = json.loads(row[0])
+    if data.get("suggested_by") is None:
+        return False
+    data["suggested_by"] = None
+    db.execute("UPDATE hackathons SET data = ? WHERE uid = ?", (json.dumps(data, sort_keys=True), uid))
+    return True
 
 
 def _reason(text: str) -> str:
@@ -265,13 +319,6 @@ def forget_user(db: sqlite3.Connection, user_id: str) -> int:
     changed = 0
     for (uid,) in db.execute("SELECT uid FROM suggestions WHERE user_id = ? AND uid IS NOT NULL",
                              (user_id,)).fetchall():
-        row = db.execute("SELECT data FROM hackathons WHERE uid = ?", (uid,)).fetchone()
-        if row is None:
-            continue
-        data = json.loads(row[0])
-        if data.get("suggested_by") is not None:
-            data["suggested_by"] = None
-            db.execute("UPDATE hackathons SET data = ? WHERE uid = ?", (json.dumps(data, sort_keys=True), uid))
-            changed += 1
+        changed += _uncredit(db, uid)
     db.execute("UPDATE suggestions SET reviewed_by = ? WHERE reviewed_by = ?", (DELETED, user_id))
     return changed

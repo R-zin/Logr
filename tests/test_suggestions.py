@@ -2,9 +2,9 @@
 
 A signed-in user suggests a hackathon (a new one, or one they added by hand);
 it waits in an admin review queue; an admin edits, approves or rejects it.
-Approved, it joins the public catalog as a ``community`` listing credited to
-the suggester ("Done when: a suggestion moves through review into the
-catalog"). Suggestions are limited per user, and an admin can take a community
+Approved, it joins the public catalog as a ``community`` listing, credited to
+the suggester's GitHub login if they asked ("Done when: a suggestion moves
+through review into the catalog"). Suggestions are limited per user, and an admin can take a community
 listing down again.
 """
 
@@ -108,7 +108,7 @@ def approve(client: TestClient, sid: int) -> dict:
 
 def test_a_suggestion_moves_through_review_into_the_catalog(client, db_path):
     assert listed(client, None)  # the public listings cache is built before the approval
-    s = suggest(client)
+    s = suggest(client, credit=True)  # credit is off unless asked for
     assert (s["status"], s["uid"], s["credit"], s["listing"]["title"]) == ("pending", None, True, "Community Jam")
     for who in ("bob", None, "alice"):
         assert not any(i["title"] == "Community Jam" for i in listed(client, who).values())

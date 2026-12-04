@@ -119,10 +119,13 @@ def list_hackathons(
     hidden = view.hidden
     if not include_hidden:
         rows = discovery.without_hidden(rows, hidden)
-    rows = discovery.sort_listings(rows, sort, view.now, merged.first_seen)
+    # 8.4: your own listings count too (a copy of the shared map only for a user who has some)
+    own_seen = view.own_first_seen
+    first_seen = {**merged.first_seen, **own_seen} if own_seen else merged.first_seen
+    rows = discovery.sort_listings(rows, sort, view.now, first_seen)
     if since is None:
         since = discovery.last_visit(view.pref_values)
-    new = {id(lst) for lst in rows if discovery.is_new(lst, merged.first_seen, since)}
+    new = {id(lst) for lst in rows if discovery.is_new(lst, first_seen, since)}
     if new_only:
         rows = [lst for lst in rows if id(lst) in new]
     page = rows[offset: offset + limit]

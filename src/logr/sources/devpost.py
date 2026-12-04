@@ -25,13 +25,17 @@ from typing import Any
 from urllib.parse import urljoin
 
 from logr.models import Eligibility, Hackathon, Kind, Links, Mode, Round, RoundKind, Source, classify_round
-from logr.sources.base import Connector, clean, iso, link, parse_dt, rounds_json
+from logr.sources.base import Connector, clean, each_event, iso, link, parse_dt, rounds_json
 
 API = "https://devpost.com/api/hackathons"
 
 _MON: list[str] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-_ROW = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S)
-_CELL = re.compile(r"<td([^>]*)>(.*?)</td>", re.S)
+# Opening tags; ``[^<>]`` keeps each try within one tag. Closing tags are found
+# with str.find (``_elements``): a lazy ``<tr[^>]*>(.*?)</tr>`` rescans to the
+# end of the page from every opening tag, quadratic on a page of them.
+_ROW = re.compile(r"<tr\b[^<>]*>")
+_CELL = re.compile(r"<td\b([^<>]*)>")
+_TAG = re.compile(r"<[^<>]+>")
 _ISO = re.compile(r'data-iso-date="([^"]+)"')
 _PART = re.compile(r"^(?:(?P<mon>[A-Za-z]{3})\s+)?(?P<day>\d{1,2})(?:,\s*(?P<year>\d{4}))?$")
 
@@ -56,22 +60,36 @@ def parse_period(text: str | None) -> tuple[date, date] | None:
     start_mon = m1["mon"]
     if not start_mon or start_mon[:3].title() not in _MON or end_mon[:3].title() not in _MON:
         return None
-    end = date(int(m2["year"]), _MON.index(end_mon[:3].title()) + 1, int(m2["day"]))
-    start_year = int(m1["year"]) if m1["year"] else end.year
-    start = date(start_year, _MON.index(start_mon[:3].title()) + 1, int(m1["day"]))
-    if start > end and not m1["year"]:
-        start = start.replace(year=end.year - 1)
+    try:  # "Feb 30, 2026" or year 0000 is no date at all
+        end = date(int(m2["year"]), _MON.index(end_mon[:3].title()) + 1, int(m2["day"]))
+        start_year = int(m1["year"]) if m1["year"] else end.year
+        start = date(start_year, _MON.index(start_mon[:3].title()) + 1, int(m1["day"]))
+        if start > end and not m1["year"]:
+            start = start.replace(year=end.year - 1)
+    except ValueError:
+        return None
     return start, end
+
+
+def _elements(text: str, opening: re.Pattern[str], closing: str) -> Iterator[tuple[re.Match[str], str]]:
+    """(opening tag, inner text) of each element, in order, in linear time."""
+    pos = 0
+    while m := opening.search(text, pos):
+        end = text.find(closing, m.end())
+        if end < 0:
+            return
+        yield m, text[m.end():end]
+        pos = end + len(closing)
 
 
 def parse_dates_page(page: str) -> list[Round]:
     """Rows of the /details/dates table → rounds. Rows without dates are skipped."""
     rounds = []
-    for row in _ROW.findall(page):
-        cells = _CELL.findall(row)
+    for _, row in _elements(page, _ROW, "</tr>"):
+        cells = [(m.group(1), inner) for m, inner in _elements(row, _CELL, "</td>")]
         if len(cells) < 2:
             continue
-        name = clean(html.unescape(re.sub(r"<[^>]+>", "", cells[0][1])))
+        name = clean(html.unescape(_TAG.sub("", cells[0][1])))
         dates = [parse_dt(m.group(1)) if (m := _ISO.search(attrs)) else None for attrs, _ in cells[1:3]]
         begins, ends = (dates + [None])[:2]
         if not name or not (begins or ends):
@@ -97,7 +115,7 @@ def dates_patch(rounds: list[Round]) -> dict[str, Any]:
 def _prize(raw: Any) -> str | None:
     if not raw:
         return None
-    text = html.unescape(re.sub(r"<[^>]+>", "", str(raw)))
+    text = html.unescape(_TAG.sub("", str(raw)))
     return clean(text) if text.strip("$0 ,") else None
 
 
@@ -148,31 +166,34 @@ class DevpostConnector(Connector):
 
     @staticmethod
     def parse(data: dict[str, Any]) -> Iterator[Hackathon]:
-        for h in data.get("hackathons", []):
-            period = parse_period(h.get("submission_period_dates"))
-            start = end = None
-            if period:
-                start = datetime.combine(period[0], time.min, UTC)
-                end = datetime.combine(period[1], time.min, UTC)
-            loc = (h.get("displayed_location") or {}).get("location")
-            mode = Mode.ONLINE if (loc or "").lower() == "online" else Mode.OFFLINE if loc else Mode.UNKNOWN
-            yield Hackathon(
-                source=Source.DEVPOST,
-                source_id=str(h["id"]),
-                title=clean(h.get("title")) or "Untitled",
-                url=h.get("url") or "https://devpost.com/hackathons",
-                organizer=clean(h.get("organization_name")),
-                mode=mode,
-                location=None if mode is Mode.ONLINE else clean(loc),
-                themes=[t["name"] for t in h.get("themes") or [] if t.get("name")],
-                prize=_prize(h.get("prize_amount")),
-                participants=h.get("registrations_count"),
-                image_url=_url(h.get("thumbnail_url")),
-                starts_at=start,
-                submission_deadline=end,
-                approx_fields=["starts_at", "submission_deadline"],
-                kind=Kind.HACKATHON,
-                eligibility=parse_eligibility(h),
-                links=parse_links(h),
-                winners_announced=w if isinstance(w := h.get("winners_announced"), bool) else None,
-            )
+        return each_event(Source.DEVPOST, data.get("hackathons"), _event)
+
+
+def _event(h: dict[str, Any]) -> Hackathon | None:
+    period = parse_period(h.get("submission_period_dates"))
+    start = end = None
+    if period:
+        start = datetime.combine(period[0], time.min, UTC)
+        end = datetime.combine(period[1], time.min, UTC)
+    loc = (h.get("displayed_location") or {}).get("location")
+    mode = Mode.ONLINE if (loc or "").lower() == "online" else Mode.OFFLINE if loc else Mode.UNKNOWN
+    return Hackathon(
+        source=Source.DEVPOST,
+        source_id=str(h["id"]),
+        title=clean(h.get("title")) or "Untitled",
+        url=h.get("url") or "https://devpost.com/hackathons",
+        organizer=clean(h.get("organization_name")),
+        mode=mode,
+        location=None if mode is Mode.ONLINE else clean(loc),
+        themes=[t["name"] for t in h.get("themes") or [] if t.get("name")],
+        prize=_prize(h.get("prize_amount")),
+        participants=h.get("registrations_count"),
+        image_url=_url(h.get("thumbnail_url")),
+        starts_at=start,
+        submission_deadline=end,
+        approx_fields=["starts_at", "submission_deadline"],
+        kind=Kind.HACKATHON,
+        eligibility=parse_eligibility(h),
+        links=parse_links(h),
+        winners_announced=w if isinstance(w := h.get("winners_announced"), bool) else None,
+    )

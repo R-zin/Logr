@@ -51,7 +51,7 @@ def alices_world(s: Store) -> dict:
     manual.edit(s, ALICE, mine.uid, listing(registration_opens_at=NOW).model_copy(
         update={"registration_closes_at": SOON + timedelta(days=1)}))
     pending = suggestions.suggest(s.db, ALICE, listing("Pending Jam"))
-    approved = suggestions.approve(s, suggestions.suggest(s.db, ALICE, listing("Approved Jam")).id, ROOT)
+    approved = suggestions.approve(s, suggestions.suggest(s.db, ALICE, listing("Approved Jam"), credit=True).id, ROOT)
     return {"mine": mine.uid, "other": other.uid, "pending": pending.id, "community": approved.uid}
 
 

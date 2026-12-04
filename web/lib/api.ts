@@ -602,6 +602,8 @@ export const contributions = {
   /** A new hackathon (`listing`) or one you added by hand (`uid`). */
   suggest: (body: { listing?: ListingIn; uid?: string; credit: boolean }) => request<Suggestion>("POST", "/suggestions", { body }),
   mine: () => request<{ suggestions: Suggestion[] }>("GET", "/suggestions"),
+  /** Take your name off a suggestion, and off its public listing once approved. */
+  withdrawCredit: (id: number) => request<Suggestion>("DELETE", `/suggestions/${id}/credit`),
   // admins
   queue: (status: SuggestionStatus | "all" = "pending") =>
     request<{ suggestions: AdminSuggestion[] }>("GET", "/admin/suggestions", { query: { status } }),

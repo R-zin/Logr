@@ -344,8 +344,16 @@ class Store:
 
     def owned(self, owner: str, *, include_delisted: bool = False) -> list[Hackathon]:
         """Listings added by hand that ``owner`` ("u:<user_id>") may see, newest first."""
-        sql = "SELECT data FROM hackathons WHERE owner = ?" + ("" if include_delisted else " AND delisted_at IS NULL")
-        return [Hackathon.model_validate_json(r["data"])
+        return [h for h, _ in self.owned_with_first_seen(owner, include_delisted=include_delisted)]
+
+    def owned_with_first_seen(self, owner: str, *,
+                              include_delisted: bool = False) -> list[tuple[Hackathon, str]]:
+        """``owned``, each with when it was added (``first_seen_at``), in the
+        same query: ``first_seen`` holds public listings only, and "newest" and
+        "new since your last visit" need these too."""
+        sql = ("SELECT data, first_seen_at FROM hackathons WHERE owner = ?"
+               + ("" if include_delisted else " AND delisted_at IS NULL"))
+        return [(Hackathon.model_validate_json(r["data"]), r["first_seen_at"])
                 for r in self.db.execute(sql + " ORDER BY first_seen_at DESC, uid", (owner,))]
 
     def get_for(self, uid: str, user_id: str | None) -> Hackathon | None:

@@ -1,8 +1,9 @@
 """Phase 8 correctness review: tests that reveal bugs where the four parallel
 pieces of Phase 8 meet (parsers, discovery, hand-added listings, new sources).
 
-Every ``test_reveals_bug_*`` here FAILS on the code it was written against
-(4487f22) because of the bug it names; it passes once the bug is fixed.
+Every test here failed on the code it was written against (4487f22) because
+of the bug it names (they were ``test_reveals_bug_*``); renamed once fixed,
+they keep it fixed. tests/test_review8_fixes.py pins the rest of each fix.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ def _unstop_item(sid: int) -> dict:
     return next(x for x in data["data"]["data"] if x["id"] == sid)
 
 
-def test_reveals_bug_unstop_students_and_freshers_reads_as_professionals_only():
+def test_unstop_students_and_freshers_admits_students():
     """Recorded event 1840412 lets "students" and "fresher" register
     (``regnRequirements.eligibility.sector``). Its "eligible" filter names here
     are the discipline ones ("Engineering Students", "Fresher", ...), without
@@ -61,7 +62,7 @@ def test_reveals_bug_unstop_students_and_freshers_reads_as_professionals_only():
     assert discovery.eligibility_warnings(e, discovery.Profile(student=True)) == []
 
 
-def test_reveals_bug_unstop_students_and_freshers_sector_only():
+def test_unstop_students_and_freshers_sector_only_admits_students():
     """Same, with no "eligible" filters at all: only the registration form's
     sectors ["students", "fresher"]."""
     x = {"regnRequirements": {"eligibility": json.dumps({"sector": ["students", "fresher"]})}}
@@ -75,7 +76,7 @@ def test_reveals_bug_unstop_students_and_freshers_sector_only():
 # --- 2. invite-only is judged on the merged primary only ---------------------------------
 
 
-def test_reveals_bug_invite_only_event_shows_by_default_when_a_twin_is_primary(tmp_path):
+def test_invite_only_is_judged_over_the_merged_group(tmp_path):
     """Devpost's invite-only events are now kept and must be "left out of every
     list unless include_invite_only is set" (docs/API.md). When the same event
     is also on Luma, the Luma copy has more exact dates and becomes the merged
@@ -95,14 +96,17 @@ def test_reveals_bug_invite_only_event_shows_by_default_when_a_twin_is_primary(t
     client = TestClient(create_app(tmp_path / "l.db", auth=AuthConfig(mode="local")))
     items = client.get("/api/hackathons").json()["items"]
     shown = [i for i in items if "devpost:vault" in {i["uid"], *(o["uid"] for o in i["also_listed"])}]
-    assert shown == [] or shown[0]["eligibility_warnings"] == ["Invite only"], (
-        f"invite-only event listed by default with no badge: {[(i['uid'], i['eligibility_warnings']) for i in shown]}")
+    assert shown == [], (
+        f"invite-only event listed by default: {[(i['uid'], i['eligibility_warnings']) for i in shown]}")
+    items = client.get("/api/hackathons", params={"include_invite_only": "true"}).json()["items"]
+    [vault] = [i for i in items if "devpost:vault" in {i["uid"], *(o["uid"] for o in i["also_listed"])}]
+    assert vault["eligibility_warnings"] == ["Invite only"]
 
 
 # --- 3. "not interested" is lost by export -> import -------------------------------------
 
 
-def test_reveals_bug_hidden_listings_are_not_exported_or_imported(tmp_path):
+def test_hidden_listings_are_exported_and_imported(tmp_path):
     """``not_interested`` is user data (USER_TABLES, the privacy page's "Hackathons
     you hide"), and docs/API.md lists everything an export leaves out (feed
     token, notification bookkeeping): hidden listings aren't among them. Yet
@@ -123,7 +127,7 @@ def test_reveals_bug_hidden_listings_are_not_exported_or_imported(tmp_path):
 # --- 4. "newest" puts the hackathon you just added last -------------------------------------
 
 
-def test_reveals_bug_newest_sort_puts_a_just_added_own_listing_last(tmp_path):
+def test_newest_sort_puts_a_just_added_own_listing_first(tmp_path):
     """``sort=newest`` is "most recently first seen by Logr" (docs/API.md). A
     hackathon the user added by hand a moment ago has the newest
     ``first_seen_at`` of all, but ``Store.first_seen`` (and so the cached
@@ -146,7 +150,7 @@ def test_reveals_bug_newest_sort_puts_a_just_added_own_listing_last(tmp_path):
 # --- 5. MLH: "Undergraduate Students Only" also admits grad students ------------------------
 
 
-def test_reveals_bug_mlh_undergraduate_only_also_gets_grad_level():
+def test_mlh_undergraduate_only_is_undergrad_only():
     """The GRAD pattern ``graduate`` matches inside "Undergraduate", so an
     undergraduate-only restriction is stored as levels [undergrad, grad]."""
     e = mlh._eligibility({"underserved_types": ["Undergraduate Students Only"]})
@@ -157,7 +161,7 @@ def test_reveals_bug_mlh_undergraduate_only_also_gets_grad_level():
 # --- 6. HackerEarth stores an old time-zone name ------------------------------------------------
 
 
-def test_reveals_bug_hackerearth_keeps_a_legacy_zone_name():
+def test_hackerearth_stores_the_current_zone_name():
     """8.1's rule (PLAN.md status, ``base._ZONE_RENAMES``): old names are stored
     under their current ones, because newer tz databases ship the old names
     only in an optional package, and ``Hackathon`` refuses a zone the machine
@@ -171,7 +175,7 @@ def test_reveals_bug_hackerearth_keeps_a_legacy_zone_name():
 # --- 7. HackerEarth with no hackathon this week reads as a broken source ---------------------------
 
 
-def test_reveals_bug_hackerearth_without_a_hackathon_today_raises_a_broken_source_alert(tmp_path):
+def test_hackerearth_without_a_hackathon_today_raises_no_alert(tmp_path):
     """HackerEarth's feed is mostly hiring challenges and holds "usually one or
     two" hackathons (hackerearth.py; the recording has 1 of 3). When it has
     none, the feed is fine but the connector yields nothing, the run records
@@ -192,7 +196,7 @@ def test_reveals_bug_hackerearth_without_a_hackathon_today_raises_a_broken_sourc
 # --- 8. an import accepts what the API refuses ----------------------------------------------------
 
 
-def test_reveals_bug_import_accepts_links_the_api_would_never_store(tmp_path):
+def test_import_refuses_links_the_api_would_never_store(tmp_path):
     """``_validate_listings`` says an import is "checked like logr add (a file
     anyone can edit could otherwise hold an http: link...)". It checks only the
     ``ListingFields`` subset; ``links`` (rendered as anchors on the detail page),

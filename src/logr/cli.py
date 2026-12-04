@@ -22,6 +22,7 @@ import signal
 import sqlite3
 import sys
 import threading
+from collections import ChainMap
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta, tzinfo
 from functools import cached_property
@@ -46,7 +47,7 @@ from logr import (
     userdata,
 )
 from logr.dedupe import Listing, group
-from logr.models import Hackathon, Kind, Links, Mode, Prize, Source, owner_key, to_utc, utcnow
+from logr.models import Hackathon, Kind, Links, Mode, Prize, Source, in_zone, owner_key, to_utc, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
 from logr.searches import (
     LOCAL_USER,
@@ -82,7 +83,7 @@ def _tz(name: str | None) -> tzinfo | None:
 def _fmt_dt(dt: datetime | None, tz: tzinfo | None, approx: bool = False) -> str:
     if dt is None:
         return "—"
-    s = dt.astimezone(tz).strftime("%d %b %Y %H:%M")
+    s = in_zone(dt, tz).strftime("%d %b %Y %H:%M")
     return f"~{s}" if approx else s
 
 
@@ -293,6 +294,8 @@ def cmd_sync(args: argparse.Namespace, ctx: Ctx) -> int:
             extra += f" · {r.enriched} detail pages" + (f" ({r.enrich_errors} failed)" if r.enrich_errors else "")
         if r.delisted:
             extra += f" · {r.delisted} delisted"
+        if r.skipped:
+            extra += f" · {r.skipped} unreadable (skipped)"
         print(f"  ✓ {r.source:<11} {r.fetched:>4} fetched · {res.created} new · {res.updated} updated{extra}")
         for uid, f, old, new in res.date_changes:
             print(f"      ↳ {uid}: {f} {old or '—'} → {new or '—'}")
@@ -347,13 +350,14 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
     rows = select(ctx.store.all(f.sources, include_delisted=f.include_closed), now=now,
                   merge=not args.no_merge, filter=f)
     # Phase 8.4: plus the ones you added by hand, each by itself
-    rows += select_listings([Listing(h) for h in ctx.store.owned(owner_key(LOCAL_USER))], now=now, filter=f)
+    own = ctx.store.owned_with_first_seen(owner_key(LOCAL_USER))
+    rows += select_listings([Listing(h) for h, _ in own], now=now, filter=f)
     rows.sort(key=lambda lst: _sort_key(lst.primary, now))
     # Phase 8.2-8.3: hidden listings, the order, new since the last visit, the profile
     prefs = ctx.prefs.all()
     if not args.include_hidden:
         rows = discovery.without_hidden(rows, discovery.NotInterested(ctx.store.db).uids())
-    first_seen = ctx.store.first_seen()
+    first_seen = ChainMap({h.uid: seen for h, seen in own}, ctx.store.first_seen())  # your own count too
     rows = discovery.sort_listings(rows, args.sort, now, first_seen)
     since = discovery.last_visit(prefs)
     new = {id(lst) for lst in rows if discovery.is_new(lst, first_seen, since)}

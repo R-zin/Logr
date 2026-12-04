@@ -18,7 +18,7 @@ from typing import Literal
 
 from logr import limits, migrations
 from logr.dedupe import Listing
-from logr.models import Eligibility, Level, Money
+from logr.models import Eligibility, Level, Money, to_utc
 from logr.searches import LOCAL_USER, Preferences, norm_country, prize_usd
 
 # --- the profile ------------------------------------------------------------------
@@ -62,7 +62,7 @@ def parse_when(value: str) -> datetime:
     dt = datetime.fromisoformat(value.strip())
     if dt.tzinfo is None:
         raise ValueError(f"{value!r} has no timezone; use e.g. 2026-12-01T10:00:00Z")
-    return dt.astimezone(UTC)
+    return to_utc(dt, repr(value))  # ValueError, not OverflowError, near either end of the calendar
 
 
 def iso_z(dt: datetime) -> str:

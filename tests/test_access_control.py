@@ -205,6 +205,8 @@ ROUTES: dict[tuple[str, str], Route] = {
         Call("POST", "/api/suggestions", {"listing": _listing(f"{o.name} suggests more")}),
         Call("POST", "/api/suggestions", {"uid": o.manual_uid})], ok=201),
     ("GET", "/api/suggestions"): Route(PER_USER, _one("GET", "/api/suggestions")),
+    ("DELETE", "/api/suggestions/{suggestion_id}/credit"): Route(OWNED, lambda o: [
+        Call("DELETE", f"/api/suggestions/{o.suggestion_id}/credit")]),
     # admin: the Owner is the user whose suggestion is reviewed
     ("GET", "/api/admin/suggestions"): Route(ADMIN, lambda o: [
         Call("GET", "/api/admin/suggestions"), Call("GET", "/api/admin/suggestions", params={"status": "all"})]),

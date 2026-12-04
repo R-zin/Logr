@@ -399,7 +399,7 @@ def test_hackerearth_keeps_only_hackathons():
     # submissions close when the hackathon ends
     assert h.submission_deadline == h.ends_at and h.approx_fields == ["submission_deadline"]
     assert h.registration_closes_at is None
-    assert h.event_tz == "Canada/Pacific"
+    assert h.event_tz == "America/Vancouver"  # stored by its current name (was "Canada/Pacific")
     assert h.mode is Mode.UNKNOWN and h.place is None
     assert h.image_url.startswith("https://media.hackerearth.com/")
 

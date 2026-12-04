@@ -129,8 +129,9 @@ Filters, eligibility badges, sorting, "new since last visit" and "not interested
 - `kind` (repeatable): `hackathon`, `ideathon`, `quiz`, `case_study` or `other` (`Filter.kinds`). A listing that doesn't say doesn't match.
 - `country`: a two-letter ISO code, any case (`Filter.country`). Matches a listing held there (`place.country_code`), or open only to people from a list of countries that includes it (`eligibility.countries`). An online event open to everyone isn't in any country. A bad code → 400.
 - `open_to`: `student`, `professional` or `high_school` (`Filter.open_to`). Leaves out only listings whose eligibility says that group can't take part (`levels`, and `students_only` for professionals); a listing that says nothing counts as possibly open.
-- `include_invite_only=true`: invite-only listings are left out of every list unless this is set (`Filter.include_invite_only`). They still open by uid, and a user who tracks one still sees it in `GET /api/tracked`.
-- `sort`: also `newest` (most recently first seen by Logr), `starts` (not started yet, soonest first; then under way, most recently started first; then no start date) and `participants` (most registered first). Unknown values go last; ties keep the deadline order, whose own ties go by uid, so pages never shuffle.
+- `include_invite_only=true`: invite-only listings are left out of every list unless this is set (`Filter.include_invite_only`). They still open by uid, and a user who tracks one still sees it in `GET /api/tracked`. A merged group is invite-only if any of its copies is.
+- Merged groups: the filters, badges and fields of a group's primary use the facts its twins state when the primary doesn't (`dedupe.FILLED_FROM_TWINS`: kind, eligibility, entry fee, place, event zone, prizes, application, links, winners, participants), so a Luma primary of a free Unstop event matches `free=true`. The stored records are unchanged.
+- `sort`: also `newest` (most recently first seen by Logr; a hackathon you added by hand counts from when you added it), `starts` (not started yet, soonest first; then under way, most recently started first; then no start date) and `participants` (most registered first). Unknown values go last; ties keep the deadline order, whose own ties go by uid, so pages never shuffle.
 - `include_hidden=true`: also return listings the user marked "not interested" (with `"hidden": true`).
 - `new_since` (ISO-8601 with a zone): measure `new` from this time instead of the user's `discover_seen_at`. The dashboard sends the marker it got at the start of a visit, so "new" stays put while you browse. A bad time → 400.
 - `new_only=true`: only listings that are new.
@@ -177,13 +178,13 @@ Hiding one copy hides the hackathon's whole merged group, in `GET /api/hackathon
  "user_id": "github:123", "user": {"provider": "github", "login": "...", "name": "...", "avatar_url": null, "created_at": "..."},
  "tables": {"tracked": [{"uid": "devfolio:x", "status": "registered", "added_at": "...", "updated_at": "...", "notes": "", "repo_url": null}],
             "tracked_status_history": [...], "tracked_team": [...], "tracked_checklist": [...],
-            "saved_searches": [...], "preferences": [...]},
+            "saved_searches": [...], "preferences": [...], "not_interested": [{"uid": "devpost:x", "at": "..."}]},
  "email_addresses": [{"address": "you@example.com", "confirmed_at": "...", "bounced_at": null}],
  "hackathons": [{"uid": "manual:…", "source": "manual", "source_id": "…", "title": "...", "url": "https://...", ...}],
  "suggestions": [{"id": 3, "listing": ListingIn, "credit": true, "status": "approved", "created_at": "...", "reviewed_at": "...", "reason": null, "uid": "community:3"}]}
 ```
 
-Rows are the table's columns without `user_id` and autoincrement `id`, in their original order. Not exported: the calendar-feed token (a credential; make a new one after importing) and notification bookkeeping. `email_addresses` is for the user to read and isn't imported: an address is confirmed again on the new server. `hackathons` (Phase 8.4) are the ones the user added by hand, without `owner`: import gives them to the importing user (checked like `POST /api/hackathons`, at most `MANUAL_MAX`, under a new uid if theirs is already taken) and tracking rows follow the new uid; a tracking row naming a hackathon added by hand that isn't in the file is refused. `suggestions` are for the user to read and aren't imported. Import validates the format version, table and column names and statuses, and writes everything in one transaction or nothing.
+Rows are the table's columns without `user_id` and autoincrement `id`, in their original order. Not exported: the calendar-feed token (a credential; make a new one after importing) and notification bookkeeping. `email_addresses` is for the user to read and isn't imported: an address is confirmed again on the new server. `hackathons` (Phase 8.4) are the ones the user added by hand, without `owner`: import gives them to the importing user, rebuilt from the fields `POST /api/hackathons` takes and checked the same way (at most `MANUAL_MAX`, under a new uid if theirs is already taken; a listing that sets any other field, such as `links`, `rounds` or `suggested_by`, or a `source_id` Logr wouldn't have made, is refused), and tracking rows follow the new uid; a tracking row naming a hackathon added by hand that isn't in the file is refused. `not_interested` (hidden listings, Phase 8.3) keeps only listings that exist on this server and the importer may see (at most `NOT_INTERESTED_MAX`; each needs a time). `suggestions` are for the user to read and aren't imported. Import validates the format version, table and column names and statuses, and every preference as `PUT /api/prefs/{key}` would (the profile and `discover_seen_at` included), and writes everything in one transaction or nothing; `replace` first deletes the user's rows in every table above, hidden listings included.
 
 ## Admin (Phase 7)
 Admins only (`LOGR_ADMINS`; 401 signed out, 403 otherwise).
@@ -222,10 +223,13 @@ The CLI has the same commands: `logr add TITLE URL [--closes … --due … --mod
 
 | Method & path | Body | Response |
 |---|---|---|
-| `POST /api/suggestions` | `{"listing": ListingIn}` or `{"uid": "<one you added by hand>"}` (exactly one), `"credit"?: bool (true)` | 201 `Suggestion`. 400 past `SUGGESTIONS_PENDING_MAX` (10) waiting for review, or `SUGGESTIONS_DAY_MAX` (20) in any 24 hours; 404 for a uid that isn't yours. |
+| `POST /api/suggestions` | `{"listing": ListingIn}` or `{"uid": "<one you added by hand>"}` (exactly one), `"credit"?: bool (false)` | 201 `Suggestion`. 400 past `SUGGESTIONS_PENDING_MAX` (10) waiting for review, or `SUGGESTIONS_DAY_MAX` (20) in any 24 hours, and for `"credit": true` from an account other than GitHub; 404 for a uid that isn't yours. |
 | `GET /api/suggestions` | — | `{"suggestions": [Suggestion]}`, your own only, newest first |
+| `DELETE /api/suggestions/{id}/credit` | — | 200 `Suggestion` with `"credit": false`; once approved, its public listing no longer shows who suggested it (the catalog version moves). 404 for a suggestion that isn't yours. |
 
-`Suggestion` is `{"id", "listing": ListingIn, "credit", "status": "pending"|"approved"|"rejected", "created_at", "reviewed_at", "reason", "uid"}`: `reason` says why it was rejected or taken down, and `uid` is the public listing once approved. There is no withdraw route: a suggestion stays until the account is deleted.
+`Suggestion` is `{"id", "listing": ListingIn, "credit", "status": "pending"|"approved"|"rejected", "created_at", "reviewed_at", "reason", "uid"}`: `reason` says why it was rejected or taken down, and `uid` is the public listing once approved. There is no route to withdraw the suggestion itself: it stays until the account is deleted.
+
+**Credit.** A listing shows who suggested it (`suggested_by`) only if they asked (`credit`, off by default) and only as a GitHub login. A Google account's login is its email address, so a Google (or local) account can't ask for credit (400), and an approval never publishes anything from one. `Hackathon.suggested_by` itself keeps only a value shaped like a GitHub login.
 
 **Review** (admins only; 401 signed out, 403 otherwise).
 
@@ -233,7 +237,7 @@ The CLI has the same commands: `logr add TITLE URL [--closes … --due … --mod
 |---|---|---|
 | `GET /api/admin/suggestions?status=pending\|approved\|rejected\|all` | — | `{"suggestions": [AdminSuggestion]}` (default `pending`; pending ones oldest first, reviewed ones latest decision first, `all` newest first) |
 | `PUT /api/admin/suggestions/{id}` | `ListingIn` | `AdminSuggestion` with the corrected listing; 409 once reviewed |
-| `POST /api/admin/suggestions/{id}/approve` | — | `AdminSuggestion`. Adds a public `source: "community"` listing (uid `community:{id}`, `suggested_by` = the suggester's login if they asked for credit) in the same transaction as the decision, so the catalog version moves. 409 once reviewed, 404 unknown. |
+| `POST /api/admin/suggestions/{id}/approve` | — | `AdminSuggestion`. Adds a public `source: "community"` listing (uid `community:{id}`, `suggested_by` = the suggester's GitHub login if they asked for credit) in the same transaction as the decision, so the catalog version moves. 409 once reviewed, 404 unknown. |
 | `POST /api/admin/suggestions/{id}/reject` | `{"reason": str 1–500}` | `AdminSuggestion`; the suggester sees the reason. 409 once reviewed. |
 | `POST /api/admin/hackathons/{uid}/take-down` | `{"reason"?: str ≤500}` | 204: deletes a community listing and its date history (trackers keep their rows; the listing just no longer shows), and marks its suggestion rejected with "Taken down: reason". 404 for any other listing. |
 
