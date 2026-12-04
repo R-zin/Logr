@@ -243,3 +243,22 @@ def test_the_api_docs_page_allows_its_own_inline_script_only(tmp_path):
     assert d["default-src"] == ["'none'"] and d["frame-ancestors"] == ["'none'"]
     assert sorted(d["script-src"]) == sorted(["https://cdn.jsdelivr.net", *(f"'{sha(s)}'" for s in inline)])
     assert "'unsafe-inline'" not in r.headers["content-security-policy"]
+
+
+def test_api_docs_page_is_off_on_a_hosted_server_unless_asked(tmp_path, monkeypatch):
+    # /api/docs runs Swagger UI's scripts from a CDN on the API's own origin: fine on
+    # your own machine, not on a server where people are signed in.
+    monkeypatch.delenv("LOGR_API_DOCS", raising=False)
+    Store(tmp_path / "o.db").close()
+    oauth = lambda **kw: TestClient(create_app(tmp_path / "o.db", auth=AuthConfig.from_env(oauth_env()), **kw))  # noqa: E731
+    assert oauth().get("/api/docs").status_code == 404
+    assert oauth().get("/api/openapi.json").status_code == 200  # the schema is plain JSON: kept
+    assert oauth(api_docs=True).get("/api/docs").status_code == 200
+    monkeypatch.setenv("LOGR_API_DOCS", "on")
+    assert oauth().get("/api/docs").status_code == 200
+    assert TestClient(_local(tmp_path)).get("/api/docs").status_code == 200  # local mode: on
+    monkeypatch.setenv("LOGR_API_DOCS", "off")
+    assert TestClient(_local(tmp_path)).get("/api/docs").status_code == 404
+    monkeypatch.setenv("LOGR_API_DOCS", "maybe")
+    with pytest.raises(ValueError, match="LOGR_API_DOCS"):
+        _local(tmp_path)

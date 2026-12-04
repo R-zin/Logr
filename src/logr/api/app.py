@@ -42,15 +42,17 @@ def create_app(
     auth: AuthConfig | None = None,
     static_dir: str | Path | None = None,
     notifier: NotifierConfig | None = None,
+    api_docs: bool | None = None,
 ) -> FastAPI:
     config = auth if auth is not None else AuthConfig.from_env()
+    docs = api_docs if api_docs is not None else api_docs_enabled(config)
     notifier_config = notifier if notifier is not None else NotifierConfig.from_env()
     # Phase 7.4-7.5: bad LOGR_SOURCES or operator details stop the server here (ValueError)
     enabled_sources()
     site_config = site.SiteConfig.from_env()
     # CSRF is an app-wide dependency so it covers every router, auth's included.
-    app = FastAPI(title="Logr", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json",
-                  dependencies=[Depends(csrf)])
+    app = FastAPI(title="Logr", docs_url="/api/docs" if docs else None, redoc_url=None,
+                  openapi_url="/api/openapi.json", dependencies=[Depends(csrf)])
     app.state.db_path = str(db_path)
     app.state.auth = config
     app.state.notifier = notifier_config
@@ -105,6 +107,20 @@ def log_config() -> dict[str, Any]:
     cfg.setdefault("filters", {})["redact_secrets"] = {"()": RedactSecrets}
     cfg["handlers"]["access"]["filters"] = ["redact_secrets"]
     return cfg
+
+
+def api_docs_enabled(config: AuthConfig, env: dict[str, str] | None = None) -> bool:
+    """Serve the interactive docs page (``/api/docs``)? ``LOGR_API_DOCS=on|off``;
+    by default on in local mode only. The page runs Swagger UI's scripts from a
+    CDN on the API's own origin, which a server where people sign in shouldn't
+    do unless its operator asks. ``/api/openapi.json`` (plain JSON) stays."""
+    env = env if env is not None else dict(os.environ)
+    value = (env.get("LOGR_API_DOCS") or "").strip().lower()
+    if value in ("on", "off"):
+        return value == "on"
+    if value:
+        raise ValueError(f"LOGR_API_DOCS must be on or off, not {value!r}")
+    return config.mode == "local"
 
 
 def trusted_proxies(env: dict[str, str] | None = None) -> str:

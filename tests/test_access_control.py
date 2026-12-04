@@ -276,7 +276,8 @@ def template(tmp_path_factory) -> Template:
         s.db.commit()
         tokens[login] = accounts.start_session(s.db, user_id, f"{login}'s browser")
     s.close()
-    app = create_app(db, auth=AuthConfig.from_env(ENV), static_dir=static)
+    # docs on, so their routes are checked too
+    app = create_app(db, auth=AuthConfig.from_env(ENV), static_dir=static, api_docs=True)
     clients = {login: TestClient(app, cookies={SESSION_COOKIE: t}) for login, t in tokens.items()}
     invite = _ok(clients["root"].post("/api/admin/invites", headers=CSRF, json={"note": "for dave"}), 201)
     owners = {}
@@ -338,7 +339,8 @@ def world(template: Template, tmp_path, monkeypatch) -> World:
 
     monkeypatch.setattr(notify.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler)))
     monkeypatch.setattr(logr.sync, "sync", lambda *a, **kw: [])  # the admin's sync runs nothing
-    app = create_app(db, auth=AuthConfig.from_env(ENV), static_dir=template.static)
+    # docs on, so their routes are checked too
+    app = create_app(db, auth=AuthConfig.from_env(ENV), static_dir=template.static, api_docs=True)
 
     def client(login: str | None) -> TestClient:
         cookies = {SESSION_COOKIE: template.tokens[login]} if login else None

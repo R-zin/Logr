@@ -193,7 +193,7 @@ Every response carries these headers (`logr.api.security`): the API, the calenda
   - **Page not in the manifest:** that page allows no inline script either, with its own warning.
   - **Untrusted entries:** an entry that isn't a plain `sha256-…` hash is ignored.
   - **Inline styles:** a `<style>` element or a `style=""` attribute in a page is allowed by its hash too (attributes need `'unsafe-hashes'`), and the build prints a warning. A class is better: the dashboard has none today.
-- **`/api/docs`:** Swagger UI's script and styles come from `https://cdn.jsdelivr.net`, plus that page's own inline script by hash.
+- **`/api/docs`:** Swagger UI's script and styles come from `https://cdn.jsdelivr.net`, plus that page's own inline script by hash. The page is served only in local mode, or when `LOGR_API_DOCS=on`.
 - **The smoke test:** `web/scripts/smoke.mjs` fails if a page arrives without its policy, or if the browser blocks anything on it.
 
 **Cookies.** The session cookie is `HttpOnly; SameSite=Lax; Path=/`, and also `Secure` when `LOGR_BASE_URL` starts with `https://`.

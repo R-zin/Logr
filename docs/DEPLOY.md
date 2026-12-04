@@ -181,6 +181,7 @@ are preferences (`logr prefs set ...`, or the dashboard's Settings page).
 | `LOGR_LUMA_NEAR` | `;`-separated Luma places to search when syncing (overrides the `luma_near` pref). |
 | `LOGR_BASE_URL` | Public URL of the web server, e.g. `https://logr.example.org`. Used for the calendar feed URL (`logr feed-url`), dashboard links in reminders, confirmation links, and OAuth redirect URLs. Default `http://127.0.0.1:8000`. |
 | `LOGR_TRUSTED_PROXIES` | Comma-separated IPs or CIDRs of reverse proxies whose `X-Forwarded-For` is believed (e.g. `10.0.0.0/8`, or `*` only if nothing else can reach the server). Default `127.0.0.1,::1`. |
+| `LOGR_API_DOCS` | `on` or `off`: serve the interactive API docs page at `/api/docs`. Default on in local mode, off with `LOGR_AUTH=oauth`, because the page runs Swagger UI's scripts from a CDN on the same origin as signed-in users. `/api/openapi.json` is always served. |
 
 ### Email (SMTP)
 

@@ -536,7 +536,10 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
     report = PassReport()
     outbox = Outbox(store.db)
     Tracker(store.db)  # make sure the tracking tables exist
-    users = [r[0] for r in store.db.execute("SELECT DISTINCT user_id FROM tracked ORDER BY user_id")]
+    # A disabled account (accounts.set_disabled) gets nothing; local mode's user has no users row.
+    users = [r[0] for r in store.db.execute(
+        "SELECT DISTINCT t.user_id FROM tracked t LEFT JOIN users u ON u.id = t.user_id"
+        " WHERE u.disabled_at IS NULL ORDER BY t.user_id")]
     admin_set = list(dict.fromkeys(a for a in admins if a))
     users = list(dict.fromkeys([*users, *admin_set]))
     best = _best_map(store)

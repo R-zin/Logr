@@ -500,3 +500,22 @@ def test_export_shows_confirmed_addresses_but_import_does_not_confirm_them(tmp_p
     assert row["address"] == "ada@example.com" and row["confirmed_at"] and "token_hash" not in row
     userdata.import_user(b.db, data, "github:9")
     assert emailconfirm.state(b.db, "github:9", "ada@example.com") == "unconfirmed"
+
+
+def test_reveals_bug_a_disabled_account_still_gets_reminders(tmp_path):
+    from logr import accounts
+    from logr.searches import Preferences
+    s = Store(tmp_path / "d.db")
+    s.upsert_many([soon()])
+    s.db.execute("INSERT INTO users (id, provider, login, name, created_at)"
+                 " VALUES ('github:7','github','ada','Ada','2026-01-01')")
+    s.db.commit()
+    Tracker(s.db, "github:7").track("devpost:a")
+    Preferences(s.db, "github:7").set("notify_discord_webhook", "https://discord.com/api/webhooks/12345/" + "a" * 30)
+    accounts.set_disabled(s.db, "github:7", True)
+    sink = Sink()
+    rep = notify.run_pass(s, NOW, notify.NotifierConfig(), channel_factory=sink.factory)
+    assert sink.sent == [] and rep.users == 0
+    accounts.set_disabled(s.db, "github:7", False)  # enabled again: reminders resume
+    notify.run_pass(s, NOW + timedelta(minutes=1), notify.NotifierConfig(), channel_factory=sink.factory)
+    assert [c for c, _ in sink.sent] == ["discord"]
