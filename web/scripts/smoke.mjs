@@ -55,6 +55,8 @@ await check("calendar", "/calendar/", (t) => /Mon|Tue/.test(t));
 await check("saved searches", "/searches/", (t) => t.length > 0);
 await check("settings", "/settings/", (t) => /sync|timezone/i.test(t) && /Download your data/.test(t));
 await check("admin", "/admin/", (t) => /Admin/.test(t) && /Sync/.test(t));
+await check("add a hackathon", "/add/", (t) => /Only me/.test(t) && /Added by you/.test(t) && /Your suggestions/.test(t));
+await check("suggestion review", "/admin/suggestions/", (t) => /Suggested hackathons/.test(t) && /Waiting/.test(t));
 await check("refused sign-in notice", "/?login_error=invite_required&no_prefs=1",
   (t) => /invite-only/.test(t) && !page.url().includes("login_error"));
 await check("email confirmation, bad link", "/confirm-email/?token=not-a-real-token", async (t) => {
