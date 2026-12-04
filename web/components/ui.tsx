@@ -232,8 +232,7 @@ export function Approx({ label = "Approximate: the source doesn't publish the ex
     <abbr
       title={label}
       aria-label="approximately"
-      className="cursor-help font-semibold text-warm no-underline decoration-dotted"
-      style={{ textDecoration: "none" }}
+      className="cursor-help font-semibold text-warm no-underline decoration-dotted [text-decoration:none]"
     >
       ~
     </abbr>

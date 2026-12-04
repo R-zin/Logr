@@ -1,7 +1,8 @@
 // End-to-end smoke test against a running `logr serve` (real API + built dashboard).
 // Usage: node scripts/smoke.mjs [base-url=http://127.0.0.1:8000]
-// Read-only: it loads every page and checks for content, console errors and
-// failed /api calls. It does not change any data.
+// Read-only: it loads every page and checks for content, console errors,
+// failed /api calls and the Content Security Policy (each page must carry one,
+// and nothing on it may be blocked). It does not change any data.
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
 
@@ -13,7 +14,16 @@ const problems = [];
 // "status path" of an error response a check provokes on purpose
 let expected = null;
 const isExpected = (status, url) => expected === `${status} ${new URL(url).pathname}`;
+// Anything the page's CSP blocks fails the run: the browser reports it in the
+// console ("Refused to ...") and as a securitypolicyviolation event.
+await page.exposeBinding("__logrCspViolation", (_source, v) => problems.push("CSP violation: " + v));
+await page.addInitScript(() => {
+  document.addEventListener("securitypolicyviolation", (e) => {
+    window.__logrCspViolation(`${e.effectiveDirective} blocked ${e.blockedURI || "inline"} on ${location.pathname}`);
+  });
+});
 page.on("console", (m) => {
+  if (/Refused to|Content Security Policy/i.test(m.text())) problems.push("CSP console: " + m.text());
   if (m.type() !== "error") return;
   const at = m.location()?.url;
   const status = Number(/status of (\d{3})/.exec(m.text())?.[1]);
@@ -26,7 +36,10 @@ page.on("response", (r) => {
 let failed = 0;
 async function check(name, path, test) {
   try {
-    await page.goto(B + path);
+    const res = await page.goto(B + path);
+    const csp = res?.headers()["content-security-policy"] ?? "";
+    if (!/script-src 'self' 'sha256-/.test(csp) || !/frame-ancestors 'none'/.test(csp))
+      throw new Error(`no per-page CSP with script hashes (got ${JSON.stringify(csp)})`);
     await page.waitForLoadState("networkidle");
     const text = await page.locator("main").innerText();
     if (!(await test(text))) throw new Error("expected content missing");

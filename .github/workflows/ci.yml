@@ -132,3 +132,50 @@ jobs:
       - name: Server logs
         if: always()
         run: cat serve.log oauth.log 2>/dev/null || true
+
+  zap:
+    # OWASP ZAP baseline (passive) scan of the real server and dashboard. Fails on any
+    # High-risk alert unless .zap/rules.tsv ignores that rule with a reason
+    # (scripts/zap_check.py reads the JSON report). Not run locally: needs Docker.
+    name: Security scan (OWASP ZAP baseline)
+    runs-on: ubuntu-latest
+    needs: web
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-out
+          path: web/out
+      - name: Install server
+        run: pip install -e '.[web]'
+      - name: Seed a demo database from the test fixtures
+        run: python scripts/seed_demo.py demo.db
+      - name: Start logr serve
+        run: |
+          test -f web/out/csp.json || { echo "web/out has no csp.json: the build's CSP manifest is missing"; exit 1; }
+          logr --db demo.db serve --port 8000 --static web/out > serve.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8000/api/health > /dev/null && exit 0; sleep 0.5; done
+          cat serve.log; exit 1
+      - name: ZAP baseline scan
+        run: |
+          # The image runs as user "zap" (uid 1000); the runner's checkout belongs to
+          # another uid, so give it a directory it can write its reports to.
+          mkdir -p zap && cp .zap/rules.tsv zap/ && chmod -R a+rwX zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:2.17.1 \
+            zap-baseline.py -t http://127.0.0.1:8000/ -c rules.tsv -J report.json -r report.html -I -T 10
+      - name: Fail on High-risk findings
+        run: python scripts/zap_check.py zap/report.json .zap/rules.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report
+          path: zap/
+          retention-days: 7
+      - name: Server log
+        if: always()
+        run: cat serve.log 2>/dev/null || true

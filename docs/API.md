@@ -137,7 +137,7 @@ Admins only (`LOGR_ADMINS`; 401 signed out, 403 otherwise).
 | Method & path | Body | Response |
 |---|---|---|
 | `GET /api/admin/users` | — | `{"users": [{"id", "provider", "login", "name", "created_at", "last_login_at", "disabled_at", "is_admin", "tracked": int, "sessions": int}]}` |
-| `POST /api/admin/users/{id}/disable` | — | The user, now with `disabled_at`. Ends all their sessions; their sign-ins are refused until enabled. Data is kept. 400 for yourself or a `LOGR_ADMINS` admin; 404 unknown. |
+| `POST /api/admin/users/{id}/disable` | — | The user, now with `disabled_at`. Ends all their sessions and stops their calendar feed (404, as for an unknown token); their sign-ins are refused until enabled, which brings the same feed URL back. Data is kept. 400 for yourself or a `LOGR_ADMINS` admin; 404 unknown. |
 | `POST /api/admin/users/{id}/enable` | — | The user, `disabled_at` null |
 | `GET /api/admin/invites` | — | `{"invites": [{"id", "note", "created_by", "created_at", "expires_at", "used_by", "used_at", "status": "open"\|"used"\|"expired"}]}` (no codes) |
 | `POST /api/admin/invites` | `{"note"?: str ≤200, "days"?: 1–90 (14)}` | 201 `{"invite": Invite, "code": str, "url": "<base>/?invite=<code>"}`. The code is single-use and is shown only here: the server keeps its hash. |
@@ -169,3 +169,40 @@ Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
 **Turned-off sources (`LOGR_SOURCES`).** The filter is one function, `logr.store.source_enabled` (`Store.is_enabled`); `Store.all()` applies it in SQL, so every list built from it (`GET /api/hackathons`, `GET /api/calendar?scope=all`, the CLI's `list` and `search`) leaves the source out. Cross-source merging runs after the filter: a hackathon listed on a turned-off source and an enabled one shows only the enabled listing, and one listed only on turned-off sources disappears. `GET /api/hackathons/{uid}` and `POST /api/track` return 404 for a turned-off source's listing unless the user already tracks it; tracked ones stay visible to that user, with their reminders and calendar feed. `GET /api/sync/status`, `GET /api/health` and the admins' sync alerts leave turned-off sources out, so they never count as stale.
 
 **Images.** `image_url` is null unless the listing's source allows hotlinking its images (`Connector.images_allowed`, off for every source until the source agrees; see `docs/SOURCES.md`). The dashboard doesn't show listing images today.
+
+## Security headers (Phase 7.3)
+Every response carries these headers (`logr.api.security`): the API, the calendar feed, dashboard pages and files, redirects, errors and 429s.
+
+| Header | Value | Why |
+|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | A response is only ever read as the type it says it is. |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | Another site never sees more of a Logr URL than its origin, so a token in a URL (the calendar feed, an email confirmation link) stays on Logr. |
+| `Permissions-Policy` | `accelerometer=(), autoplay=(), camera=(), …, usb=(), xr-spatial-tracking=()` | Turns off 20 browser features Logr doesn't use. Clipboard writes stay allowed for the Copy buttons. |
+| `Cross-Origin-Opener-Policy` | `same-origin` | Another site that opens Logr in a window gets no handle on it. |
+| `X-Frame-Options` | `DENY` | No site may frame Logr; for old browsers, alongside CSP `frame-ancestors 'none'`. |
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` | Sent only when the request came over HTTPS: directly, or with `X-Forwarded-Proto: https` from a proxy in `LOGR_TRUSTED_PROXIES`. Never sent over plain http. |
+| `Content-Security-Policy` | see below | |
+
+**Content Security Policy.**
+- **API responses, the calendar feed, static files, redirects and errors:** `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`. They load nothing and can't be framed.
+- **Dashboard pages:** `default-src 'self'; script-src 'self' 'sha256-…'; style-src 'self'; img-src 'self' https://avatars.githubusercontent.com https://lh3.googleusercontent.com; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`.
+  - The `sha256-…` sources are that page's inline scripts (the static export's hydration data, which differs per page) and nothing else.
+  - The image hosts are GitHub's and Google's profile pictures in the navigation. A picture from any other host isn't shown.
+- **Where the hashes come from:** `npm run build` runs `web/scripts/csp-manifest.mjs` after `next build`. It writes `web/out/csp.json`, a map from each page's file to its hashes, and `logr serve` reads that file at start-up.
+  - **Missing manifest:** if the file is missing or unreadable (an old build, or `next build` run on its own), pages allow no inline script, so the dashboard won't start. The server logs a warning once, saying to rebuild.
+  - **Page not in the manifest:** that page allows no inline script either, with its own warning.
+  - **Untrusted entries:** an entry that isn't a plain `sha256-…` hash is ignored.
+  - **Inline styles:** a `<style>` element or a `style=""` attribute in a page is allowed by its hash too (attributes need `'unsafe-hashes'`), and the build prints a warning. A class is better: the dashboard has none today.
+- **`/api/docs`:** Swagger UI's script and styles come from `https://cdn.jsdelivr.net`, plus that page's own inline script by hash.
+- **The smoke test:** `web/scripts/smoke.mjs` fails if a page arrives without its policy, or if the browser blocks anything on it.
+
+**Cookies.** The session cookie is `HttpOnly; SameSite=Lax; Path=/`, and also `Secure` when `LOGR_BASE_URL` starts with `https://`.
+
+**Who may call what.** `tests/test_access_control.py` lists every route with who may call it: public, per-user, admin, the sign-in flow, a token in the request, docs or the dashboard. A new route fails that test until it is added to the list. For a per-user route:
+- someone signed out gets 401;
+- another user who names your hackathon, to-do, teammate, saved search or session gets 404, not 403, so its existence isn't revealed, and your data doesn't change;
+- nothing another user can read contains your data.
+
+On admin routes, other users get 403 and someone signed out gets 401. Every POST, PUT, PATCH and DELETE without `X-Requested-With: logr` gets 403.
+
+**The ZAP scan.** CI runs an OWASP ZAP baseline scan (the `zap` job) against `logr serve` on a demo database. The job fails on any High-risk alert. The only exceptions are rules that `.zap/rules.tsv` ignores, each with a comment saying why.

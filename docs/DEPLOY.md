@@ -298,3 +298,32 @@ schedule (often every few hours), so the reminders are the timely channel.
   it's confirmed again. One user gets at most 100 messages in 24 hours (the
   rest waits for the next passes). Discord webhooks must be on discord.com.
   Size and rate limits are listed in `docs/API.md`.
+
+### Security headers and HTTPS
+
+Logr sends its security headers itself (listed under "Security headers" in
+`docs/API.md`). There are two things to get right when you deploy it.
+
+- **HSTS needs HTTPS through your proxy.**
+  - Logr sends `Strict-Transport-Security` only on requests that arrived over
+    HTTPS, never over plain http.
+  - Behind a reverse proxy that ends TLS (Caddy, nginx), Logr sees plain http,
+    so the proxy must send `X-Forwarded-Proto: https`. Caddy does this by
+    default.
+  - Logr believes that header only from `LOGR_TRUSTED_PROXIES` (default: the
+    same machine). If the proxy runs on another host or container, set it to
+    the proxy's address, or HSTS (and the right client address) won't reach
+    users.
+  - Set `LOGR_BASE_URL` to the `https://` address too: that's what makes the
+    session cookie `Secure`.
+  - HSTS tells browsers to use HTTPS on the domain and every subdomain for a
+    year, so serve all of them over HTTPS before going live.
+- **The dashboard's Content Security Policy comes from the web build.**
+  - `npm run build` (in `web/`) writes `web/out/csp.json`: the hashes of each
+    page's inline scripts. `logr serve` reads it at start-up.
+  - Deploy the whole `web/out` directory from one build, and restart
+    `logr serve` after replacing it.
+  - Running `next build` by itself, or copying pages from another build, leaves
+    pages whose scripts aren't in the manifest. The browser blocks them, the
+    dashboard stays blank, and the log says "rebuild the dashboard with `npm
+    run build`".
