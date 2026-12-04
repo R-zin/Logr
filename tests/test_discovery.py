@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from logr import discovery, limits, tracking
+from logr import discovery, limits, searches, tracking
 from logr import store as store_mod
 from logr.cli import select_listings
 from logr.dedupe import Listing
@@ -64,6 +64,32 @@ def test_country_is_where_it_happens_or_whom_it_is_restricted_to():
     assert not f.matches(hk("e"), NOW), "nothing known about the country"
 
 
+def test_region_also_reads_the_structured_place():
+    sf = hk("sf", place=Place(city="San Francisco", region="California", country_code="US"))  # no location text
+    assert Filter(region="san francisco").matches(sf, NOW)
+    assert Filter(region="California").matches(sf, NOW)
+    assert Filter(region="us").matches(sf, NOW), "a region that is a country code matches the place's country"
+    assert not Filter(region="texas").matches(sf, NOW)
+    assert not Filter(region="in").matches(sf, NOW)
+    assert Filter(region="bengaluru").matches(hk("blr", place=Place(city="Bangalore", country_code="IN")), NOW)
+    assert Filter(region="bengaluru").matches(hk("t", location="Bangalore, Karnataka"), NOW)  # the text, as before
+    assert not Filter(region="pune").matches(hk("o", mode=Mode.ONLINE), NOW)
+
+
+def test_country_names_go_through_one_hook(monkeypatch):
+    """``searches.country_code_of`` turns what someone typed into an ISO code:
+    two-letter codes today; the phase branch's ``logr.countries`` adds names
+    there at merge, and region and country both pick it up."""
+    sf = hk("sf", place=Place(city="San Francisco", country_code="US"))
+    assert not Filter(region="united states").matches(sf, NOW)
+    real = searches.country_code_of
+    monkeypatch.setattr(searches, "country_code_of",
+                        lambda text: "US" if text.strip().lower() == "united states" else real(text))
+    assert Filter(region="united states").matches(sf, NOW)
+    assert Filter.from_dict({"country": "United States"}).to_dict() == {"country": "US"}
+    assert searches.norm_country("united states") == "US"
+
+
 @pytest.mark.parametrize("who,elig,expected", [
     ("student", None, True),  # eligibility unknown: possibly open
     ("student", Eligibility(), True),
@@ -113,7 +139,7 @@ def test_merging_a_saved_search_with_the_new_criteria():
 
 
 @pytest.mark.parametrize("bad", [
-    {"free": "yes"}, {"kinds": ["hackathons"]}, {"kinds": "quiz"}, {"country": "India"}, {"country": 91},
+    {"free": "yes"}, {"kinds": ["hackathons"]}, {"kinds": "quiz"}, {"country": "Narnia"}, {"country": 91},
     {"open_to": "everyone"}, {"include_invite_only": 1},
 ])
 def test_bad_values_for_the_new_criteria_are_refused(bad):
@@ -137,7 +163,7 @@ def test_profile_values_are_checked_and_normalized(key, value, stored):
 
 
 @pytest.mark.parametrize("key,value", [
-    ("profile_student", "maybe"), ("profile_country", "India"), ("profile_country", "I1"),
+    ("profile_student", "maybe"), ("profile_country", "Narnia"), ("profile_country", "I1"),
     ("profile_age", "nineteen"), ("profile_age", "9"), ("profile_age", "101"), ("profile_age", "19.5"),
     ("skills", ", ".join(f"skill{i}" for i in range(limits.SKILLS_MAX + 1))),
     ("skills", "x" * (limits.SKILL_CHARS + 1)), ("skills", " , "),

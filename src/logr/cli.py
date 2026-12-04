@@ -1206,7 +1206,7 @@ def _add_filter_args(p: argparse.ArgumentParser, src_choices: list[str]) -> None
     p.add_argument("--search", "-q", help="text match on title/organizer/location/themes")
     p.add_argument("--all", "-a", action="store_true", help="include closed, past and delisted listings")
     p.add_argument("--theme", action="append", metavar="T", help="match any of these themes (repeatable)")
-    p.add_argument("--region", metavar="R", help="city/region in the location, e.g. bengaluru")
+    p.add_argument("--region", metavar="R", help="city or region (e.g. bengaluru), or a two-letter country code (e.g. us)")
     p.add_argument("--min-prize", type=float, metavar="USD", help="prize worth at least this many USD (approx.)")
     p.add_argument("--team-size", type=_positive_int, metavar="N", help="hackathons that allow a team of N")
     # Phase 8.2

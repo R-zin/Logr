@@ -19,7 +19,7 @@ from functools import lru_cache
 from typing import Any
 
 from logr import limits, migrations
-from logr.models import Eligibility, Hackathon, Kind, Level, Mode, Source
+from logr.models import Eligibility, Hackathon, Kind, Level, Mode, Place, Source
 
 LOCAL_USER = "local"
 
@@ -159,12 +159,17 @@ def _region_variants(region: str) -> frozenset[str]:
     return frozenset(variants)
 
 
-def region_matches(region: str, location: str | None) -> bool:
-    """Case-insensitive substring match of ``region`` in ``location``, also trying
-    every alias from CITY_ALIASES. ``location`` None → False."""
-    if location is None:
+def region_matches(region: str, location: str | None, place: Place | None = None) -> bool:
+    """Case-insensitive substring match of ``region`` in ``location`` or in the
+    structured ``place`` (city, region), also trying every alias from
+    CITY_ALIASES; or ``region`` names the place's country (``country_code_of``:
+    "us" matches San Francisco). Nothing known about where → False."""
+    if place is not None and place.country_code and country_code_of(region) == place.country_code:
+        return True
+    texts = [t for t in (location, *((place.city, place.region) if place is not None else ())) if t]
+    if not texts:
         return False
-    loc = _norm_place(location)
+    loc = _norm_place(" ; ".join(texts))
     reg = _norm_place(region)
     if not reg:
         return True
@@ -229,10 +234,21 @@ OPEN_TO_LABEL = {"student": "students", "professional": "professionals", "high_s
 _ISO2 = re.compile(r"[A-Z]{2}")
 
 
+def country_code_of(text: str) -> str | None:
+    """The ISO 3166-1 alpha-2 code ``text`` stands for, in capitals, or None.
+    The one place country input is read: ``norm_country`` (the country filter,
+    ``profile_country``) and ``region_matches`` both go through it. Today only
+    two-letter codes ("in" → "IN").
+    TODO(merge): also accept country names through ``logr.countries.country_code``
+    from the phase branch ("India" → "IN", "united states" → "US")."""
+    c = text.strip().upper() if isinstance(text, str) else ""
+    return c if _ISO2.fullmatch(c) else None
+
+
 def norm_country(code: str) -> str:
-    """An ISO 3166-1 alpha-2 code in capitals ("in" → "IN"); ValueError otherwise."""
-    c = code.strip().upper() if isinstance(code, str) else ""
-    if not _ISO2.fullmatch(c):
+    """``country_code_of(code)``; ValueError when it names no country."""
+    c = country_code_of(code)
+    if c is None:
         raise ValueError(f"country must be a two-letter ISO code like IN or US, not {code!r}")
     return c
 
@@ -271,8 +287,9 @@ class Filter:
     - sources / modes → membership
     - search → case-insensitive substring of title + organizer + location + themes
     - themes → ANY of them is a case-insensitive substring of ANY of ``h.themes``
-    - region → ``region_matches(region, h.location)`` (online listings have no
-      location, so they don't match a region)
+    - region → ``region_matches(region, h.location, h.place)``: the location text,
+      the place's city or region, or the place's country (online listings have
+      neither, so they don't match a region)
     - min_prize_usd → ``prize_usd(h.prize)`` is not None and >= value
     - team_size → fits ``[h.team_size_min or 1, h.team_size_max or ∞]``; unknown
       bounds don't exclude
@@ -330,7 +347,7 @@ class Filter:
         if self.themes:
             if not any(theme_matches(want, t) for want in self.themes for t in h.themes):
                 return False
-        if self.region and self.region.strip() and not region_matches(self.region, h.location):
+        if self.region and self.region.strip() and not region_matches(self.region, h.location, h.place):
             return False
         if self.min_prize_usd is not None:
             usd = prize_usd(h.prize)

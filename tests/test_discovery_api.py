@@ -105,7 +105,7 @@ def test_the_new_filters_through_the_api(client):
 
 
 @pytest.mark.parametrize("query,status", [
-    ("country=India", 400), ("open_to=everyone", 422), ("kind=hackathons", 422), ("sort=random", 422),
+    ("country=Narnia", 400), ("open_to=everyone", 422), ("kind=hackathons", 422), ("sort=random", 422),
     ("new_since=yesterday", 400),
 ])
 def test_bad_filter_values_are_refused(client, query, status):
@@ -118,7 +118,7 @@ def test_a_saved_search_keeps_the_new_filters(client):
     assert r.status_code == 200, r.text
     assert r.json()["description"] == "ideathon · country IN · open to students · free to enter"
     assert titles(client.get("/api/hackathons?saved=free-for-students")) == ["Saffron Ideathon"]
-    assert client.put("/api/searches/bad", headers=H, json={"filter": {"country": "India"}}).status_code == 400
+    assert client.put("/api/searches/bad", headers=H, json={"filter": {"country": "Narnia"}}).status_code == 400
 
 
 def test_invite_only_still_shows_by_uid_and_in_its_trackers_list(client):
@@ -154,7 +154,7 @@ def test_eligibility_warnings_follow_the_users_profile(client):
 
 
 @pytest.mark.parametrize("key,value", [("profile_student", "sometimes"), ("profile_age", "7"),
-                                       ("profile_country", "India"), ("skills", "x" * 41),
+                                       ("profile_country", "Narnia"), ("skills", "x" * 41),
                                        ("discover_seen_at", "last week")])
 def test_bad_profile_values_are_refused_by_the_api(client, key, value):
     r = client.put(f"/api/prefs/{key}", headers=H, json={"value": value})
@@ -398,7 +398,7 @@ def test_cli_filters_and_sorts(db, capsys):
     assert "Velvet Invite Summit" in listed(db, "--include-invite-only", capsys=capsys)
     assert "Velvet Invite Summit" not in listed(db, capsys=capsys)
     assert listed(db, "--sort", "participants", capsys=capsys)[:2] == ["Saffron Ideathon", "Granite Pro Jam"]
-    code, _, err = run(db, "list", "--country", "India", capsys=capsys)
+    code, _, err = run(db, "list", "--country", "Narnia", capsys=capsys)
     assert code == 2 and "two-letter" in err
     assert run(db, "search", "save", "cheap", "--free", "--kind", "ideathon", capsys=capsys)[0] == 0
     _, out, _ = run(db, "search", "ls", capsys=capsys)
