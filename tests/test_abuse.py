@@ -156,6 +156,65 @@ def test_size_limits_in_the_cli(tmp_path, capsys, monkeypatch):
     assert "at most 1 to-dos" in capsys.readouterr().err
 
 
+def test_a_body_sent_without_a_length_is_counted_as_it_arrives(tmp_path):
+    # Chunked: no Content-Length to refuse up front, so the bytes are counted.
+    c, H = _client(tmp_path)
+
+    def chunks(n: int):
+        for _ in range(n):
+            yield b" " * (256 * 1024)
+
+    big = c.post("/api/email/confirm", content=chunks(5), headers={**H, "Content-Type": "application/json"})
+    assert big.status_code == 413 and "at most 1 MiB" in big.json()["detail"]
+    assert big.headers["x-content-type-options"] == "nosniff"
+    small = c.post("/api/email/confirm", content=(b'{"token": "guess"}' + b for b in [b" " * 900_000]),
+                   headers={**H, "Content-Type": "application/json"})
+    assert small.status_code == 400  # under the limit: read, parsed, and answered by the route
+
+
+def test_a_body_declared_too_large_is_refused_before_the_route_runs(tmp_path):
+    # Logout reads no body: without the up-front check it would run (ending the
+    # session) and only then could anything notice the size.
+    app, client = _app(tmp_path)
+    (token,) = _sessions(app, "github:1")
+    c = client()
+    c.cookies.set("logr_session", token)
+    r = c.post("/api/auth/logout", content=b"x" * (1024 * 1024 + 1), headers={"X-Requested-With": "logr"})
+    assert r.status_code == 413
+    assert c.get("/api/me").json()["user"]["id"] == "github:1"  # still signed in
+
+
+def test_the_caddyfile_caps_bodies_at_the_same_size():
+    import re
+    from pathlib import Path
+
+    from logr.api import bodylimit
+    caddy = (Path(__file__).resolve().parents[1] / "deploy" / "Caddyfile").read_text()
+    m = re.search(r"request_body\s*\{\s*max_size\s+(\d+)MiB\s*\}", caddy)
+    assert m and int(m.group(1)) * 1024 * 1024 == bodylimit.MAX_BODY
+
+
+def test_a_preference_value_is_capped_in_the_cli_and_on_import(tmp_path, capsys):
+    import pytest
+
+    from logr import cli
+    long = ";".join(["12.9716,77.5946"] * 100)  # 1,599 characters
+    Store(tmp_path / "c.db").close()
+    assert cli.main(["--db", str(tmp_path / "c.db"), "prefs", "set", "luma_near", long]) == 2
+    assert "luma_near is too long" in capsys.readouterr().err
+    src = Store(tmp_path / "a.db")
+    data = userdata.export_user(src.db, "github:7")
+    data["tables"]["preferences"] = [{"key": "luma_near", "updated_at": "2027-01-01T00:00:00Z", "value": long}]
+    dst = Store(tmp_path / "b.db")
+    with pytest.raises(userdata.BadExport, match="luma_near is too long"):
+        userdata.import_user(dst.db, data, "github:7")
+    assert dst.db.execute("SELECT COUNT(*) FROM preferences").fetchone()[0] == 0
+    # The API checks the length before it parses (and looks up) every place in the value.
+    c, H = _client(tmp_path)
+    r = c.put("/api/prefs/luma_near", headers=H, json={"value": ";".join(["nowhere-xyz"] * 100)})
+    assert r.status_code == 400 and "luma_near is too long" in r.json()["detail"]
+
+
 # --- rate limits ---------------------------------------------------------------------------
 
 
@@ -195,19 +254,80 @@ def test_sign_in_attempts_are_limited_per_address(tmp_path):
     assert c.get("/api/auth/github/login", headers={"X-Forwarded-For": "192.0.2.99"}).status_code == 429
 
 
+def _sessions(app, *users: str) -> list[str]:
+    """A live session token for each user (users are created)."""
+    from logr import accounts
+    s = Store(app.state.db_path)
+    tokens = []
+    for uid in users:
+        with s.db:
+            s.db.execute("INSERT OR IGNORE INTO users (id, provider, login, name, created_at)"
+                         " VALUES (?, 'github', ?, ?, '2026-01-01T00:00:00Z')", (uid, uid, uid))
+        tokens.append(accounts.start_session(s.db, uid, "test"))
+    s.close()
+    return tokens
+
+
 def test_writes_are_limited_per_session_and_reads_per_address(tmp_path, monkeypatch):
+    # Real sessions: a made-up cookie counts as signed out (test_review_security).
     from logr.api import ratelimit
     monkeypatch.setattr(ratelimit, "WRITE", ratelimit.Limit("write", 3, 60))
     monkeypatch.setattr(ratelimit, "READ", ratelimit.Limit("read", 4, 60))
     app, client = _app(tmp_path)
     a, b = client(), client()
-    a.cookies.set("logr_session", "token-a")
-    b.cookies.set("logr_session", "token-b")
+    token_a, token_b = _sessions(app, "github:1", "github:2")
+    a.cookies.set("logr_session", token_a)
+    b.cookies.set("logr_session", token_b)
     H = {"X-Requested-With": "logr"}
-    assert [a.post("/api/auth/logout", headers=H).status_code for _ in range(4)] == [204, 204, 204, 429]
-    assert b.post("/api/auth/logout", headers=H).status_code == 204  # another session, same address
+    tz = {"value": "UTC"}  # a write that keeps the session (logout would end it)
+    assert [a.put("/api/prefs/tz", json=tz, headers=H).status_code for _ in range(4)] == [200, 200, 200, 429]
+    assert b.put("/api/prefs/tz", json=tz, headers=H).status_code == 200  # another session, same address
     assert [a.get("/api/me").status_code for _ in range(5)] == [200] * 4 + [429]
     assert b.get("/api/me").status_code == 429  # reads count per address
+
+
+def test_writes_from_one_address_are_capped_however_many_sessions_it_uses(tmp_path, monkeypatch):
+    # Each sign-in makes a new session, each with its own WRITE bucket: the
+    # per-address cap bounds a script that rotates through many of them.
+    from logr.api import ratelimit
+    monkeypatch.setattr(ratelimit, "WRITE_ADDRESS", ratelimit.Limit("write-address", 5, 60))
+    app, client = _app(tmp_path)
+    tokens = _sessions(app, *(f"github:{i}" for i in range(6)))
+    c = client()
+    H = {"X-Requested-With": "logr"}
+    codes = [c.put("/api/prefs/tz", json={"value": "UTC"}, headers={**H, "Cookie": f"logr_session={t}"}).status_code
+             for t in tokens]
+    assert codes == [200] * 5 + [429]
+    assert client("198.51.100.1").post("/api/auth/logout", headers=H).status_code == 204  # another address
+
+
+def test_a_write_counts_against_the_session_it_signs_in_with(tmp_path, monkeypatch):
+    # Starlette signs a request in with the LAST logr_session cookie; the limit
+    # must charge that session, not one of the caller's own put in front of it.
+    from logr.api import ratelimit
+    monkeypatch.setattr(ratelimit, "WRITE", ratelimit.Limit("write", 3, 60))
+    app, client = _app(tmp_path)
+    victim, own = _sessions(app, "github:1", "github:2")
+    c = client()
+    H = {"X-Requested-With": "logr"}
+
+    def put(cookie: str) -> int:
+        return c.put("/api/prefs/tz", json={"value": "UTC"}, headers={**H, "Cookie": cookie}).status_code
+
+    assert [put(f"logr_session={victim}") for _ in range(3)] == [200] * 3
+    assert put(f"logr_session={own}; logr_session={victim}") == 429
+
+
+def test_an_ipv4_mapped_address_is_the_same_client_as_its_ipv4_address(tmp_path):
+    from logr.api import ratelimit
+    app, client = _app(tmp_path)
+    v4 = client("203.0.113.5")
+    assert [v4.get("/api/auth/github/login").status_code for _ in range(ratelimit.AUTH.limit)] == \
+        [302] * ratelimit.AUTH.limit
+    assert client("::ffff:203.0.113.5").get("/api/auth/github/login").status_code == 429
+    assert client("203.0.113.6").get("/api/auth/github/login").status_code == 302  # IPv4 stays per address
+    assert ratelimit.address_key("2001:db8:1:2:aaaa::1") == ratelimit.address_key("2001:db8:1:2::ffff")
+    assert ratelimit.address_key("2001:db8:1:3::1") != ratelimit.address_key("2001:db8:1:2::1")
 
 
 def test_test_sends_are_limited_per_user(tmp_path, monkeypatch):
@@ -325,7 +445,7 @@ def test_a_hard_bounce_stops_email_until_confirmed_again(tmp_path):
     sink = Sink()
     sink.bounce = {"gone@example.com"}
     rep = notify.run_pass(s, NOW, notify.NotifierConfig(), channel_factory=sink.factory)
-    assert rep.bounced == ["github:7: gone@example.com"]
+    assert rep.bounced == ["github:7"]  # the user id only: the report goes to logs and the CLI
     assert emailconfirm.state(s.db, "github:7", "gone@example.com") == "bounced"
     sink.bounce = set()
     notify.run_pass(s, NOW + timedelta(minutes=5), notify.NotifierConfig(), channel_factory=sink.factory)
@@ -518,4 +638,26 @@ def test_reveals_bug_a_disabled_account_still_gets_reminders(tmp_path):
     assert sink.sent == [] and rep.users == 0
     accounts.set_disabled(s.db, "github:7", False)  # enabled again: reminders resume
     notify.run_pass(s, NOW + timedelta(minutes=1), notify.NotifierConfig(), channel_factory=sink.factory)
+    assert [c for c, _ in sink.sent] == ["discord"]
+
+
+def test_a_disabled_admin_gets_nothing_either(tmp_path):
+    # LOGR_ADMINS are added to every pass (for health alerts) even if they track
+    # nothing; `logr users disable` on one must still stop everything.
+    from logr import accounts
+    from logr.searches import Preferences
+    s = Store(tmp_path / "d.db")
+    s.upsert_many([soon()])
+    s.db.execute("INSERT INTO users (id, provider, login, name, created_at)"
+                 " VALUES ('github:42','github','root','Root','2026-01-01')")
+    s.db.commit()
+    Tracker(s.db, "github:42").track("devpost:a")
+    Preferences(s.db, "github:42").set("notify_discord_webhook", "https://discord.com/api/webhooks/12345/" + "a" * 30)
+    accounts.set_disabled(s.db, "github:42", True)
+    sink = Sink()
+    rep = notify.run_pass(s, NOW, notify.NotifierConfig(), admins=["github:42"], channel_factory=sink.factory)
+    assert sink.sent == [] and rep.users == 0
+    accounts.set_disabled(s.db, "github:42", False)
+    notify.run_pass(s, NOW + timedelta(minutes=1), notify.NotifierConfig(), admins=["github:42"],
+                    channel_factory=sink.factory)
     assert [c for c, _ in sink.sent] == ["discord"]

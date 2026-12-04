@@ -481,9 +481,11 @@ class Preferences:
         return row[0] if row else None
 
     def set(self, key: str, value: str) -> None:
-        """Unknown key (not in PREF_KEYS) raises KeyError."""
+        """Unknown key (not in PREF_KEYS) raises KeyError; a value over
+        ``limits.PREF_CHARS`` raises ``LimitReached``."""
         if key not in PREF_KEYS:
             raise KeyError(key)
+        limits.check_text(key, str(value), limits.PREF_CHARS)
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO preferences (user_id, key, value, updated_at) VALUES (?,?,?,?)",

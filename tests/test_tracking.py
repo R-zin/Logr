@@ -143,6 +143,23 @@ def test_set_status_records_history_in_order(tr):
     assert all(h.changed_at.tzinfo is not None for h in hist)
 
 
+def test_status_history_keeps_only_the_latest_changes(tr, store, monkeypatch):
+    # A script flipping a status back and forth must not grow the table (and
+    # every GET /api/tracked) without bound: the oldest entries go.
+    from logr import limits
+    monkeypatch.setattr(limits, "HISTORY_MAX", 4, raising=False)
+    tr.track(UID)
+    tr.track("devpost:other")
+    flips = [Status.REGISTERED, Status.INTERESTED] * 5
+    for s in flips:
+        tr.set_status(UID, s)
+    hist = tr.history(UID)
+    assert [(h.old, h.new) for h in hist] == [(Status.INTERESTED, Status.REGISTERED),
+                                             (Status.REGISTERED, Status.INTERESTED)] * 2
+    assert store.db.execute("SELECT COUNT(*) FROM tracked_status_history WHERE uid=?", (UID,)).fetchone()[0] == 4
+    assert len(tr.history("devpost:other")) == 1  # other hackathons keep theirs
+
+
 def test_set_status_any_direction(tr):
     tr.track(UID)
     tr.set_status(UID, Status.WITHDRAWN)

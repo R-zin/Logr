@@ -103,6 +103,18 @@ def test_json_lines_for_app_logs_with_secrets_redacted(logr_logger):
     assert "s3cretFeedTok" not in text and "s3cretOAuthCode" not in text and "s3cretBotTok" not in text
 
 
+def test_text_logs_blank_secrets_in_arguments_that_are_not_text(logr_logger):
+    # An exception (or URL object) passed as a %s argument: RedactSecrets only
+    # rewrote str arguments, so its credential reached the text log.
+    stream = io.StringIO()
+    logging_config.setup({"LOGR_LOG_FORMAT": "text"}, stream=stream)
+    err = RuntimeError("Client error '404' for url 'https://api.telegram.org/bot123456:AAH-s3cretBotTok/getMe'")
+    logging.getLogger("logr.test").warning("telegram failed: %s (%d tries)", err, 3)
+    text = stream.getvalue()
+    assert "telegram failed: Client error '404'" in text and "(3 tries)" in text
+    assert "s3cretBotTok" not in text
+
+
 def test_formatter_blanks_secrets_on_its_own():
     # The handlers also carry RedactSecrets, but a formatter attached anywhere
     # else (another handler, a library's logger) must not print a credential.

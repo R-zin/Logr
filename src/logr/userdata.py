@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logr import migrations, notify
+from logr import limits, migrations, notify
 from logr.searches import PREF_KEYS
 from logr.tracking import Status
 
@@ -119,6 +119,10 @@ def _check_pref(i: int, row: dict[str, Any]) -> None:
         raise BadExport(f"preferences[{i}]: unknown preference {key!r}")
     if not isinstance(value, str):
         raise BadExport(f"preferences[{i}]: {key} must be text")
+    try:
+        limits.check_text(key, value, limits.PREF_CHARS)
+    except limits.LimitReached as e:
+        raise BadExport(f"preferences[{i}]: {e}") from None
     if key in notify.VALIDATED_PREF_KEYS:
         try:
             row["value"] = notify.validate_pref(key, value)

@@ -263,6 +263,21 @@ def test_calendar_validation(client):
     assert cal(client, d(0), d(1), scope="mine").status_code == 400
 
 
+def test_dates_off_either_end_of_the_calendar_are_bad_input_not_server_errors(client):
+    # 0001-01-01T00:00+23:59 is 0000-12-31 in UTC, which datetime can't hold:
+    # converting it raised OverflowError, a 500.
+    for start, end in [("0001-01-01T00:00:00+23:59", "0001-01-02T00:00:00Z"),
+                       ("9999-12-30T00:00:00Z", "9999-12-31T23:59:59-23:59")]:
+        r = client.get("/api/calendar", params={"from": start, "to": end})
+        assert r.status_code == 400 and "out of range" in r.json()["detail"], (start, end, r.status_code)
+    client.post("/api/tracked", json={"uid": "luma:evt-alpha"}, headers=H)
+    for due in ("0001-01-01T00:00:00+23:59", "9999-12-31T23:59:59-23:59",
+                "9999-12-31T12:00:00Z"):  # in UTC, but not shown in UTC+13: the next day doesn't exist
+        r = client.post("/api/tracked/luma:evt-alpha/todos", json={"text": "x", "due_at": due}, headers=H)
+        assert r.status_code == 400 and "out of range" in r.json()["detail"], (due, r.status_code)
+    assert [t["checklist"] for t in client.get("/api/tracked").json()] == [[]]
+
+
 def test_calendar_scope_all(client):
     r = cal(client, d(0), d(14), scope="all")
     assert r.status_code == 200

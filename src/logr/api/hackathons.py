@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from logr.cli import select_listings
 from logr.dedupe import Listing
-from logr.models import Hackathon, Mode, Source
+from logr.models import Hackathon, Mode, Source, to_utc
 from logr.searches import Filter, prize_usd
 from logr.tracking import upcoming
 
@@ -143,7 +143,10 @@ def _parse_when(name: str, value: str | None) -> datetime:
         dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00").replace("z", "+00:00"))
     except ValueError:
         raise bad_request(f"bad '{name}' {value!r}; use ISO-8601 like 2026-12-01T00:00:00Z") from None
-    return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
+    try:
+        return to_utc(dt if dt.tzinfo else dt.replace(tzinfo=UTC), f"'{name}'")
+    except ValueError as exc:
+        raise bad_request(str(exc)) from None
 
 
 def _deadline_kind(label: str) -> EventKind:

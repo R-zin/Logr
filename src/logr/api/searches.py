@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Request, Response
 
-from logr import notify
+from logr import limits, notify
 from logr.searches import PREF_KEYS, SECRET_PREF_KEYS, Filter
 from logr.sources.luma import resolve_place
 
@@ -81,6 +81,7 @@ def _display(key: str, value: str | None) -> str | None:
 def validate_pref(key: str, value: str, view: View) -> str:
     """Same rules as ``logr prefs set`` (cli._validate_pref); returns the value to store."""
     value = value.strip()
+    limits.check_text(key, value, limits.PREF_CHARS)  # before parsing it (400 via LimitReached)
     if key == "tz":
         try:
             ZoneInfo(value)

@@ -100,6 +100,12 @@ def session_user(db: sqlite3.Connection, token: str) -> tuple[int, sqlite3.Row] 
     return row["sid"], row
 
 
+def has_session(db: sqlite3.Connection, token: str) -> bool:
+    """Whether ``token`` names a stored session (live or not yet cleaned up);
+    read-only, for the rate limiter."""
+    return db.execute("SELECT 1 FROM sessions WHERE token_hash = ?", (token_hash(token),)).fetchone() is not None
+
+
 def end_session(db: sqlite3.Connection, token: str) -> bool:
     migrations.migrate(db)
     with db:

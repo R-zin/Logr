@@ -191,6 +191,12 @@ def test_todo_due_parsing_in_display_tz(db, capsys):
     capsys.readouterr()
     assert run(db, "todo", "devfolio:ai", "add", "d", "--due", "next tuesday") == 2
     assert "--due" in capsys.readouterr().err
+    # 0001-01-01 in a timezone ahead of UTC is in year 0 in UTC: an error message, not a traceback
+    assert run(db, "todo", "devfolio:ai", "add", "e", "--due", "0001-01-01 00:00", tz="Asia/Kolkata") == 2
+    assert "out of range" in capsys.readouterr().err
+    # ...and so is a time within a day of that end, which some timezone couldn't show
+    assert run(db, "todo", "devfolio:ai", "add", "f", "--due", "0001-01-01 09:30", tz="Asia/Kolkata") == 2
+    assert "out of range" in capsys.readouterr().err
 
 
 # --- show ---------------------------------------------------------------------
