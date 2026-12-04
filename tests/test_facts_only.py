@@ -102,6 +102,9 @@ def poisoned_payloads() -> dict[str, Any]:
     for e in luma["entries"]:
         poison(e)
         poison(e["event"])
+    # Phase 8.1: the model v3 fixtures (eligibility, fees, prizes, an invite-only event) go through it too
+    unstop["data"]["data"] += [poison(x) for x in _load("unstop_v3.json")["data"]["data"]]
+    devpost["hackathons"] += [poison(h) for h in _load("devpost_v3.json")["hackathons"]]
     dates = (FIX / "devpost_dates.html").read_text().replace(
         '<div id="challenge-dates">', f'<div class="description"><p>{LONG}</p></div><div id="challenge-dates">')
     return {"devpost": devpost, "devfolio": devfolio, "unstop": unstop, "unstop_competition": comp,
@@ -209,6 +212,27 @@ def test_the_listing_model_holds_only_facts():
     # Adding a field to Hackathon is a deliberate choice: is it a fact or copied text?
     # Update FACT_FIELDS (and docs/SOURCES.md, "What Logr stores") only for facts.
     assert set(Hackathon.model_fields) - {"fetched_at"} == FACT_FIELDS
+
+
+def test_the_v3_facts_were_stored(synced):
+    # the guard above only means something if the new fields were really synced
+    nexus, invite = synced.get("unstop:1825823"), synced.get("devpost:39001")
+    assert nexus.eligibility.raw_text == "Engineering Students, Undergraduate" and nexus.entry_fee.amount == 599
+    assert nexus.prizes[0].non_cash == "The best work gets an internship offer"
+    assert invite.eligibility.raw_text == "Open to Acme Corp employees and invited partners only."
+
+
+def test_who_is_invited_is_the_one_statement_kept_and_it_is_capped():
+    # Devpost's eligibility text for an invite-only event is the source's own words
+    # (Eligibility.raw_text, PLAN.md 8.1): kept as one line of at most 200 characters.
+    # For any other event the same field is ignored (the poisoned sync above).
+    item = poison(_load("devpost_v3.json")["hackathons"][0] | {"eligibility_requirement_invite_only_description": LONG})
+    (h,) = CONNECTORS[Source.DEVPOST].parse({"hackathons": [item]})
+    data = h.model_dump(mode="json", exclude={"fetched_at"})
+    assert _check_record(h.uid, data) == []
+    assert h.eligibility.raw_text.startswith(MARK) and len(h.eligibility.raw_text) <= MAX_FACT_CHARS
+    rest = json.dumps(data | {"eligibility": None})
+    assert MARK not in rest, "source wording leaked outside eligibility.raw_text"
 
 
 def test_the_rule_catches_prose():
