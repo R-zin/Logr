@@ -2,25 +2,72 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { FilterBar, type Patch } from "@/components/FilterBar";
+import { FILTER_KEYS, FilterBar, type Patch } from "@/components/FilterBar";
 import { HackathonRow, HackathonRowSkeleton } from "@/components/HackathonRow";
 import { IconCheck } from "@/components/icons";
 import { Approx, EmptyState, ErrorState, InlineError, PageHeader, cx, useDocTitle } from "@/components/ui";
-import { api, ApiError, type HackathonList, type ListingOut, type SavedSearch } from "@/lib/api";
+import { api, ApiError, SORTS, type HackathonList, type ListingOut, type SavedSearch, type Sort } from "@/lib/api";
+import { SORT_LABEL } from "@/lib/labels";
 import { useNow, useSession } from "@/lib/session";
+import { formatShort } from "@/lib/time";
 
 const PAGE = 25;
-const PASSTHROUGH = ["q", "source", "mode", "theme", "region", "min_prize", "team_size", "within", "include_closed", "saved", "sort", "no_prefs"];
+const PASSTHROUGH = ["q", "source", "mode", "theme", "region", "min_prize", "team_size", "within", "include_closed", "saved", "sort", "no_prefs",
+  // Phase 8.2-8.3
+  "kind", "country", "open_to", "free", "include_invite_only", "include_hidden", "new_only"];
+const REPEATABLE = ["source", "mode", "theme", "kind"];
 
 function apiQuery(sp: URLSearchParams, offset: number): Record<string, string | string[]> {
   const q: Record<string, string | string[]> = {};
   for (const k of PASSTHROUGH) {
     const all = sp.getAll(k).filter(Boolean);
-    if (all.length) q[k] = all.length > 1 || ["source", "mode", "theme"].includes(k) ? all : all[0];
+    if (all.length) q[k] = all.length > 1 || REPEATABLE.includes(k) ? all : all[0];
   }
   q.limit = String(PAGE);
   q.offset = String(offset);
   return q;
+}
+
+/** "New since your last visit" (Phase 8.3). The first list request of a visit
+ * (per browser tab, per user) is measured from the stored last look; its
+ * `new_since` is kept for the rest of the visit, so "new" doesn't vanish while
+ * browsing, and then this visit is recorded with POST /api/discover/seen.
+ * Reading the list never records anything by itself. */
+const sinceKey = (userId: string) => `logr.newSince:${userId}`;
+
+function visitSince(userId: string | undefined): string | null | undefined {
+  if (!userId) return undefined;
+  try {
+    return sessionStorage.getItem(sinceKey(userId)); // null: not recorded yet this visit
+  } catch {
+    return undefined; // no storage: measure from the stored marker each time
+  }
+}
+
+function startVisit(userId: string, since: string | null) {
+  try {
+    sessionStorage.setItem(sinceKey(userId), since ?? "");
+  } catch {
+    return; // without storage, recording the visit would hide what's new on the next request
+  }
+  api.markSeen().catch(() => sessionStorage.removeItem(sinceKey(userId)));
+}
+
+function SortMenu({ sort, onChange }: { sort: string; onChange: (s: Sort) => void }) {
+  return (
+    <div className="flex items-center gap-2">
+      <label htmlFor="sort-by" className="text-xs text-muted">
+        Sort by
+      </label>
+      <select id="sort-by" className="field w-auto py-1 text-xs" value={sort} onChange={(e) => onChange(e.target.value as Sort)}>
+        {SORTS.map((s) => (
+          <option key={s} value={s}>
+            {SORT_LABEL[s]}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
 }
 
 function SaveSearchForm({ data, onSaved }: { data: HackathonList; onSaved: () => void }) {
@@ -103,7 +150,8 @@ function Discover() {
   const sp = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const { tz, signedIn, loading: sessionLoading } = useSession();
+  const { tz, signedIn, me, loading: sessionLoading } = useSession();
+  const userId = me?.user?.id;
   const now = useNow();
   const key = sp.toString();
 
@@ -121,7 +169,9 @@ function Discover() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.hackathons(apiQuery(new URLSearchParams(key), 0));
+      const since = visitSince(userId);
+      const res = await api.hackathons({ ...apiQuery(new URLSearchParams(key), 0), new_since: since || undefined });
+      if (userId && since === null && visitSince(userId) === null) startVisit(userId, res.new_since);
       if (id !== reqId.current) return;
       setData(res);
       setItems(res.items);
@@ -130,7 +180,7 @@ function Discover() {
     } finally {
       if (id === reqId.current) setLoading(false);
     }
-  }, [key]);
+  }, [key, userId]);
 
   // Wait for /api/me so a signed-in user's default search and tracked stars apply.
   useEffect(() => {
@@ -163,7 +213,10 @@ function Discover() {
     setMore(true);
     setMoreError(null);
     try {
-      const res = await api.hackathons(apiQuery(new URLSearchParams(key), items.length));
+      const res = await api.hackathons({
+        ...apiQuery(new URLSearchParams(key), items.length),
+        new_since: visitSince(userId) || undefined,
+      });
       setItems((prev) => {
         const seen = new Set(prev.map((h) => h.uid));
         return [...prev, ...res.items.filter((h) => !seen.has(h.uid))];
@@ -178,6 +231,19 @@ function Discover() {
 
   const onTracked = (uid: string, s: ListingOut["tracked_status"]) =>
     setItems((prev) => prev.map((h) => (h.uid === uid ? { ...h, tracked_status: s } : h)));
+
+  // "Not interested" (Phase 8.3): the row stays in place, shrunk, with Undo.
+  const [hideError, setHideError] = useState<unknown>(null);
+  const setHidden = async (uid: string, hidden: boolean) => {
+    setHideError(null);
+    try {
+      await (hidden ? api.hide(uid) : api.unhide(uid));
+      setItems((prev) => prev.map((h) => (h.uid === uid ? { ...h, hidden } : h)));
+    } catch (e) {
+      setHideError(e);
+    }
+  };
+  const newOnly = sp.get("new_only") === "true";
 
   const sort = sp.get("sort") ?? "deadline";
   const defaultApplied = data?.saved && !sp.get("saved");
@@ -221,25 +287,22 @@ function Discover() {
           ) : null}
         </p>
         <div className="flex flex-wrap items-center gap-2">
+          {signedIn && data && (data.new_count > 0 || newOnly) && (
+            <button
+              type="button"
+              aria-pressed={newOnly}
+              title={data.new_since ? `First seen since ${formatShort(data.new_since, tz, now)}` : undefined}
+              onClick={() => update({ new_only: newOnly ? null : "true" })}
+              className={cx("chip border", newOnly ? "border-accent/40 bg-accent-soft text-accent" : "border-line bg-surface text-muted hover:text-ink")}
+            >
+              {newOnly ? "Showing only new" : `${data.new_count.toLocaleString()} new since your last visit`}
+            </button>
+          )}
           {signedIn && data && <SaveSearchForm key={key} data={data} onSaved={loadSearches} />}
-          <div role="group" aria-label="Sort by" className="inline-flex rounded-lg border border-line bg-surface p-0.5 shadow-sm">
-            {(["deadline", "prize"] as const).map((s) => (
-              <button
-                key={s}
-                type="button"
-                aria-pressed={sort === s}
-                onClick={() => update({ sort: s === "deadline" ? null : s })}
-                className={cx(
-                  "rounded-md px-2.5 py-1 text-xs font-medium",
-                  sort === s ? "bg-sunken text-ink" : "text-muted hover:text-ink",
-                )}
-              >
-                {s === "deadline" ? "Deadline" : "Prize"}
-              </button>
-            ))}
-          </div>
+          <SortMenu sort={sort} onChange={(s) => update({ sort: s === "deadline" ? null : s })} />
         </div>
       </div>
+      <InlineError error={hideError} />
 
       {error ? (
         <ErrorState error={error} onRetry={load} />
@@ -253,7 +316,7 @@ function Discover() {
         <EmptyState
           title="No hackathons match these filters"
           action={
-            <button type="button" className="btn-secondary" onClick={() => update({ q: null, source: null, mode: null, theme: null, region: null, min_prize: null, team_size: null, within: null, include_closed: null, saved: null, no_prefs: "1" })}>
+            <button type="button" className="btn-secondary" onClick={() => update({ ...Object.fromEntries(FILTER_KEYS.map((k) => [k, null])), new_only: null, saved: null, no_prefs: "1" })}>
               Clear filters
             </button>
           }
@@ -264,7 +327,16 @@ function Discover() {
         <>
           <ul className={cx("card divide-y divide-line overflow-hidden transition-opacity", loading && "opacity-60")} aria-busy={loading}>
             {items.map((h) => (
-              <HackathonRow key={h.uid} h={h} tz={tz} now={now} onTracked={onTracked} />
+              <HackathonRow
+                key={h.uid}
+                h={h}
+                tz={tz}
+                now={now}
+                onTracked={onTracked}
+                onHide={signedIn ? (uid) => void setHidden(uid, true) : undefined}
+                onUnhide={signedIn ? (uid) => void setHidden(uid, false) : undefined}
+                collapseHidden={sp.get("include_hidden") !== "true"}
+              />
             ))}
             {more && <HackathonRowSkeleton />}
           </ul>

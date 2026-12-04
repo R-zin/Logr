@@ -329,8 +329,20 @@ const prefs = {
   notify_telegram_chat: "481516234",
   notify_discord_webhook: "https://discord.com/api/webhooks/1187364520193847296/kQ3vX9-tLr2mYpZbN8wHc5uJ0aEfGs7dRiOq1VnWxKe4abcd",
   remind_offsets: null,
+  // Phase 8.2-8.3
+  profile_student: null,
+  profile_country: null,
+  profile_age: null,
+  skills: null,
+  discover_seen_at: null,
 };
+const hidden = new Map(); // uid -> when it was marked "not interested"
 const PREF_DESC = {
+  profile_student: "whether you are a student (yes/no): compared with who a listing is for",
+  profile_country: "your country, a two-letter code: compared with who a listing is for",
+  profile_age: "your age in years: compared with who a listing is for",
+  skills: "your skills, comma-separated",
+  discover_seen_at: "when you last looked at Discover: newer listings are marked new",
   tz: "IANA timezone for displayed dates (used when --tz and $LOGR_TZ are absent)",
   luma_near: "';'-separated Luma places for sync (used when --luma-near and $LOGR_LUMA_NEAR are absent)",
   default_search: "saved search applied by `logr list` unless --saved or --no-prefs is given",
@@ -667,7 +679,7 @@ async function api(req, res, url) {
       if (!searches.has(saved)) return err(res, 404, `no saved search ${saved}`);
       f = { ...clean(searches.get(saved)), ...f };
     }
-    let items = HACKATHONS.filter((h) => matches(h, f));
+    let items = HACKATHONS.filter((h) => matches(h, f) && (sp.get("include_hidden") === "true" || !hidden.has(h.uid)));
     if (sp.get("sort") === "prize") items.sort((a, b) => (b.prize_usd ?? -1) - (a.prize_usd ?? -1));
     else
       items.sort((a, b) => {
@@ -678,7 +690,34 @@ async function api(req, res, url) {
     const limit = Math.min(Number(sp.get("limit") || 50), 500);
     const offset = Number(sp.get("offset") || 0);
     await new Promise((r) => setTimeout(r, 250));
-    return send(res, 200, { items: items.slice(offset, offset + limit).map(listingOut), total: items.length, filter: f, saved, now: iso(Date.now()) });
+    // The mock has no first-seen times: nothing is ever new.
+    const out = (h) => ({ ...listingOut(h), new: false, hidden: hidden.has(h.uid) });
+    return send(res, 200, { items: items.slice(offset, offset + limit).map(out), total: items.length, filter: f, saved, now: iso(Date.now()),
+      new_since: sp.get("new_since") || prefs.discover_seen_at, new_count: 0 });
+  }
+  // Phase 8.3: not interested, last visit
+  if (path === "/not-interested" && m === "GET") {
+    if (!needUser()) return;
+    const items = [...hidden.entries()].reverse().map(([uid, at]) => ({ uid, at, hackathon: byUid.has(uid) ? listingOut(byUid.get(uid)) : null }));
+    return send(res, 200, { items });
+  }
+  if (path === "/not-interested" && m === "POST") {
+    if (!needUser()) return;
+    const b = await readBody(req);
+    if (!byUid.has(b?.uid)) return err(res, 404, `no hackathon '${b?.uid}'`);
+    const fresh = !hidden.has(b.uid);
+    if (fresh) hidden.set(b.uid, iso(Date.now()));
+    return send(res, fresh ? 201 : 200, { uid: b.uid, at: hidden.get(b.uid) });
+  }
+  if ((mm = path.match(/^\/not-interested\/(.+)$/)) && m === "DELETE") {
+    if (!needUser()) return;
+    return hidden.delete(decodeURIComponent(mm[1])) ? send(res, 204) : err(res, 404, "it isn't hidden");
+  }
+  if (path === "/discover/seen" && m === "POST") {
+    if (!needUser()) return;
+    const previous = prefs.discover_seen_at;
+    prefs.discover_seen_at = iso(Date.now());
+    return send(res, 200, { previous, seen_at: prefs.discover_seen_at });
   }
   if ((mm = path.match(/^\/hackathons\/(.+)$/)) && m === "GET") {
     const h = byUid.get(decodeURIComponent(mm[1]));

@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { MODES, SOURCES, type Mode, type SavedSearch, type Source } from "@/lib/api";
-import { MODE_LABEL, SOURCE_LABEL } from "@/lib/labels";
+import { KINDS, MODES, OPEN_TO, SOURCES, type Kind, type Mode, type SavedSearch, type Source } from "@/lib/api";
+import { KIND_LABEL, MODE_LABEL, OPEN_TO_LABEL, SOURCE_LABEL } from "@/lib/labels";
 import { IconChevronDown, IconFilter, IconSearch, IconX } from "./icons";
 import { cx } from "./ui";
 
@@ -17,7 +17,17 @@ export const FILTER_KEYS = [
   "team_size",
   "within",
   "include_closed",
+  // Phase 8.2
+  "kind",
+  "country",
+  "open_to",
+  "free",
+  "include_invite_only",
 ] as const;
+
+/** Advanced filters, counted on the "More filters" button. `include_hidden` is a
+ * view option (not part of a saved search) but lives in the same panel. */
+const ADVANCED_KEYS = [...FILTER_KEYS.filter((k) => k !== "q" && k !== "source" && k !== "mode"), "include_hidden"];
 
 export type Patch = Record<string, string | string[] | null>;
 
@@ -97,11 +107,11 @@ export function FilterBar({
   const id = useId();
   const sources = params.getAll("source") as Source[];
   const modes = params.getAll("mode") as Mode[];
-  const advancedCount = ["theme", "region", "min_prize", "team_size", "within", "include_closed"].filter((k) => params.get(k))
-    .length;
+  const kinds = params.getAll("kind") as Kind[];
+  const advancedCount = ADVANCED_KEYS.filter((k) => params.get(k)).length;
   const [open, setOpen] = useState(advancedCount > 0);
 
-  const toggle = (key: "source" | "mode", list: string[], v: string, on: boolean) =>
+  const toggle = (key: "source" | "mode" | "kind", list: string[], v: string, on: boolean) =>
     onChange({ [key]: on ? [...list, v] : list.filter((x) => x !== v) });
 
   const anyFilter = FILTER_KEYS.some((k) => params.get(k)) || params.get("saved");
@@ -294,7 +304,105 @@ export function FilterBar({
             </label>
           </div>
         </div>
+        <DiscoveryFilters id={id} params={params} kinds={kinds} toggle={toggle} onChange={onChange} signedIn={signedIn} />
       </div>
     </section>
+  );
+}
+
+function Check({ checked, onChange, children }: { checked: boolean; onChange: (c: boolean) => void; children: React.ReactNode }) {
+  return (
+    <label className="flex h-[38px] cursor-pointer items-center gap-2 text-sm text-muted">
+      <input
+        type="checkbox"
+        className="h-4 w-4 rounded border-line accent-[rgb(var(--accent))]"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      {children}
+    </label>
+  );
+}
+
+/** Phase 8.2-8.3: kind, country, who it's open to, free, invite-only, hidden. */
+function DiscoveryFilters({
+  id,
+  params,
+  kinds,
+  toggle,
+  onChange,
+  signedIn,
+}: {
+  id: string;
+  params: URLSearchParams;
+  kinds: Kind[];
+  toggle: (key: "kind", list: string[], v: string, on: boolean) => void;
+  onChange: (patch: Patch) => void;
+  signedIn: boolean;
+}) {
+  const flag = (k: string) => params.get(k) === "true";
+  const set = (k: string) => (on: boolean) => onChange({ [k]: on ? "true" : null });
+  return (
+    <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      <fieldset className="col-span-2 sm:col-span-3 lg:col-span-2">
+        <legend className="label">Kind</legend>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {KINDS.map((k) => (
+            <ToggleChip key={k} checked={kinds.includes(k)} onChange={(on) => toggle("kind", kinds, k, on)}>
+              {KIND_LABEL[k]}
+            </ToggleChip>
+          ))}
+        </div>
+      </fieldset>
+      <div>
+        <label className="label" htmlFor={`${id}-country`}>
+          Country
+        </label>
+        <DebouncedInput
+          id={`${id}-country`}
+          className="field uppercase"
+          placeholder="IN"
+          maxLength={2}
+          autoCapitalize="characters"
+          title="Two-letter country code: held there, or open only to people from a list that includes it"
+          value={params.get("country") ?? ""}
+          onCommit={(v) => {
+            const c = v.trim().toUpperCase();
+            if (!c || /^[A-Z]{2}$/.test(c)) onChange({ country: c || null });
+          }}
+        />
+      </div>
+      <div>
+        <label className="label" htmlFor={`${id}-open-to`}>
+          Open to
+        </label>
+        <select
+          id={`${id}-open-to`}
+          className="field"
+          value={params.get("open_to") ?? ""}
+          onChange={(e) => onChange({ open_to: e.target.value || null })}
+        >
+          <option value="">Anyone</option>
+          {OPEN_TO.map((o) => (
+            <option key={o} value={o}>
+              {OPEN_TO_LABEL[o]}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="col-span-2 flex flex-wrap items-end gap-x-4">
+        <Check checked={flag("free")} onChange={set("free")}>
+          Free to enter
+        </Check>
+        <Check checked={flag("include_invite_only")} onChange={set("include_invite_only")}>
+          Include invite-only
+        </Check>
+        {signedIn && (
+          <Check checked={flag("include_hidden")} onChange={set("include_hidden")}>
+            Show hidden
+          </Check>
+        )}
+      </div>
+    </div>
   );
 }

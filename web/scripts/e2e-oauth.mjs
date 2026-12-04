@@ -1,5 +1,5 @@
 // Browser test of the OAuth-mode dashboard: sign-in, invites, sessions,
-// disabling a user. Run against scripts/e2e_oauth_server.py on a fresh copy
+// disabling a user, and per-user discovery (hidden listings, profile). Run against scripts/e2e_oauth_server.py on a fresh copy
 // of a database (it creates accounts):
 //   node scripts/e2e-oauth.mjs http://127.0.0.1:8001
 import { createRequire } from "node:module";
@@ -61,6 +61,36 @@ await signIn(ada);
 const me = await ada.evaluate(() => fetch("/api/me").then((r) => r.json()));
 expect(me.user?.id === "github:7" && !me.is_admin, "Ada signed in with the invite");
 expect(!(await ada.getByRole("link", { name: "Admin" }).count()), "no Admin link for Ada");
+
+// 3b. Phase 8.3: Ada hides a listing on Discover and undoes it; her profile and
+// her hidden listings are hers alone.
+const getJson = (page, path) => page.evaluate((p) => fetch(p).then((r) => r.json()), path);
+await ada.goto(B + "/?no_prefs=1");
+await ada.waitForLoadState("networkidle");
+expect(!!(await getJson(ada, "/api/prefs")).discover_seen_at?.value, "opening Discover recorded her last look");
+const hideBtn = ada.getByRole("button", { name: /^Not interested in / }).first();
+const hideName = await hideBtn.getAttribute("aria-label");
+await hideBtn.click();
+await ada.getByRole("button", { name: "Undo" }).waitFor().then(() => ok("Ada hid a listing; Undo offered"), () => fail("Ada hid a listing; Undo offered"));
+expect((await getJson(ada, "/api/not-interested")).items.length === 1, "it's in her hidden list");
+expect((await getJson(admin, "/api/not-interested")).items.length === 0, "not in the admin's");
+await ada.reload();
+await ada.waitForLoadState("networkidle");
+expect(!(await ada.getByRole("button", { name: hideName }).count()), "gone from her Discover after a reload");
+await ada.getByRole("button", { name: /More filters/ }).click();
+await ada.getByText("Show hidden", { exact: true }).click();
+await ada.getByRole("button", { name: "Show again" }).click();
+await ada.getByRole("button", { name: hideName }).waitFor().then(() => ok("Show hidden, then Show again: back"), () => fail("Show hidden, then Show again: back"));
+expect((await getJson(ada, "/api/not-interested")).items.length === 0, "nothing hidden any more");
+await ada.goto(B + "/settings/");
+await ada.waitForLoadState("networkidle");
+await ada.getByLabel("Are you a student?").selectOption("false");
+await ada.getByLabel("Age", { exact: true }).fill("30");
+await ada.getByRole("button", { name: "Save profile" }).click();
+await ada.getByText("Saved", { exact: true }).first().waitFor().then(() => ok("profile saved"), () => fail("profile saved"));
+const adaPrefs = await getJson(ada, "/api/prefs");
+expect(adaPrefs.profile_student?.value === "false" && adaPrefs.profile_age?.value === "30", "her profile is stored");
+expect((await getJson(admin, "/api/prefs")).profile_student?.value == null, "the admin's profile is untouched");
 
 // 4. Ada on a second device; she ends that session from the first.
 const phone = await as("ada", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile Safari/604.1");

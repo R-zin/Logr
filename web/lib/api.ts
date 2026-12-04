@@ -106,9 +106,20 @@ export interface ListingOut {
   owned: boolean;
   /** The login credited for a community listing. */
   suggested_by: string | null;
+  // Phase 8.3, per user: first seen by Logr since the user's last look at
+  // Discover (lists only); marked "not interested" (seen with include_hidden).
+  new: boolean;
+  hidden: boolean;
 }
 
 export type Kind = "hackathon" | "ideathon" | "quiz" | "case_study" | "other";
+export const KINDS: Kind[] = ["hackathon", "ideathon", "quiz", "case_study", "other"];
+/** GET /api/hackathons ?open_to= */
+export type OpenTo = "student" | "professional" | "high_school";
+export const OPEN_TO: OpenTo[] = ["student", "professional", "high_school"];
+/** GET /api/hackathons ?sort= */
+export type Sort = "deadline" | "prize" | "newest" | "starts" | "participants";
+export const SORTS: Sort[] = ["deadline", "prize", "newest", "starts", "participants"];
 export type Level = "high_school" | "undergrad" | "grad" | "professional";
 
 export interface Eligibility {
@@ -163,6 +174,13 @@ export interface FilterDict {
   region?: string;
   min_prize_usd?: number;
   team_size?: number;
+  // Phase 8.2
+  free?: boolean;
+  kinds?: Kind[];
+  /** ISO 3166-1 alpha-2 */
+  country?: string;
+  open_to?: OpenTo;
+  include_invite_only?: boolean;
 }
 
 export interface HackathonList {
@@ -171,6 +189,9 @@ export interface HackathonList {
   filter: FilterDict;
   saved: string | null;
   now: string;
+  /** What `new` is measured from; null: nothing is new (a first visit). */
+  new_since: string | null;
+  new_count: number;
 }
 
 export interface Round {
@@ -266,7 +287,13 @@ export type PrefKey =
   | "notify_email"
   | "notify_telegram_chat"
   | "notify_discord_webhook"
-  | "remind_offsets";
+  | "remind_offsets"
+  // Phase 8.2-8.3: the profile, and the last look at Discover
+  | "profile_student"
+  | "profile_country"
+  | "profile_age"
+  | "skills"
+  | "discover_seen_at";
 /** GET /api/prefs. Secret keys (the Discord webhook) come back masked. */
 export type Prefs = Record<string, { value: string | null; description: string }>;
 
@@ -358,6 +385,21 @@ export interface InviteCreated {
   /** Shown once: the server keeps only its hash. */
   code: string;
   url: string;
+}
+
+// --- discovery (Phase 8.3) --------------------------------------------------
+
+export interface NotInterestedItem {
+  uid: string;
+  at: string;
+  /** null once the listing is gone */
+  hackathon: ListingOut | null;
+}
+
+/** POST /api/discover/seen */
+export interface SeenOut {
+  previous: string | null;
+  seen_at: string;
 }
 
 // --- transport ------------------------------------------------------------
@@ -490,4 +532,11 @@ export const api = {
   /** Creates the feed token on first call, so only call it when the user asks. */
   feed: () => request<Feed>("GET", "/feed"),
   rotateFeed: () => request<Feed>("POST", "/feed/rotate"),
+
+  // Phase 8.3
+  notInterested: () => request<{ items: NotInterestedItem[] }>("GET", "/not-interested"),
+  hide: (uid: string) => request<{ uid: string; at: string }>("POST", "/not-interested", { body: { uid } }),
+  unhide: (uid: string) => request<void>("DELETE", `/not-interested/${enc(uid)}`),
+  /** Records now as the user's last look at Discover; returns the one before. */
+  markSeen: () => request<SeenOut>("POST", "/discover/seen"),
 };

@@ -1,6 +1,9 @@
 """Command-line interface.
 
-Discovery: ``logr sync``, ``logr list``, ``logr show``, ``logr status`` (sync status).
+Discovery: ``logr sync``, ``logr list``, ``logr show``, ``logr status`` (sync status),
+``logr not-interested`` (hide a listing; ``--undo``). ``logr list`` filters on
+kind, country, who it's open to and entry fee, sorts five ways, and with
+``--mark-seen`` / ``--new`` tracks what's new since you last looked.
 Tracking: ``logr track/untrack/mark/mine/note/repo/team/todo``.
 Saved searches and preferences: ``logr search ...``, ``logr prefs ...``.
 Reminders and calendar: ``logr notify``, ``logr daemon``, ``logr ics``, ``logr feed-url``.
@@ -1206,7 +1209,7 @@ def _add_filter_args(p: argparse.ArgumentParser, src_choices: list[str]) -> None
     p.add_argument("--search", "-q", help="text match on title/organizer/location/themes")
     p.add_argument("--all", "-a", action="store_true", help="include closed, past and delisted listings")
     p.add_argument("--theme", action="append", metavar="T", help="match any of these themes (repeatable)")
-    p.add_argument("--region", metavar="R", help="city or region (e.g. bengaluru), or a two-letter country code (e.g. us)")
+    p.add_argument("--region", metavar="R", help="city or region (e.g. bengaluru) or a country code (us)")
     p.add_argument("--min-prize", type=float, metavar="USD", help="prize worth at least this many USD (approx.)")
     p.add_argument("--team-size", type=_positive_int, metavar="N", help="hackathons that allow a team of N")
     # Phase 8.2
@@ -1259,7 +1262,7 @@ def build_parser() -> argparse.ArgumentParser:
     ls.set_defaults(fn=cmd_list)
 
     ni = sub.add_parser("not-interested", help="hide a hackathon from your lists (--undo; no UID: list them)")
-    ni.add_argument("uid", nargs="?")
+    ni.add_argument("uid", nargs="?", help="the listing's uid (`logr list -v` shows it); none: list hidden ones")
     ni.add_argument("--undo", action="store_true", help="show it in your lists again")
     ni.set_defaults(fn=cmd_not_interested)
 
