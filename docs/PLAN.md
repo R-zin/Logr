@@ -495,6 +495,15 @@ Status of Phase 8: built by four agents in parallel on the 8.1 contract, then me
   - The browser test now waits for lists that reload instead of racing them (its steps 4 and 27).
   - The signed-in listings request stays at 9 SQL statements; the tracked list stays at 10 or fewer.
 - **Not verified:** v3 data on a live sync (only on recorded payloads), and `--free --open-to student` on real data, since `demo.db` has no v3 facts.
+- **Review.** Two adversarial reviewers (security, correctness) proved 16 bugs, each with a test that failed first; a fixer agent fixed them, and each fix was checked by reverting it (the fixer's 52 reverts, and 9 more by the lead). The ones that mattered:
+  - A Google account's login is its email address, and approving its suggestion published that address. Credit is now off unless asked for, shows only a GitHub user name, and can be withdrawn after approval; the model drops anything that isn't a user name.
+  - One malformed event failed its whole source's sync. Each event is now read on its own; one that can't be read is skipped, logged by source and id, and counted.
+  - Two page patterns took time growing with the square of the page (2.8 s for 144 KB). They are linear now, and a response over 10 MiB is refused.
+  - An old time-zone name (HackerEarth's `Canada/Pacific`) could stop the whole catalog loading on a machine without the legacy names. Old names are stored under current ones, and an unknown zone becomes "not stated".
+  - An invite-only event showed by default when its twin from another source was the merged listing's main copy. A merged listing now takes the facts its main copy lacks from its twins, and is invite-only if any copy is.
+  - Also fixed: Unstop "students and freshers" read as professionals only; MLH undergraduate-only also counted graduates; HackerEarth raised a "source broken" alert on days with no hackathon; your own listing sorted last under "newest"; dates at the calendar's ends gave 500s; source text wasn't capped; import kept fields `logr add` refuses and unchecked profile values; the data download left out hidden listings.
+  - `logr.catalog` didn't import on Python 3.11 (a dataclass default 3.11 refuses). The lead's earlier suite runs were on 3.12 and missed it; the suite now runs on 3.11, 3.12 and 3.13.
+- **Owner decisions:** whether a Google user can ever be credited (by display name); a one-off scrub of `suggested_by` if Phase 8.4 ran anywhere before this fix (stored emails are hidden on read but stay in the stored JSON); the 10 MiB response cap and 20 themes per listing.
 
 **Agents:**
 - (a) model v3 and parsers;
