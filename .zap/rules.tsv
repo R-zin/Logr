@@ -1,0 +1,15 @@
+# ZAP baseline scan rules for Logr (zap-baseline.py -c; the CI job "zap").
+# Format: rule id <TAB> IGNORE|INFO|WARN|FAIL <TAB> rule name. Lines starting with # are comments.
+# Rules not listed stay WARN. The job fails on any High-risk alert (scripts/zap_check.py),
+# whatever this file says, unless the rule is IGNOREd here. Ignore a rule only with a
+# comment right above it saying why the finding doesn't apply to Logr.
+#
+# Logr's CSRF defence is a header, not a form token: every POST/PUT/PATCH/DELETE must carry
+# X-Requested-With: logr, which a cross-site form can't send and a cross-site fetch can't add
+# without a CORS preflight that Logr never approves (tests/test_access_control.py checks every
+# unsafe route). The dashboard's <form>s are handled in JavaScript and never post themselves.
+10202	IGNORE	(Absence of Anti-CSRF Tokens)
+# Full cross-origin isolation needs Cross-Origin-Embedder-Policy: require-corp, which would
+# block the GitHub and Google profile pictures in the navigation (those hosts send no CORP
+# header). Logr sets Cross-Origin-Opener-Policy: same-origin and loads no cross-origin script.
+90004	IGNORE	(Insufficient Site Isolation Against Spectre Vulnerability)
