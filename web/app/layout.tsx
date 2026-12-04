@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
+import { Footer } from "@/components/Footer";
 import { LoginNotice } from "@/components/LoginNotice";
 import { Nav } from "@/components/Nav";
 import { SessionProvider } from "@/lib/session";
@@ -33,6 +34,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             {children}
           </main>
         </SessionProvider>
+        <Footer />
       </body>
     </html>
   );
