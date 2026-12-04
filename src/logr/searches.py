@@ -15,6 +15,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
 from logr import limits, migrations
@@ -143,8 +144,11 @@ def _norm_place(s: str) -> str:
     return " ".join(s.lower().split())
 
 
-def _region_variants(region: str) -> set[str]:
-    """``region`` plus every spelling obtained by swapping a known city alias."""
+@lru_cache(maxsize=512)
+def _region_variants(region: str) -> frozenset[str]:
+    """``region`` plus every spelling obtained by swapping a known city alias.
+    Remembered: a search or region filter asks this once per listing, with the
+    same text each time, and it compiles a pattern per alias."""
     variants = {region}
     for aliases in CITY_ALIASES:
         for name in aliases:
@@ -152,7 +156,7 @@ def _region_variants(region: str) -> set[str]:
             if pat.search(region):
                 for other in aliases - {name}:
                     variants.add(pat.sub(other, region))
-    return variants
+    return frozenset(variants)
 
 
 def region_matches(region: str, location: str | None) -> bool:

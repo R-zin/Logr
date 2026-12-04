@@ -18,6 +18,7 @@ from starlette.types import Scope
 from logr import auth as auth_mod
 from logr import limits
 from logr.auth import AuthConfig
+from logr.catalog import ListingsCache
 from logr.notify import NotifierConfig
 
 from . import account, admin, feeds, hackathons, health, searches, sync, tracking
@@ -52,6 +53,7 @@ def create_app(
     app.state.auth = config
     app.state.notifier = notifier_config
     app.state.limiter = RateLimiter()
+    app.state.listings = ListingsCache()  # merged listings between requests (logr.catalog)
     app.add_middleware(RateLimitMiddleware, limiter=app.state.limiter)
     auth_mod.ensure_users_table(str(db_path))
 

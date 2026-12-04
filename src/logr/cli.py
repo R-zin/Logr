@@ -18,6 +18,7 @@ import signal
 import sqlite3
 import sys
 import threading
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta, tzinfo
 from functools import cached_property
 from pathlib import Path
@@ -97,7 +98,14 @@ def select(
     if filter is not None:
         f = filter.merged(f)
     listings = group(items) if merge else [Listing(h) for h in items]
-    out = [lst for lst in listings if f.matches(lst.primary, now)]
+    return select_listings(listings, now=now, filter=f)
+
+
+def select_listings(listings: Iterable[Listing], *, now: datetime, filter: Filter) -> list[Listing]:
+    """``select`` for listings already merged (or not): the ones ``filter``
+    matches, soonest deadline first, as a new list. The API's listings cache
+    (``logr.catalog``) keeps the merge, so only this runs per request."""
+    out = [lst for lst in listings if filter.matches(lst.primary, now)]
     return sorted(out, key=lambda lst: _sort_key(lst.primary, now))
 
 

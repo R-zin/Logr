@@ -210,6 +210,12 @@ class Store:
 
     # --- reads ------------------------------------------------------------
 
+    def catalog_version(self) -> int:
+        """A number that changes, in the same transaction, with every write that
+        could change what ``all`` returns (triggers from migration 5; see
+        ``logr.catalog``), whichever process or connection made it."""
+        return int(self.db.execute("SELECT version FROM catalog_version WHERE id = 1").fetchone()[0])
+
     def all(self, sources: Iterable[Source] | None = None, *, include_delisted: bool = False) -> list[Hackathon]:
         clauses, args = [], []
         if sources:

@@ -41,13 +41,16 @@ def notifier_config(request: Request) -> notify.NotifierConfig:
 
 @router.get("/calendar.ics", response_class=Response,
             responses={200: {"content": {"text/calendar": {}}}, 404: {"description": "missing or unknown token"}})
-def calendar_ics(store: StoreDep, token: str | None = None) -> Response:
+def calendar_ics(request: Request, store: StoreDep, token: str | None = None) -> Response:
     # The token is the credential: no cookie needed, and a missing token is a 404
     # like an unknown one, so guessing learns nothing.
     user_id = ics.FeedTokens(store.db).user_for(token or "")
     if user_id is None:
         raise not_found("unknown calendar feed")
-    body = ics.build_calendar(ics.tracked_events(store, user_id, utcnow()))
+    # every subscriber's calendar app polls this: take the merged groups from the cache
+    groups = View(store, None, cache=getattr(request.app.state, "listings", None)).listings(include_delisted=True)
+    best = {uid: lst.primary for uid, lst in groups.by_uid.items()}
+    body = ics.build_calendar(ics.tracked_events(store, user_id, utcnow(), best=best))
     return Response(content=body.encode("utf-8"), media_type=ICS_TYPE,
                     headers={"Cache-Control": "private, max-age=300"})
 
