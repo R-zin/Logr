@@ -10,6 +10,10 @@ The web dashboard and any other client talk to this API. `logr serve` runs it wi
 - **A uid contains a colon**, e.g. `unstop:1794479`. In paths it is URL-encoded (`unstop%3A1794479`); the server accepts the raw colon too.
 - **CSRF.** Every non-GET request must carry the header `X-Requested-With: logr`; without it the server returns 403. Browsers can't add this header cross-site without CORS, and the API sends no CORS headers.
 - **Times are UTC.** The API never formats dates for display. The client renders them in the user's `tz` preference, falling back to the browser's timezone.
+- **Conditional GETs** (Phase 7.7, `logr.api.etag`).
+  - `GET /api/hackathons`, `GET /api/hackathons/{uid}` and `GET /api/tracked` send a weak `ETag`: a hash of the body, leaving out the listing's `now`. Sending it back in `If-None-Match` gets `304` with no body if nothing changed.
+  - `Cache-Control` is `private, no-cache` when signed in and `no-cache` when signed out, always with `Vary: Cookie`.
+  - Browsers do all this on their own. See `docs/PERFORMANCE.md`.
 
 ## Auth
 Two modes, chosen by `LOGR_AUTH`:
