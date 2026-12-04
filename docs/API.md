@@ -9,7 +9,7 @@ The web dashboard and any other client talk to this API. `logr serve` runs it wi
   - The client address comes from `X-Forwarded-For` only when the connection is from `LOGR_TRUSTED_PROXIES`. An IPv6 client counts by its /64 network (one home connection or server has all of those addresses); an IPv4-mapped IPv6 address counts as its IPv4 address.
   - The session is the `logr_session` cookie the request is signed in with (the last one, if a request sends several), and only if it is a real session: a made-up cookie counts as signed out.
   - At most 50,000 keys are kept; past that the least recently used are forgotten.
-- **Size limits** (`logr.limits`, per user; 400 with the limit in the message): 500 tracked hackathons; per tracked hackathon, notes up to 2000 characters each and 50000 in all, 100 to-dos of up to 500 characters, 50 teammates; 50 saved searches; repo URL 500 characters; a preference value 1000 characters. Each tracked hackathon keeps its latest 100 status changes; older ones are dropped.
+- **Size limits** (`logr.limits`, per user; 400 with the limit in the message): 500 tracked hackathons; per tracked hackathon, notes up to 2000 characters each and 50000 in all, 100 to-dos of up to 500 characters, 50 teammates; 50 saved searches; repo URL 500 characters; a preference value 1000 characters; 20 profile skills of up to 40 characters; 2000 hidden ("not interested") listings. Each tracked hackathon keeps its latest 100 status changes; older ones are dropped.
 - **Request bodies** are at most 1 MiB (`logr.api.bodylimit`); a bigger one gets 413 before the route runs (by `Content-Length`, or as soon as a chunked body passes the limit). `deploy/Caddyfile` sets the same limit.
 - **Caching.** Every `/api` response is `Cache-Control: private, no-store` unless the route sets its own: most answers are someone's own data, and no shared cache may keep them. The routes with their own are the conditional GETs below, `GET /api/calendar.ics` (`private, max-age=300`), and the export and health checks (`no-store`).
 - **A uid contains a colon**, e.g. `unstop:1794479`. In paths it is URL-encoded (`unstop%3A1794479`); the server accepts the raw colon too.
@@ -69,8 +69,10 @@ Two modes, chosen by `LOGR_AUTH`:
 
 **Query parameters for `GET /api/hackathons`**
 - Repeatable: `source`, `mode`, `theme`
-- Single: `within` (days, float), `q`, `region`, `min_prize` (USD), `team_size`, `include_closed` (bool), `merge` (bool, default true), `saved` (name of a saved search, which the other params override), `sort` (`deadline` or `prize`, default `deadline`), `limit` (default 50, max 500), `offset`
+- Single: `within` (days, float), `q`, `region`, `min_prize` (USD), `team_size`, `include_closed` (bool), `merge` (bool, default true), `saved` (name of a saved search, which the other params override), `sort` (`deadline`, `prize`, `newest`, `starts` or `participants`; default `deadline`), `limit` (default 50, max 500), `offset`
 - Applying preferences: if the user has a `default_search` pref and the request has no filter params and no `saved` or `no_prefs=1`, it is applied, and `"saved"` in the response names it.
+- `region` matches the location text (with city aliases: `bengaluru` finds "Bangalore"), the structured `place` (city or region), or a two-letter code for the place's country (`region=us` finds a San Francisco event).
+- Phase 8.2-8.3 parameters are described in [Discovery](#discovery-phase-82-83) below.
 
 **`HackathonDetail`** is `ListingOut` plus:
 - `rounds`: `[{"name", "kind", "starts_at", "ends_at"}]`
@@ -118,6 +120,47 @@ Any of these on a uid that isn't tracked returns 404.
 | `GET /api/prefs` | — | `{"<key>": {"value": str\|null, "description": str}}` for every key in `PREF_KEYS` |
 | `PUT /api/prefs/{key}` | `{"value"}` | 200. Validated like `logr prefs set`; 400 if invalid, 404 for an unknown key. |
 | `DELETE /api/prefs/{key}` | — | 204 |
+
+## Discovery (Phase 8.2-8.3)
+Filters, eligibility badges, sorting, "new since last visit" and "not interested". The filters are `searches.Filter` criteria, so saved searches, `logr list` and `logr search save` have them too. Everything per user (profile, hidden listings, last visit) is applied on top of the shared listings cache and never stored in it.
+
+**More query parameters for `GET /api/hackathons`**
+- `free=true`: only listings whose entry fee is known to be zero (`Filter.free`). An unknown fee doesn't match.
+- `kind` (repeatable): `hackathon`, `ideathon`, `quiz`, `case_study` or `other` (`Filter.kinds`). A listing that doesn't say doesn't match.
+- `country`: a two-letter ISO code, any case (`Filter.country`). Matches a listing held there (`place.country_code`), or open only to people from a list of countries that includes it (`eligibility.countries`). An online event open to everyone isn't in any country. A bad code → 400.
+- `open_to`: `student`, `professional` or `high_school` (`Filter.open_to`). Leaves out only listings whose eligibility says that group can't take part (`levels`, and `students_only` for professionals); a listing that says nothing counts as possibly open.
+- `include_invite_only=true`: invite-only listings are left out of every list unless this is set (`Filter.include_invite_only`). They still open by uid, and a user who tracks one still sees it in `GET /api/tracked`.
+- `sort`: also `newest` (most recently first seen by Logr), `starts` (not started yet, soonest first; then under way, most recently started first; then no start date) and `participants` (most registered first). Unknown values go last; ties keep the deadline order, whose own ties go by uid, so pages never shuffle.
+- `include_hidden=true`: also return listings the user marked "not interested" (with `"hidden": true`).
+- `new_since` (ISO-8601 with a zone): measure `new` from this time instead of the user's `discover_seen_at`. The dashboard sends the marker it got at the start of a visit, so "new" stays put while you browse. A bad time → 400.
+- `new_only=true`: only listings that are new.
+
+**More fields.** Each `ListingOut` in this list has `"new": bool` (first seen by Logr after the last visit; for a merged group, its earliest copy counts) and `"hidden": bool`. The response has `"new_since": "…Z"|null` (the time `new` is measured from; null means nothing is new, as on a first visit) and `"new_count": int` (how many of `total` are new).
+
+**`eligibility_warnings`** (on every `ListingOut`: lists, detail and the tracked list) are short reasons the signed-in user may not be able to take part, from their profile and the listing's `eligibility`: `"Invite only"`, `"For students"`, `"For high school students"`, `"For professionals"`, `"Ages 18–25"`, `"Ages 18+"`, `"Up to age 30"`, `"Open to IN, US only"` (three codes at most, then "and N more"). A rule the profile doesn't answer gives no warning, except invite-only. They are a badge: no listing is ever hidden because of them.
+
+**Profile preferences** (set with `PUT /api/prefs/{key}`, validated by `discovery.validate_pref`; 400 with a message if invalid):
+
+| Key | Value stored |
+|---|---|
+| `profile_student` | `yes`/`no` (also `true`/`false`), stored as `true`/`false` |
+| `profile_country` | two-letter ISO code, stored in capitals |
+| `profile_age` | whole years, 10 to 100 |
+| `skills` | comma-separated, at most 20 of up to 40 characters; duplicates (any case) dropped. Kept with the profile; nothing uses it yet. |
+| `discover_seen_at` | an ISO-8601 time with a zone, stored as UTC. Usually set by `POST /api/discover/seen`. |
+
+| Method & path | Auth | Body | Response |
+|---|---|---|---|
+| `POST /api/discover/seen` | signed in | — | `{"previous": "…Z"\|null, "seen_at": "…Z"}`: records now as the user's last look at Discover and returns the one before. Reading the list never does this; the dashboard calls it once per visit (per browser tab session). |
+| `GET /api/not-interested` | signed in | — | `{"items": [{"uid", "at", "hackathon": ListingOut\|null}]}`, most recently hidden first |
+| `POST /api/not-interested` | signed in | `{"uid"}` | 201 `{"uid", "at"}`; 200 if it was already hidden; 404 for a uid the user can't see (unknown, someone else's hand-added listing, a turned-off source they don't track); 400 past the limit |
+| `DELETE /api/not-interested/{uid}` | signed in | — | 204 (undo); 404 if the user hadn't hidden it |
+
+Hiding one copy hides the hackathon's whole merged group, in `GET /api/hackathons` and in `GET /api/calendar?scope=all`. Hiding doesn't change the catalog version, so the shared cache stays valid. Limit: 2000 hidden listings per user.
+
+**Field changes.** `HackathonDetail.date_changes` also records changes to `prize`, `mode`, `location` and `team_size` (as `"2–4"`, with `?` for an unknown bound), e.g. `{"field": "prize", "old_value": "Prize TBA", "new_value": "$5,000"}`. As with dates, a value published for the first time isn't a change, and a removed one is (`new_value: null`); a mode of `unknown` counts as not published. Reminders and "deadline moved" alerts still use only the date rows (`store.DATE_CHANGE_SQL`).
+
+**Statement budget.** A signed-in `GET /api/hackathons` reads the user's preferences once (default search, profile and last visit together) and the hidden list once, on top of the cached set: 8 SQL statements in all, one fewer than before Phase 8, because the per-user stores no longer re-check the schema the request's `Store` has just checked. The tracked list stays within 10 when it needs the profile (`tests/test_discovery_api.py`).
 
 ## Account and operations (Phase 6)
 

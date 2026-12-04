@@ -4,6 +4,7 @@ import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { AccountSettings } from "@/components/AccountSettings";
 import { CalendarFeed } from "@/components/CalendarFeed";
 import { NotifySettings } from "@/components/NotifySettings";
+import { ProfileSettings } from "@/components/ProfileSettings";
 import { SyncPanel } from "@/components/SyncPanel";
 import { ErrorState, InlineError, PageHeader, PageSection, SavedNote, SignInButtons, Skeleton, useDocTitle } from "@/components/ui";
 import { api, ApiError, type PrefKey, type SavedSearch } from "@/lib/api";
@@ -177,6 +178,7 @@ function Settings() {
       </PageSection>
       {me?.user && (
         <>
+          <ProfileSettings className="mt-10" />
           <NotifySettings className="mt-10" />
           <CalendarFeed className="mt-10" />
           <AccountSettings className="mt-10" />

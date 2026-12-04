@@ -38,3 +38,8 @@ def check_count(n: int, limit: int, what: str) -> None:
 MANUAL_MAX = 200  # listings one user has added by hand
 SUGGESTIONS_PENDING_MAX = 10  # one user's suggestions waiting for review
 SUGGESTIONS_DAY_MAX = 20  # suggestions one user makes in any 24 hours (rejected ones count)
+
+# Phase 8.2-8.3: the profile, and listings marked "not interested"
+SKILLS_MAX = 20  # skills in one profile
+SKILL_CHARS = 40  # one skill
+NOT_INTERESTED_MAX = 2_000  # listings one user has hidden

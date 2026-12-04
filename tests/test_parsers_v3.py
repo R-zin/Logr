@@ -498,7 +498,7 @@ def test_logr_show_prints_the_new_facts(tmp_path, monkeypatch, capsys):
         return {ln[2:22].strip(): ln[23:] for ln in lines if ln.startswith("  ") and not ln.startswith("   ")}
 
     nexus = show("unstop:1825823")
-    assert nexus["Kind"] == "hackathon" and nexus["Entry fee"] == "599 INR"
+    assert nexus["Kind"] == "hackathon" and nexus["Entry fee"] == "INR 599"
     assert nexus["Open to"] == "students only, undergrad"
     assert nexus["Eligibility"] == "Engineering Students, Undergraduate"
     assert nexus["Prizes"].startswith("#1: 10,000 INR, The best work gets an internship offer; #2: 7,500 INR")
@@ -512,9 +512,9 @@ def test_logr_show_prints_the_new_facts(tmp_path, monkeypatch, capsys):
     invite = show("devpost:39001")
     assert invite["Open to"] == "invite only"
     build = show("hack2skill:6afbd909dffa09e082d43012")
-    assert build["Entry fee"] == "free" and build["Open to"] == "ages 16–65"
+    assert build["Entry fee"] == "Free" and build["Open to"] == "ages 16–65"
     bay = show("luma:evt-GBmrVcljPOXQC9S")
-    assert bay["Time zone"] == "America/Los_Angeles" and "Entry fee" not in bay and "Open to" not in bay
+    assert bay["Organizer's zone"] == "America/Los_Angeles" and "Entry fee" not in bay and "Open to" not in bay
 
 
 def test_a_listing_gaining_v3_fields_is_not_a_date_change(tmp_path, monkeypatch):

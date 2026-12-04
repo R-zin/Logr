@@ -94,6 +94,13 @@ export default function PrivacyPage() {
             delete your account.
           </li>
           <li>
+            <strong>Your profile, if you fill it in.</strong> It holds whether you are a student, your country, your age
+            and the skills you list. The first three are compared with what a listing says about who may take part, to show
+            you a &ldquo;may not be eligible&rdquo; badge; they never hide a listing and nobody else sees them. Also when
+            you last looked at Discover, so listings that appeared since then can be marked new. Kept until you change
+            or remove them, or delete your account.
+          </li>
+          <li>
             <strong>Hackathons you add or suggest.</strong> A hackathon you add by hand is stored with the details you
             type and seen only by you, never by other users or in the public list. It is kept until you remove it or
             delete your account, and it is in your data download. A hackathon you suggest for everyone waits for an

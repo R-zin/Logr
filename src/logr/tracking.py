@@ -111,11 +111,14 @@ class Tracker:
     (except ``track``) and return the updated ``Tracked``. Writes are committed
     immediately."""
 
-    def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER) -> None:
-        """Tables come from ``logr.migrations`` (applied here if the database is behind)."""
+    def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER, *, migrate: bool = True) -> None:
+        """Tables come from ``logr.migrations`` (applied here if the database is
+        behind). ``migrate=False`` when the caller's ``Store`` has just migrated
+        this connection: the API does, to keep within its statement budget."""
         self.user_id = user_id
         self.db = db
-        migrations.migrate(db)
+        if migrate:
+            migrations.migrate(db)
 
     # --- internals ---------------------------------------------------------
 

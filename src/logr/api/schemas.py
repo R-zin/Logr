@@ -83,6 +83,10 @@ class ListingOut(BaseModel):
     # owner ever sees one); the login credited for a community listing
     owned: bool = False
     suggested_by: str | None = None
+    # Phase 8.3, set by GET /api/hackathons only: first seen by Logr after the
+    # user's last look at Discover; marked "not interested" (with include_hidden)
+    new: bool = False
+    hidden: bool = False
 
 
 class HackathonList(BaseModel):
@@ -91,6 +95,10 @@ class HackathonList(BaseModel):
     filter: dict[str, Any]
     saved: str | None
     now: UTCDateTime
+    # Phase 8.3: the last visit ``new`` is measured from (null: nothing is new),
+    # and how many of ``total`` are new
+    new_since: UTCDateTime | None = None
+    new_count: int = 0
 
 
 class RoundOut(BaseModel):
@@ -414,3 +422,25 @@ class ReasonIn(BaseModel):
 
 class TakeDownIn(BaseModel):
     reason: str = Field(default="", max_length=500)
+
+
+# --- discovery: not interested, last visit (Phase 8.3) ----------------------------
+
+
+class NotInterestedIn(BaseModel):
+    uid: str = Field(max_length=300)
+
+
+class NotInterestedOut(BaseModel):
+    uid: str
+    at: UTCDateTime
+    hackathon: ListingOut | None = None  # null if the listing has gone
+
+
+class NotInterestedList(BaseModel):
+    items: list[NotInterestedOut]
+
+
+class SeenOut(BaseModel):
+    previous: UTCDateTime | None  # the visit before this one (null: the first)
+    seen_at: UTCDateTime

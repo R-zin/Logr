@@ -1,8 +1,10 @@
 // End-to-end smoke test against a running `logr serve` (real API + built dashboard).
 // Usage: node scripts/smoke.mjs [base-url=http://127.0.0.1:8000]
-// Read-only: it loads every page and checks for content, console errors,
-// failed /api calls and the Content Security Policy (each page must carry one,
-// and nothing on it may be blocked). It does not change any data.
+// It loads every page and checks for content, console errors, failed /api
+// calls and the Content Security Policy (each page must carry one, and nothing
+// on it may be blocked). Almost read-only: opening Discover records the local
+// user's last look at it (the discover_seen_at preference), as any visit does,
+// and the Discover check hides one listing and undoes it.
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
 
@@ -50,10 +52,33 @@ async function check(name, path, test) {
   }
 }
 await check("discover", "/?no_prefs=1", (t) => /\d+ hackathons?/.test(t));
+// Phase 8.2-8.3: the sort menu, the new filters, "not interested" and its undo.
+const apiGet = (path) => page.evaluate((p) => fetch(p).then((r) => r.json()), path);
+await check("discover: sorts, filters, not interested", "/?no_prefs=1", async () => {
+  const sorts = await page.getByLabel("Sort by").locator("option").allInnerTexts();
+  if (sorts.join("|") !== "Deadline|Prize|Newest|Starts soonest|Most participants") throw new Error(`sort options: ${sorts}`);
+  await page.getByRole("button", { name: /More filters/ }).click();
+  for (const name of ["Ideathon", "Free to enter", "Include invite-only", "Show hidden"])
+    await page.getByText(name, { exact: true }).waitFor();
+  await page.getByLabel("Open to", { exact: true }).selectOption("student");
+  await page.waitForURL(/open_to=student/);
+  await page.getByLabel("Sort by").selectOption("newest");
+  await page.waitForURL(/sort=newest/);
+  await page.waitForLoadState("networkidle");
+  if (!(await apiGet("/api/prefs")).discover_seen_at?.value) throw new Error("the visit wasn't recorded");
+  const hide = page.getByRole("button", { name: /^Not interested in / }).first();
+  const name = await hide.getAttribute("aria-label");
+  await hide.click();
+  await page.getByText(/It won.t show in your lists/).waitFor();
+  if ((await apiGet("/api/not-interested")).items.length !== 1) throw new Error("not hidden on the server");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.getByRole("button", { name }).waitFor();
+  return (await apiGet("/api/not-interested")).items.length === 0;
+});
 await check("my hackathons", "/mine/", (t) => /Pipeline|not tracking|Track/i.test(t));
 await check("calendar", "/calendar/", (t) => /Mon|Tue/.test(t));
 await check("saved searches", "/searches/", (t) => t.length > 0);
-await check("settings", "/settings/", (t) => /sync|timezone/i.test(t) && /Download your data/.test(t));
+await check("settings", "/settings/", (t) => /sync|timezone/i.test(t) && /Download your data/.test(t) && /Are you a student\?/.test(t));
 await check("admin", "/admin/", (t) => /Admin/.test(t) && /Sync/.test(t));
 await check("add a hackathon", "/add/", (t) => /Only me/.test(t) && /Added by you/.test(t) && /Your suggestions/.test(t));
 await check("suggestion review", "/admin/suggestions/", (t) => /Suggested hackathons/.test(t) && /Waiting/.test(t));

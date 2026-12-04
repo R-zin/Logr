@@ -16,6 +16,11 @@ from logr.models import DATE_FIELDS, USER_SOURCES, Hackathon, Source, owner_key,
 from logr.sources import CONNECTORS, DEFAULT_OFF
 
 TRACKED_DATES = DATE_FIELDS
+# Phase 8.3: other facts whose changes ``date_changes`` records (shown on the
+# detail page; Phase 9 may alert on them). Reminders and "deadline moved"
+# alerts read only the date rows: ``DATE_CHANGE_SQL``.
+TRACKED_FIELDS = ("prize", "mode", "location", "team_size")
+DATE_CHANGE_SQL = (f"(field IN ({','.join(repr(f) for f in TRACKED_DATES)}) OR field LIKE 'round: %')")
 DELIST_AFTER = 3  # consecutive successful syncs a listing must be missing from
 SOURCES_ENV = "LOGR_SOURCES"
 
@@ -167,7 +172,7 @@ class Store:
                     self.db.execute("UPDATE hackathons SET last_seen_at = ? WHERE uid = ?", (now, h.uid))
                     res.unchanged += 1
                     continue
-                for f, old_v, new_v in self._date_diff(old_raw, payload):
+                for f, old_v, new_v in self._changes(old_raw, payload):
                     self.db.execute(
                         "INSERT INTO date_changes (uid, field, old_value, new_value, changed_at) VALUES (?,?,?,?,?)",
                         (h.uid, f, old_v, new_v, now),
@@ -180,6 +185,33 @@ class Store:
                 )
                 res.updated += 1
         return res
+
+    @classmethod
+    def _changes(cls, old_raw: dict[str, Any], new: dict[str, Any]) -> list[tuple[str, str | None, str | None]]:
+        """Every row ``date_changes`` gets for one update: date moves, then the
+        other tracked facts, sorted by field."""
+        old = Hackathon.model_validate(old_raw).model_dump(mode="json")
+        return sorted(cls._date_diff(old, new) + cls._field_diff(old, new))
+
+    @staticmethod
+    def _field_diff(old: dict[str, Any], new: dict[str, Any]) -> list[tuple[str, str | None, str | None]]:
+        """Changes to prize, mode, location and team size ("Prize TBA" → "$5,000").
+        As with dates, a value published for the first time (often a detail
+        page read after the listing) isn't a change; one taken away is."""
+        def team(d: dict[str, Any]) -> str | None:
+            lo, hi = d.get("team_size_min"), d.get("team_size_max")
+            return None if lo is None and hi is None else f"{lo or '?'}–{hi or '?'}"
+
+        def value(d: dict[str, Any], f: str) -> str | None:
+            v = team(d) if f == "team_size" else d.get(f)
+            return None if v in (None, "") or (f == "mode" and v == "unknown") else str(v)
+
+        out = []
+        for f in TRACKED_FIELDS:
+            old_v, new_v = value(old, f), value(new, f)
+            if old_v is not None and old_v != new_v:
+                out.append((f, old_v, new_v))
+        return out
 
     @staticmethod
     def _date_diff(old_raw: dict[str, Any], new: dict[str, Any]) -> list[tuple[str, str | None, str | None]]:
@@ -334,6 +366,11 @@ class Store:
         r = self.db.execute("SELECT first_seen_at, last_seen_at, delisted_at FROM hackathons WHERE uid=?",
                             (uid,)).fetchone()
         return Meta(r["first_seen_at"], r["last_seen_at"], r["delisted_at"]) if r else None
+
+    def first_seen(self) -> dict[str, str]:
+        """uid -> ``first_seen_at`` of every public listing, for "newest" and
+        "new since last visit" (Phase 8.3). One query; the listings cache keeps it."""
+        return {r[0]: r[1] for r in self.db.execute("SELECT uid, first_seen_at FROM hackathons WHERE owner IS NULL")}
 
     def history(self, uid: str) -> list[sqlite3.Row]:
         return self.db.execute(

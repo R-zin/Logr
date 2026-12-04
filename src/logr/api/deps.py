@@ -9,7 +9,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 
-from logr import auth, catalog
+from logr import auth, catalog, discovery
 from logr.auth import User
 from logr.catalog import Listings, ListingsCache
 from logr.dedupe import Listing
@@ -96,20 +96,22 @@ class View:
         assert self.user is not None
         return self.user.id
 
+    # migrate=False: ``get_store``'s Store has just migrated this connection
+
     @cached_property
     def tracker(self) -> Tracker:
         assert self.user is not None
-        return Tracker(self.store.db, self.user.id)
+        return Tracker(self.store.db, self.user.id, migrate=False)
 
     @cached_property
     def searches(self) -> SavedSearches:
         assert self.user is not None
-        return SavedSearches(self.store.db, self.user.id)
+        return SavedSearches(self.store.db, self.user.id, migrate=False)
 
     @cached_property
     def prefs(self) -> Preferences:
         assert self.user is not None
-        return Preferences(self.store.db, self.user.id)
+        return Preferences(self.store.db, self.user.id, migrate=False)
 
     @cached_property
     def tracked_map(self) -> dict[str, Tracked]:
@@ -195,6 +197,38 @@ class View:
             memo[uid] = self.store.get(uid)
         return memo[uid]
 
+    # --- discovery (Phase 8.2-8.3): per user, applied on top of the shared listings ---
+
+    @cached_property
+    def pref_values(self) -> dict[str, str]:
+        """The user's preferences, read once per request: default search,
+        profile and last visit all come from here. Empty when signed out."""
+        return self.prefs.all() if self.user is not None else {}
+
+    @cached_property
+    def profile(self) -> discovery.Profile:
+        return discovery.Profile.from_prefs(self.pref_values)
+
+    @cached_property
+    def not_interested(self) -> discovery.NotInterested:
+        assert self.user is not None
+        return discovery.NotInterested(self.store.db, self.user.id, migrate=False)
+
+    @cached_property
+    def hidden(self) -> frozenset[str]:
+        """uids this user marked "not interested" (one query, when asked)."""
+        return self.not_interested.uids() if self.user is not None else frozenset()
+
+    def eligibility_warnings(self, h: Hackathon) -> list[str]:
+        """``discovery.eligibility_warnings`` for this user. The profile is read
+        only for a listing whose rules depend on it, so a page without any
+        (and the tracked list's statement budget) costs nothing extra."""
+        e = h.eligibility
+        if e is None:
+            return []
+        asks = e.students_only or e.levels or e.min_age is not None or e.max_age is not None or e.countries
+        return discovery.eligibility_warnings(e, self.profile if asks else discovery.Profile())
+
     # --- shapes ---
 
     def listing_out(self, h: Hackathon, others: list[Hackathon]) -> ListingOut:
@@ -215,6 +249,7 @@ class View:
             is_free=h.is_free, place=h.place, event_tz=h.event_tz, prizes=list(h.prizes),
             application_required=h.application_required, links=h.links, winners_announced=h.winners_announced,
             suggested_by=h.suggested_by,
+            eligibility_warnings=self.eligibility_warnings(h),
         )
 
     def others_of(self, h: Hackathon) -> list[Hackathon]:

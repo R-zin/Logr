@@ -7,10 +7,11 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
+from logr import discovery
 from logr.cli import select_listings
 from logr.dedupe import Listing
-from logr.models import Hackathon, Mode, Source, to_utc
-from logr.searches import Filter, prize_usd
+from logr.models import Hackathon, Kind, Mode, Source, to_utc
+from logr.searches import Filter, norm_country
 from logr.tracking import upcoming
 
 from . import etag
@@ -28,6 +29,7 @@ from .schemas import (
 router = APIRouter(prefix="/api")
 
 MAX_CALENDAR_DAYS = 100
+OpenTo = Literal["student", "professional", "high_school"]  # the keys of searches.OPEN_TO
 DEADLINE_LABELS = ("registration closes", "submission due")
 
 
@@ -48,26 +50,46 @@ def list_hackathons(
     min_prize: float | None = None,
     team_size: Annotated[int | None, Query(ge=1)] = None,
     include_closed: bool | None = None,
+    # Phase 8.2
+    free: bool | None = None,
+    kind: Annotated[list[Kind] | None, Query()] = None,
+    country: str | None = None,
+    open_to: OpenTo | None = None,
+    include_invite_only: bool | None = None,
+    # Phase 8.3
+    include_hidden: bool = False,
+    new_since: str | None = None,
+    new_only: bool = False,
     merge: bool = True,
     saved: str | None = None,
     no_prefs: bool = False,
-    sort: Literal["deadline", "prize"] = "deadline",
+    sort: discovery.Sort = "deadline",
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Response:
-    params = Filter(
-        sources=list(source) if source else None,
-        modes=list(mode) if mode else None,
-        within_days=within,
-        search=q or None,
-        include_closed=bool(include_closed),
-        themes=[t for t in theme if t.strip()] or None if theme else None,
-        region=region or None,
-        min_prize_usd=min_prize,
-        team_size=team_size,
-    )
+    try:
+        params = Filter(
+            sources=list(source) if source else None,
+            modes=list(mode) if mode else None,
+            within_days=within,
+            search=q or None,
+            include_closed=bool(include_closed),
+            themes=[t for t in theme if t.strip()] or None if theme else None,
+            region=region or None,
+            min_prize_usd=min_prize,
+            team_size=team_size,
+            free=bool(free),
+            kinds=list(kind) if kind else None,
+            country=norm_country(country) if country else None,
+            open_to=open_to,
+            include_invite_only=bool(include_invite_only),
+        )
+        since = discovery.parse_when(new_since) if new_since else None
+    except ValueError as exc:
+        raise bad_request(str(exc)) from None
     has_filter_params = any(v is not None for v in (
-        source, mode, theme, within, q, region, min_prize, team_size, include_closed))
+        source, mode, theme, within, q, region, min_prize, team_size, include_closed,
+        free, kind, country, open_to, include_invite_only))
 
     # Saved-search precedence (same as `logr list`): ?saved=, else the
     # default_search pref when the request carries no filter params at all.
@@ -82,7 +104,7 @@ def list_hackathons(
             raise not_found(f"no saved search {saved_name!r}")
         f = base.merged(params)
     elif view.user is not None and not no_prefs and not has_filter_params:
-        default = view.prefs.get("default_search")
+        default = view.pref_values.get("default_search")
         key = _norm_name(default) if default else None
         base = view.searches.get(key) if key else None
         if base is not None:  # a dangling default_search is ignored
@@ -92,16 +114,27 @@ def list_hackathons(
     merged = view.listings(f.sources, f.include_closed)
     listed = merged.groups if merge else [Listing(h) for h in merged.records]
     rows = select_listings([*listed, *view.own_groups()], now=view.now, filter=f)  # 8.4: plus your own
-    if sort == "prize":
-        # descending USD value, unknown last; ties keep deadline order (stable sort)
-        rows.sort(key=lambda lst: (prize_usd(lst.primary.prize) is None, -(prize_usd(lst.primary.prize) or 0.0)))
+    # Per user, on top of the shared set (never cached): hidden listings, the
+    # order, and what's new since the user's last look at Discover.
+    hidden = view.hidden
+    if not include_hidden:
+        rows = discovery.without_hidden(rows, hidden)
+    rows = discovery.sort_listings(rows, sort, view.now, merged.first_seen)
+    if since is None:
+        since = discovery.last_visit(view.pref_values)
+    new = {id(lst) for lst in rows if discovery.is_new(lst, merged.first_seen, since)}
+    if new_only:
+        rows = [lst for lst in rows if id(lst) in new]
     page = rows[offset: offset + limit]
     out = HackathonList(
-        items=[view.listing_out(lst.primary, lst.others) for lst in page],
+        items=[view.listing_out(lst.primary, lst.others).model_copy(update={
+            "new": id(lst) in new, "hidden": any(h.uid in hidden for h in lst.all)}) for lst in page],
         total=len(rows),
         filter=f.to_dict(),
         saved=saved_name,
         now=view.now,
+        new_since=since,
+        new_count=len(new),
     )
     # ``now`` differs on every request; the rest says whether anything changed
     return etag.model_response(request, out, private=view.user is not None, volatile={"now"})
@@ -192,7 +225,8 @@ def calendar(
             for d in upcoming(best, t, start):
                 add(t.uid, title, d.label, d.at, d.approximate, _deadline_kind(d.label), t.status)
     else:
-        for lst in select_listings([*view.listings().groups, *view.own_groups()], now=start, filter=Filter()):
+        open_now = select_listings([*view.listings().groups, *view.own_groups()], now=start, filter=Filter())
+        for lst in discovery.without_hidden(open_now, view.hidden):  # "not interested" too
             h: Hackathon = lst.primary
             t = view.tracked_of(lst.all)
             status = t.status if t else None

@@ -18,8 +18,18 @@ import {
   cx,
   useDocTitle,
 } from "@/components/ui";
-import { api, ApiError, type DateChange, type HackathonDetail, type Round, type TrackedOut } from "@/lib/api";
-import { MODE_LABEL, ROUND_KIND_LABEL, fieldLabel, sourceLabel, teamSize } from "@/lib/labels";
+import { DiscoveryBadges } from "@/components/HackathonRow";
+import { api, ApiError, type DateChange, type HackathonDetail, type Mode, type Round, type TrackedOut } from "@/lib/api";
+import {
+  MODE_LABEL,
+  ROUND_KIND_LABEL,
+  TEXT_FIELDS,
+  describeEligibility,
+  entryFee,
+  fieldLabel,
+  sourceLabel,
+  teamSize,
+} from "@/lib/labels";
 import { useNow, useSession } from "@/lib/session";
 import { formatDate, formatShort, parse, relative, urgency } from "@/lib/time";
 
@@ -92,9 +102,22 @@ function Timeline({ rounds, tz, now }: { rounds: Round[]; tz: string; now: Date 
   );
 }
 
+/** The organizer's own clock (Phase 8.3), when it reads differently from the user's. */
+function TheirTime({ at, eventTz, tz, now }: { at: string; eventTz: string | null; tz: string; now: Date }) {
+  if (!eventTz || eventTz === tz) return null;
+  const theirs = formatShort(at, eventTz, now);
+  if (theirs === formatShort(at, tz, now)) return null;
+  return (
+    <span className="ml-2 text-xs text-faint" title={`The organizer's timezone: ${eventTz}`}>
+      {theirs} organizer&apos;s time
+    </span>
+  );
+}
+
 function ChangeRow({ c, tz, now }: { c: DateChange; tz: string; now: Date }) {
-  const o = parse(c.old_value);
-  const n = parse(c.new_value);
+  const text = TEXT_FIELDS.has(c.field); // prize, mode, location, team size: not times
+  const o = text ? null : parse(c.old_value);
+  const n = text ? null : parse(c.new_value);
   let verb = "changed";
   let tone = "text-muted";
   let delta = "";
@@ -111,7 +134,10 @@ function ChangeRow({ c, tz, now }: { c: DateChange; tz: string; now: Date }) {
     }
   } else if (!o && n) verb = "announced";
   else if (o && !n) verb = "removed";
-  const show = (v: string | null, d: Date | null) => (d ? formatShort(v, tz, now) : v ? (v.length > 40 ? `${v.slice(0, 40)}…` : v) : "—");
+  else if (text && c.old_value && !c.new_value) verb = "removed";
+  const label = (v: string) => (c.field === "mode" ? (MODE_LABEL[v as Mode] ?? v) : v);
+  const show = (v: string | null, d: Date | null) =>
+    d ? formatShort(v, tz, now) : v ? (v.length > 40 ? `${label(v).slice(0, 40)}…` : label(v)) : "—";
   return (
     <li className="flex flex-col gap-0.5 py-3 text-sm sm:flex-row sm:items-baseline sm:gap-4">
       <time dateTime={c.changed_at} className="w-28 shrink-0 text-xs text-faint">
@@ -124,7 +150,7 @@ function ChangeRow({ c, tz, now }: { c: DateChange; tz: string; now: Date }) {
           {delta && ` by ${delta}`}
         </span>
         <p className="text-xs tabular-nums text-muted">
-          <span className={cx(o && "line-through decoration-faint")}>{show(c.old_value, o)}</span>
+          <span className={cx((o || (text && c.old_value)) && "line-through decoration-faint")}>{show(c.old_value, o)}</span>
           <span className="mx-1.5 text-faint">→</span>
           <span className="text-ink">{show(c.new_value, n)}</span>
         </p>
@@ -196,6 +222,8 @@ function Detail() {
   const setTracking = (t: TrackedOut | null) => setH((prev) => (prev ? { ...prev, tracking: t, tracked_status: t?.status ?? null } : prev));
   const nd = h.next_deadline;
   const u = nd ? urgency(nd.at, now) : "later";
+  const fee = entryFee(h.entry_fee);
+  const who = describeEligibility(h.eligibility);
 
   return (
     <article>
@@ -210,6 +238,7 @@ function Detail() {
             {h.suggested_by && <SuggestedBy login={h.suggested_by} />}
             {me?.is_admin && h.source === "community" && <TakeDown uid={h.uid} />}
             {h.delisted_at && <span className="chip bg-warm-soft text-warm">Delisted {formatDate(h.delisted_at, tz)}</span>}
+            <DiscoveryBadges h={h} />
           </div>
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{h.title}</h1>
           {h.organizer && <p className="mt-1 text-sm text-muted">by {h.organizer}</p>}
@@ -233,6 +262,16 @@ function Detail() {
               </li>
             )}
             {h.participants != null && <li>{h.participants.toLocaleString()} registered</li>}
+            {/* Phase 8.2-8.3 */}
+            {fee && fee !== "Free" && <li>Entry fee {fee}</li>}
+            {who && <li>Who can take part: {who}</li>}
+            {h.links?.participants && (
+              <li>
+                <a href={h.links.participants} target="_blank" rel="noreferrer" className="link inline-flex items-center gap-1">
+                  Participants <IconExternal width={12} height={12} />
+                </a>
+              </li>
+            )}
           </ul>
           {h.themes.length > 0 && (
             <ul className="mt-3 flex flex-wrap gap-1.5" aria-label="Themes">
@@ -263,7 +302,10 @@ function Detail() {
                   <p className="text-xs font-medium uppercase tracking-wider text-faint">Next deadline</p>
                   <p className="mt-0.5 text-base font-semibold first-letter:uppercase">{nd.label}</p>
                 </div>
-                <DeadlineWhen at={nd.at} approximate={nd.approximate} tz={tz} now={now} layout="inline" long />
+                <div className="text-right">
+                  <DeadlineWhen at={nd.at} approximate={nd.approximate} tz={tz} now={now} layout="inline" long />
+                  <TheirTime at={nd.at} eventTz={h.event_tz} tz={tz} now={now} />
+                </div>
               </div>
             )}
             <div className="px-5 py-4">
@@ -281,6 +323,7 @@ function Detail() {
                         {approx && <Approx />}
                         <span className={cx(!past && "text-ink")}>{formatShort(v, tz, now)}</span>
                         <span className="ml-2 text-xs text-faint">{relative(v, now)}</span>
+                        <TheirTime at={v} eventTz={h.event_tz} tz={tz} now={now} />
                       </dd>
                     </div>
                   );
@@ -297,7 +340,7 @@ function Detail() {
 
           {h.date_changes.length > 0 && (
             <section className="card px-5 py-4">
-              <SectionTitle>Date changes</SectionTitle>
+              <SectionTitle>Changes</SectionTitle>
               <ul className="divide-y divide-line">
                 {[...h.date_changes].reverse().map((c, i) => (
                   <ChangeRow key={i} c={c} tz={tz} now={now} />

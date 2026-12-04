@@ -86,7 +86,7 @@ from logr import emailconfirm, locks, migrations
 from logr.dedupe import best_records
 from logr.models import Deadline, Hackathon
 from logr.searches import Preferences
-from logr.store import Store
+from logr.store import DATE_CHANGE_SQL, Store
 from logr.tracking import TERMINAL, Tracker, upcoming
 
 DEFAULT_OFFSETS: tuple[timedelta, ...] = (timedelta(days=7), timedelta(days=1), timedelta(hours=3))
@@ -917,12 +917,13 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
         # dates are the ones you're shown and reminded of. Twins often report the
         # same move (in one sync, or a pass apart), so a row whose new value is the
         # one last seen for that field is an echo. A single record never echoes:
-        # each of its changes differs from the one before.
+        # each of its changes differs from the one before. Only dates: the
+        # table also records prize, mode, location and team size (Phase 8.3).
         uids = [t.uid] if h is None or h.uid == t.uid else [t.uid, h.uid]
         last: dict[str, str | None] = {}
         for row in store.db.execute(
                 "SELECT id, field, old_value, new_value, changed_at FROM date_changes "
-                f"WHERE uid IN ({','.join('?' * len(uids))}) ORDER BY id", uids).fetchall():
+                f"WHERE uid IN ({','.join('?' * len(uids))}) AND {DATE_CHANGE_SQL} ORDER BY id", uids).fetchall():
             echo = row["field"] in last and last[row["field"]] == row["new_value"]
             last[row["field"]] = row["new_value"]
             changed = _parse_dt_opt(row["changed_at"])
