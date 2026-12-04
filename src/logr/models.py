@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -25,6 +26,65 @@ class Source(StrEnum):
     HACK2SKILL = "hack2skill"
     LUMA = "luma"
     LINKEDIN = "linkedin"  # Phase 6: user-submitted posts, no scraping
+    # Phase 8.5 connectors (off until their terms are reviewed; docs/SOURCES.md)
+    HACKCLUB = "hackclub"
+    HACKQUEST = "hackquest"
+    MLH = "mlh"
+    HACKEREARTH = "hackerearth"
+    # Phase 8.4: added by hand. MANUAL is private to its owner (``Hackathon.owner``);
+    # COMMUNITY is a suggestion an admin approved into the public catalog.
+    MANUAL = "manual"
+    COMMUNITY = "community"
+
+
+def owner_key(user_id: str) -> str:
+    """``Hackathon.owner`` for a listing one user added by hand."""
+    return f"u:{user_id}"
+
+
+# Listings people add rather than Logr syncing them: never subject to LOGR_SOURCES.
+USER_SOURCES = frozenset({Source.LINKEDIN, Source.MANUAL, Source.COMMUNITY})
+
+
+class Kind(StrEnum):
+    """What sort of event (Unstop's ``subtype`` and similar). None = not stated."""
+
+    HACKATHON = "hackathon"
+    IDEATHON = "ideathon"
+    QUIZ = "quiz"
+    CASE_STUDY = "case_study"
+    OTHER = "other"
+
+
+class Level(StrEnum):
+    """Who an event is open to, by stage of life."""
+
+    HIGH_SCHOOL = "high_school"
+    UNDERGRAD = "undergrad"
+    GRAD = "grad"
+    PROFESSIONAL = "professional"
+
+
+# Facts only (docs/SOURCES.md): free text copied from a source is capped.
+SHORT_TEXT = 200
+_ISO2 = re.compile(r"[A-Z]{2}")
+_ISO4217 = re.compile(r"[A-Z]{3}")
+
+
+def _short(v: str | None) -> str | None:
+    if v is None:
+        return None
+    v = " ".join(v.split())
+    return (v[: SHORT_TEXT - 1] + "…") if len(v) > SHORT_TEXT else (v or None)
+
+
+def _country(v: str | None) -> str | None:
+    if v is None:
+        return None
+    v = v.strip().upper()
+    if not _ISO2.fullmatch(v):
+        raise ValueError(f"not an ISO 3166-1 alpha-2 country code: {v!r}")
+    return v
 
 
 class Mode(StrEnum):
@@ -99,6 +159,90 @@ class Round(BaseModel):
         return _utc(v)
 
 
+class Eligibility(BaseModel):
+    """Who may take part. Every field is None/empty when the source doesn't say;
+    sources are incomplete, so a mismatch is shown as a warning, never hidden."""
+
+    invite_only: bool | None = None
+    students_only: bool | None = None
+    levels: list[Level] = Field(default_factory=list)
+    min_age: int | None = None
+    max_age: int | None = None
+    countries: list[str] = Field(default_factory=list)  # ISO 3166-1 alpha-2; empty = anywhere / unknown
+    raw_text: str | None = None  # the source's own short wording, at most SHORT_TEXT characters
+
+    @field_validator("countries")
+    @classmethod
+    def _iso2(cls, v: list[str]) -> list[str]:
+        return sorted({c for c in (_country(x) for x in v) if c})
+
+    @field_validator("raw_text")
+    @classmethod
+    def _cap(cls, v: str | None) -> str | None:
+        return _short(v)
+
+
+class Money(BaseModel):
+    amount: float = Field(ge=0)
+    currency: str  # ISO 4217, e.g. "INR"
+
+    @field_validator("currency")
+    @classmethod
+    def _iso4217(cls, v: str) -> str:
+        v = v.strip().upper()
+        if not _ISO4217.fullmatch(v):
+            raise ValueError(f"not an ISO 4217 currency code: {v!r}")
+        return v
+
+
+class Place(BaseModel):
+    """Where an in-person event happens; ``Hackathon.location`` stays the display string."""
+
+    venue: str | None = None
+    city: str | None = None
+    region: str | None = None
+    country_code: str | None = None  # ISO 3166-1 alpha-2
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+
+    @field_validator("country_code")
+    @classmethod
+    def _iso2(cls, v: str | None) -> str | None:
+        return _country(v)
+
+    @field_validator("venue", "city", "region")
+    @classmethod
+    def _cap(cls, v: str | None) -> str | None:
+        return _short(v)
+
+
+class Prize(BaseModel):
+    """One prize; ``Hackathon.prize`` stays the summary string."""
+
+    rank: int | None = None  # 1 = first place; None = a special/sponsor prize
+    title: str | None = None  # "Best use of AI", at most SHORT_TEXT characters
+    amount: float | None = Field(default=None, ge=0)
+    currency: str | None = None  # ISO 4217
+    non_cash: str | None = None  # "Swag kit", "Internship interview"
+    sponsor: str | None = None
+
+    @field_validator("currency")
+    @classmethod
+    def _iso4217(cls, v: str | None) -> str | None:
+        return None if v is None else Money._iso4217(v)
+
+    @field_validator("title", "non_cash", "sponsor")
+    @classmethod
+    def _cap(cls, v: str | None) -> str | None:
+        return _short(v)
+
+
+class Links(BaseModel):
+    submission: str | None = None
+    gallery: str | None = None
+    participants: str | None = None
+
+
 class Deadline(NamedTuple):
     label: str
     at: datetime
@@ -136,6 +280,21 @@ class Hackathon(BaseModel):
     approx_fields: list[str] = Field(default_factory=list)
     rounds: list[Round] = Field(default_factory=list)
 
+    # --- model v3 (Phase 8.1): all optional; None means the source doesn't say ---
+    kind: Kind | None = None
+    eligibility: Eligibility | None = None
+    entry_fee: Money | None = None  # amount 0 = free; None = unknown
+    place: Place | None = None
+    event_tz: str | None = None  # IANA zone the organizer states times in
+    prizes: list[Prize] = Field(default_factory=list)
+    application_required: bool | None = None  # registration is an application that may be refused
+    links: Links | None = None
+    winners_announced: bool | None = None
+    # Phase 8.4: who may see a listing added by hand ("u:<user_id>"; Phase 9 adds
+    # "w:<workspace_id>"). None = the public catalog. Only Source.MANUAL has one.
+    owner: str | None = None
+    suggested_by: str | None = None  # Source.COMMUNITY: the login credited
+
     fetched_at: datetime = Field(default_factory=utcnow)
 
     @model_validator(mode="before")
@@ -153,6 +312,23 @@ class Hackathon(BaseModel):
     def _to_utc(cls, v: datetime | None) -> datetime | None:
         return _utc(v)
 
+    @field_validator("event_tz")
+    @classmethod
+    def _zone(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"unknown IANA time zone: {v!r}") from None
+        return v
+
+    @model_validator(mode="after")
+    def _owner_only_for_manual(self) -> Hackathon:
+        if (self.owner is not None) != (self.source is Source.MANUAL):
+            raise ValueError("a listing has an owner exactly when its source is manual")
+        return self
+
     @field_validator("approx_fields")
     @classmethod
     def _known_fields(cls, v: list[str]) -> list[str]:
@@ -164,6 +340,19 @@ class Hackathon(BaseModel):
     @property
     def uid(self) -> str:
         return f"{self.source}:{self.source_id}"
+
+    @property
+    def is_free(self) -> bool | None:
+        """True/False when the entry fee is known, None when it isn't."""
+        return None if self.entry_fee is None else self.entry_fee.amount == 0
+
+    @property
+    def invite_only(self) -> bool:
+        return bool(self.eligibility and self.eligibility.invite_only)
+
+    @property
+    def country_code(self) -> str | None:
+        return self.place.country_code if self.place else None
 
     @property
     def dates_approximate(self) -> bool:

@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, PlainSerializer
 
+from logr.models import Eligibility, Links, Money, Place, Prize
 from logr.tracking import Status
 
 
@@ -63,6 +64,24 @@ class ListingOut(BaseModel):
     approx_fields: list[str]
     next_deadline: DeadlineOut | None
     tracked_status: Status | None
+    # model v3 (Phase 8.1): None/empty when the source doesn't say
+    kind: str | None = None
+    eligibility: Eligibility | None = None
+    entry_fee: Money | None = None
+    is_free: bool | None = None
+    place: Place | None = None
+    event_tz: str | None = None
+    prizes: list[Prize] = []
+    application_required: bool | None = None
+    links: Links | None = None
+    winners_announced: bool | None = None
+    # Phase 8.2: reasons the signed-in user may not be eligible (their profile
+    # against ``eligibility``); shown as a badge, never used to hide a listing
+    eligibility_warnings: list[str] = []
+    # Phase 8.4: true for a listing the signed-in user added by hand (only its
+    # owner ever sees one); the login credited for a community listing
+    owned: bool = False
+    suggested_by: str | None = None
 
 
 class HackathonList(BaseModel):

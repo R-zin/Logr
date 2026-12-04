@@ -42,12 +42,15 @@ from logr.sync import SyncOptions, sync
 
 FIX = Path(__file__).parent / "fixtures"
 MAX_FACT_CHARS = 200
-LINK_FIELDS = {"url", "image_url"}
+LINK_FIELDS = {"url", "image_url", "submission", "gallery", "participants"}  # the last three: Hackathon.links
 FACT_FIELDS = {
     "source", "source_id", "title", "url", "organizer", "mode", "location", "themes", "prize",
     "participants", "team_size_min", "team_size_max", "image_url",
     "registration_opens_at", "registration_closes_at", "submission_deadline", "starts_at", "ends_at",
     "approx_fields", "rounds",
+    # model v3 (Phase 8.1): structured facts; their free-text parts are capped by the model
+    "kind", "eligibility", "entry_fee", "place", "event_tz", "prizes", "application_required", "links",
+    "winners_announced", "owner", "suggested_by",
 }
 ROUND_FIELDS = {"name", "kind", "starts_at", "ends_at"}
 # fixtures are from late November 2026: sync "then", so listings are open and get detail requests

@@ -13,7 +13,7 @@ from logr import auth, catalog
 from logr.auth import User
 from logr.catalog import Listings, ListingsCache
 from logr.dedupe import Listing
-from logr.models import Deadline, Hackathon, Source, utcnow
+from logr.models import Deadline, Hackathon, Source, owner_key, utcnow
 from logr.searches import Preferences, SavedSearches, prize_usd
 from logr.sources import images_allowed
 from logr.store import Store
@@ -148,19 +148,38 @@ class View:
         lst = self.group_of(uid)
         if lst is not None:
             return next((h for h in lst.all if h.uid == uid), None)
-        return self._turned_off(uid)
+        return self._outside_cache(uid)
 
     def best(self, uid: str) -> Hackathon | None:
         """Record to take deadlines from: the merged primary (see ``cli.Ctx.best``)."""
         lst = self.group_of(uid)
-        return lst.primary if lst is not None else self._turned_off(uid)
+        return lst.primary if lst is not None else self._outside_cache(uid)
 
-    def _turned_off(self, uid: str) -> Hackathon | None:
-        """A listing of a source LOGR_SOURCES turned off isn't in the (public)
-        cached set, but a user who tracks it still sees it: read it by itself,
-        once per request. A uid of an enabled source that isn't in the set isn't
-        in the database, so that costs no query."""
-        if self.store.is_enabled(uid.split(":", 1)[0]):
+    def visible(self, h: Hackathon) -> bool:
+        """THE rule for showing one listing by uid: one added by hand only to its
+        owner; one of a source LOGR_SOURCES turned off only to users who track
+        it; any other to everyone."""
+        if h.owner is not None:
+            return self.user is not None and h.owner == owner_key(self.user.id)
+        return self.store.is_enabled(h.source) or self.tracked_of([h]) is not None
+
+    @cached_property
+    def own_listings(self) -> dict[str, Hackathon]:
+        """The listings this user added by hand, by uid (one query, when needed)."""
+        if self.user is None:
+            return {}
+        return {h.uid: h for h in self.store.owned(owner_key(self.user.id), include_delisted=True)}
+
+    def _outside_cache(self, uid: str) -> Hackathon | None:
+        """Listings the (public) cached set leaves out but this user may still
+        see: the ones they added by hand, and ones of a source LOGR_SOURCES
+        turned off that they track, read by itself once per request. A uid of an
+        enabled source that isn't in the set isn't in the database, so that
+        costs no query."""
+        src = uid.split(":", 1)[0]
+        if src == Source.MANUAL.value:
+            return self.own_listings.get(uid)
+        if self.store.is_enabled(src):
             return None
         memo: dict[str, Hackathon | None] = self.__dict__.setdefault("_off_records", {})
         if uid not in memo:
@@ -182,6 +201,10 @@ class View:
             submission_deadline=h.submission_deadline, starts_at=h.starts_at, ends_at=h.ends_at,
             approx_fields=list(h.approx_fields), next_deadline=deadline_out(h.next_deadline(self.now)),
             tracked_status=t.status if t else None,
+            kind=h.kind.value if h.kind else None, eligibility=h.eligibility, entry_fee=h.entry_fee,
+            is_free=h.is_free, place=h.place, event_tz=h.event_tz, prizes=list(h.prizes),
+            application_required=h.application_required, links=h.links, winners_announced=h.winners_announced,
+            suggested_by=h.suggested_by,
         )
 
     def others_of(self, h: Hackathon) -> list[Hackathon]:

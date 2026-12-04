@@ -146,7 +146,7 @@ def test_catalog_version_moves_with_every_listing_change_and_only_then(tmp_path)
         raw.execute("DELETE FROM hackathons WHERE uid = ?", (two.uid,))
     raw.close()
     assert s.catalog_version() != v, "deleted (retention)"
-    assert migrations.version(s.db) == 5
+    assert migrations.version(s.db) == migrations.latest()
 
 
 # --- the cache ------------------------------------------------------------------------

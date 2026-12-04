@@ -887,7 +887,7 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     items: list[tuple[datetime, int, str, Message]] = []
     suppressed: list[str] = []
     for t in tracker.all():
-        h = best.get(t.uid) or store.get(t.uid)
+        h = best.get(t.uid) or store.get_for(t.uid, user_id)
         for d in upcoming(h, t, now):
             due = [o for o in offsets if d.at - o <= now < d.at]
             if due:
@@ -904,7 +904,7 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
             continue
         # changes since the previous pass, but never from before the user tracked it
         after = max(since, t.added_at) if since is not None else t.added_at
-        own = store.get(t.uid) or h
+        own = store.get_for(t.uid, user_id) or h
         # Your record's history, plus that of the merged group's best record: its
         # dates are the ones you're shown and reminded of. Twins often report the
         # same move (in one sync, or a pass apart), so a row whose new value is the

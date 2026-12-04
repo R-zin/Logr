@@ -48,6 +48,8 @@ TABLES = {
     "notify_state": "when your last reminder check ran",
     "notify_retry": "if a channel failed to deliver a \"deadline moved\" alert, its text",
     "email_addresses": "Email addresses you confirm.",
+    "suggestions": "A hackathon you suggest for everyone waits for an administrator with your account noted",
+    "not_interested": "Which listings you marked “Not interested”, and when.",
     "invites": "the invite record notes which account used it",
 }
 

@@ -309,6 +309,70 @@ END;
 """
 
 
+_DISCOVERY = """
+-- Model v3 (Phase 8). Columns copied out of hackathons.data for filtering and
+-- privacy; Store.upsert_many writes them with the record.
+-- owner: who may see a listing added by hand ("u:<user_id>"; Phase 9 adds
+-- "w:<workspace_id>"). NULL = the public catalog. Every public read filters on it.
+ALTER TABLE hackathons ADD COLUMN owner TEXT;
+ALTER TABLE hackathons ADD COLUMN kind TEXT;
+ALTER TABLE hackathons ADD COLUMN country_code TEXT;
+UPDATE hackathons SET owner = json_extract(data, '$.owner'), kind = json_extract(data, '$.kind'),
+    country_code = json_extract(data, '$.place.country_code');
+CREATE INDEX ix_h_owner ON hackathons(owner) WHERE owner IS NOT NULL;
+CREATE INDEX ix_h_kind ON hackathons(kind);
+CREATE INDEX ix_h_country ON hackathons(country_code);
+
+-- The listings cache holds public listings only, so a change to a private one
+-- (added by hand) mustn't make every web process rebuild it.
+DROP TRIGGER catalog_on_insert;
+DROP TRIGGER catalog_on_delete;
+DROP TRIGGER catalog_on_update;
+CREATE TRIGGER catalog_on_insert AFTER INSERT ON hackathons
+WHEN NEW.owner IS NULL
+BEGIN
+    UPDATE catalog_version SET version = version + 1 WHERE id = 1;
+END;
+CREATE TRIGGER catalog_on_delete AFTER DELETE ON hackathons
+WHEN OLD.owner IS NULL
+BEGIN
+    UPDATE catalog_version SET version = version + 1 WHERE id = 1;
+END;
+CREATE TRIGGER catalog_on_update AFTER UPDATE ON hackathons
+WHEN (OLD.owner IS NULL OR NEW.owner IS NULL)
+     AND (OLD.data IS NOT NEW.data OR OLD.delisted_at IS NOT NEW.delisted_at
+          OR OLD.source IS NOT NEW.source OR OLD.uid IS NOT NEW.uid OR OLD.owner IS NOT NEW.owner)
+BEGIN
+    UPDATE catalog_version SET version = version + 1 WHERE id = 1;
+END;
+
+-- "Suggest for everyone" (8.4): a hackathon a user proposes for the public
+-- catalog, waiting for an admin. data holds the proposed Hackathon fields
+-- (JSON); uid is the community listing an approval created.
+CREATE TABLE suggestions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     TEXT NOT NULL,
+    data        TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at  TEXT NOT NULL,
+    reviewed_by TEXT,
+    reviewed_at TEXT,
+    reason      TEXT,
+    uid         TEXT
+);
+CREATE INDEX ix_suggestions_status ON suggestions(status, created_at);
+CREATE INDEX ix_suggestions_user ON suggestions(user_id);
+
+-- "Not interested" (8.3): listings a user hid from their own lists
+CREATE TABLE not_interested (
+    user_id TEXT NOT NULL,
+    uid     TEXT NOT NULL,
+    at      TEXT NOT NULL,
+    PRIMARY KEY (user_id, uid)
+);
+"""
+
+
 def _accounts(db: sqlite3.Connection) -> None:
     for stmt in statements(_ACCOUNTS):
         db.execute(stmt)
@@ -324,12 +388,18 @@ def _catalog(db: sqlite3.Connection) -> None:
         db.execute(stmt)
 
 
+def _discovery(db: sqlite3.Connection) -> None:
+    for stmt in statements(_DISCOVERY):
+        db.execute(stmt)
+
+
 STEPS: list[Migration] = [
     Migration(1, "baseline: every table as of Phase 6", _baseline),
     Migration(2, "sync_runs: field coverage (drift detection)", _sync_coverage),
     Migration(3, "accounts: server-side sessions, invites, disabled users", _accounts),
     Migration(4, "email: confirmed reminder addresses, bounces; deliveries apart from skipped stages", _email),
     Migration(5, "catalog_version: bumped on every listing change, for the listings cache", _catalog),
+    Migration(6, "model v3: owner, kind, country columns; suggestions; not interested", _discovery),
 ]
 
 # Tables holding one user's data, keyed by ``user_id`` (``users`` by ``id``):
@@ -337,8 +407,10 @@ STEPS: list[Migration] = [
 USER_TABLES = (
     "tracked", "tracked_status_history", "tracked_team", "tracked_checklist",
     "saved_searches", "preferences", "feed_tokens", "notify_sent", "notify_state", "notify_retry",
-    "sessions", "email_addresses",
+    "sessions", "email_addresses", "suggestions", "not_interested",
 )
+# Listings a user added by hand are rows of ``hackathons`` with ``owner =
+# models.owner_key(user_id)``: export, import and account deletion cover them too.
 
 
 # --- running them -------------------------------------------------------------

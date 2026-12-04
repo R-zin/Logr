@@ -406,6 +406,21 @@ winners_announced: bool | None
 - Devpost's invite-only events are kept, flagged, and hidden by default.
 - Indexed columns: `country_code` and `kind`.
 
+Contract, written first (`tests/test_model_v3.py`). Every rule below was checked by reverting it and watching a test fail.
+- **Model.** `logr.models`: `Kind`, `Level`, `Eligibility`, `Money`, `Place`, `Prize`, `Links`.
+  - Country and currency codes are checked. Text copied from a source is capped at 200 characters on one line.
+  - `owner` is set exactly when the source is `manual`; `owner_key(user_id)` gives `"u:<id>"`. A community listing carries `suggested_by` instead.
+- **Schema step 6.** Adds the `owner`, `kind` and `country_code` columns, written by `upsert_many`, plus the `suggestions` and `not_interested` tables (both user data).
+  - The catalog-version triggers ignore private listings, so adding one never rebuilds the public cache.
+- **Privacy.** `Store.all()` returns only public listings (`owner IS NULL`); `Store.owned(owner)` returns a user's own.
+  - Code that shows one listing by uid goes through `View.visible` (API) or `Store.get_for(uid, user_id)` (calendar, reminders).
+  - Found while writing it: the detail endpoint showed anyone a hand-added listing by uid. That is fixed and tested.
+- **Sources.**
+  - `USER_SOURCES` (LinkedIn, manual, community) are never turned off.
+  - Connectors in `DEFAULT_OFF` (MLH, Hack Club, HackQuest, HackerEarth) stay off unless `LOGR_SOURCES` names them.
+  - A source without a registered connector is off.
+- **API and web.** `ListingOut` carries the v3 fields, plus `eligibility_warnings`, `owned` and `suggested_by`, filled in by 8.2 and 8.4. `web/lib/api.ts` has the matching types.
+
 **8.2 Filters and profile**
 - **New filters:** `--free`, `--kind`, `--country`, `--open-to student|professional|high_school` and `--include-invite-only`, in the CLI, the API and saved searches.
 - **Profile prefs:** `profile_student`, `profile_country`, `profile_age` and `skills`.

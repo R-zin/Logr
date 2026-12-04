@@ -31,3 +31,7 @@ def check_count(n: int, limit: int, what: str) -> None:
     """``n`` already exist; adding one more must stay within ``limit``."""
     if n >= limit:
         raise LimitReached(f"at most {limit} {what}")
+
+# Phase 8.4: listings added by hand, and suggestions for the public catalog
+MANUAL_MAX = 200  # listings one user has added by hand
+SUGGESTIONS_PENDING_MAX = 10  # one user's suggestions waiting for review

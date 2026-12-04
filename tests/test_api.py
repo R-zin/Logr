@@ -152,7 +152,10 @@ def test_list_default_merges_and_sorts_by_deadline(client):
         "uid", "title", "url", "organizer", "mode", "location", "themes", "prize", "prize_usd", "participants",
         "team_size_min", "team_size_max", "image_url", "source", "sources", "also_listed",
         "registration_opens_at", "registration_closes_at", "submission_deadline", "starts_at", "ends_at",
-        "approx_fields", "next_deadline", "tracked_status"}
+        "approx_fields", "next_deadline", "tracked_status",
+        # model v3 (Phase 8.1)
+        "kind", "eligibility", "entry_fee", "is_free", "place", "event_tz", "prizes", "application_required",
+        "links", "winners_announced", "eligibility_warnings", "owned", "suggested_by"}
 
 
 def test_list_no_merge_and_include_closed(client):

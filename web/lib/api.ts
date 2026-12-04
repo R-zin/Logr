@@ -1,6 +1,18 @@
 // Typed client for the Logr HTTP API (docs/API.md). Same origin: `/api/...`.
 
-export type Source = "devpost" | "devfolio" | "unstop" | "hack2skill" | "luma" | "linkedin";
+export type Source =
+  | "devpost"
+  | "devfolio"
+  | "unstop"
+  | "hack2skill"
+  | "luma"
+  | "linkedin"
+  | "hackclub"
+  | "hackquest"
+  | "mlh"
+  | "hackerearth"
+  | "manual"
+  | "community";
 export type Mode = "online" | "offline" | "hybrid" | "unknown";
 export type Status =
   | "interested"
@@ -77,6 +89,67 @@ export interface ListingOut {
   approx_fields: string[];
   next_deadline: Deadline | null;
   tracked_status: Status | null;
+  // model v3 (Phase 8.1): null/empty when the source doesn't say
+  kind: Kind | null;
+  eligibility: Eligibility | null;
+  entry_fee: Money | null;
+  is_free: boolean | null;
+  place: Place | null;
+  event_tz: string | null;
+  prizes: Prize[];
+  application_required: boolean | null;
+  links: Links | null;
+  winners_announced: boolean | null;
+  /** Why the signed-in user may not be eligible: a badge, never a reason to hide. */
+  eligibility_warnings: string[];
+  /** A listing the signed-in user added by hand (only its owner sees one). */
+  owned: boolean;
+  /** The login credited for a community listing. */
+  suggested_by: string | null;
+}
+
+export type Kind = "hackathon" | "ideathon" | "quiz" | "case_study" | "other";
+export type Level = "high_school" | "undergrad" | "grad" | "professional";
+
+export interface Eligibility {
+  invite_only: boolean | null;
+  students_only: boolean | null;
+  levels: Level[];
+  min_age: number | null;
+  max_age: number | null;
+  /** ISO 3166-1 alpha-2; empty = anywhere or unknown */
+  countries: string[];
+  raw_text: string | null;
+}
+
+export interface Money {
+  amount: number;
+  /** ISO 4217 */
+  currency: string;
+}
+
+export interface Place {
+  venue: string | null;
+  city: string | null;
+  region: string | null;
+  country_code: string | null;
+  lat: number | null;
+  lng: number | null;
+}
+
+export interface Prize {
+  rank: number | null;
+  title: string | null;
+  amount: number | null;
+  currency: string | null;
+  non_cash: string | null;
+  sponsor: string | null;
+}
+
+export interface Links {
+  submission: string | null;
+  gallery: string | null;
+  participants: string | null;
 }
 
 /** Filter.to_dict(): unset criteria are omitted. */

@@ -94,6 +94,16 @@ export default function PrivacyPage() {
             delete your account.
           </li>
           <li>
+            <strong>Hackathons you add or suggest.</strong> A hackathon you add by hand is stored with its details
+            and seen only by you; it is kept until you remove it or delete your account. A hackathon you suggest for
+            everyone waits for an administrator with your account noted; if they approve it, it joins the public list,
+            crediting your login unless you delete your account, and if they reject it, the reason is kept with it.
+          </li>
+          <li>
+            <strong>Hackathons you hide.</strong> Which listings you marked &ldquo;Not interested&rdquo;, and when. Kept
+            until you undo it or delete your account.
+          </li>
+          <li>
             <strong>Email addresses you confirm.</strong> Each address you asked reminders to go to, when you confirmed
             it, and whether mail to it bounced. While a confirmation link is outstanding, a fingerprint of its token;
             the link works for <Period k="email_link_hours" unit="hours" />. An address you never confirmed is dropped

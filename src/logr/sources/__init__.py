@@ -16,6 +16,10 @@ CONNECTORS: dict[Source, type[Connector]] = {
     Source.LUMA: LumaConnector,
 }
 
+# Connectors left off unless LOGR_SOURCES names them: their owners' permission
+# is pending (docs/SOURCES.md, PLAN.md 1.5). Registering one in CONNECTORS
+# doesn't turn it on.
+DEFAULT_OFF: frozenset[Source] = frozenset({Source.MLH, Source.HACKCLUB, Source.HACKQUEST, Source.HACKEREARTH})
 
 
 def images_allowed(source: Source) -> bool:
@@ -24,4 +28,4 @@ def images_allowed(source: Source) -> bool:
     return conn is not None and conn.images_allowed
 
 
-__all__ = ["CONNECTORS", "Connector", "images_allowed"]
+__all__ = ["CONNECTORS", "DEFAULT_OFF", "Connector", "images_allowed"]

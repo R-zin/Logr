@@ -27,7 +27,6 @@ from datetime import UTC, datetime, timedelta
 
 from logr import accounts, migrations
 from logr.models import Source
-from logr.sources import CONNECTORS
 from logr.store import enabled_sources, source_enabled
 
 SENT_DAYS = 90
@@ -65,7 +64,7 @@ def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False,
     """``enabled``: the enabled sources (default ``LOGR_SOURCES``)."""
     migrations.migrate(db)
     enabled = enabled_sources() if enabled is None else enabled
-    off = [s.value for s in CONNECTORS if not source_enabled(s, enabled)]
+    off = [s.value for s in Source if not source_enabled(s, enabled)]
     out = Pruned()
     sent_before = _iso(now - timedelta(days=SENT_DAYS))
     enrich_before = _iso(now - timedelta(days=ENRICH_DAYS))
