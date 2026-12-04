@@ -17,3 +17,9 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
+  # the Dockerfile's node and python base images; Litestream (the LITESTREAM_VERSION
+  # build argument) and Caddy (compose.yaml) are updated by hand: docs/OPERATIONS.md
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: monthly

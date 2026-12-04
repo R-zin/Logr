@@ -1,0 +1,22 @@
+# Litestream 0.5: copies every change to Logr's SQLite database to
+# S3-compatible storage within about a second. Values come from the
+# environment (compose.yaml passes the LITESTREAM_* settings from deploy/.env);
+# the access keys are read from LITESTREAM_ACCESS_KEY_ID and
+# LITESTREAM_SECRET_ACCESS_KEY.
+#
+# Restore: docs/OPERATIONS.md. Test that it works: scripts/restore_drill.sh.
+
+dbs:
+  - path: /data/logr.db
+    replica:
+      type: s3
+      bucket: ${LITESTREAM_BUCKET}
+      path: ${LITESTREAM_PATH}
+      endpoint: ${LITESTREAM_ENDPOINT}
+      region: ${LITESTREAM_REGION}
+
+# A full snapshot every day; changes are kept for a week, so any moment of the
+# last 7 days can be restored (`litestream restore -timestamp ...`).
+snapshot:
+  interval: 24h
+  retention: 168h

@@ -1,0 +1,17 @@
+# HTTPS for Logr. Caddy gets and renews the certificate for $LOGR_DOMAIN and
+# forwards everything to the web service. It replaces any X-Forwarded-For a
+# client sends with the client's real address; Logr believes that header only
+# from Caddy (LOGR_TRUSTED_PROXIES in compose.yaml).
+#
+# No access log here on purpose: Logr writes its own, with the calendar-feed
+# token and other credentials in URLs blanked. If you add `log` to this site,
+# filter the query string out first (see docs/OPERATIONS.md).
+
+{$LOGR_DOMAIN} {
+	# Compress the dashboard's files, not API responses: compressed responses
+	# that mix secrets with request input can leak them (BREACH).
+	@static not path /api/*
+	encode @static zstd gzip
+
+	reverse_proxy web:8000
+}
