@@ -295,6 +295,14 @@ Status of 7.2: done. Deviations and notes:
   - An OWASP ZAP baseline scan.
   - An **access-control test suite**: every per-user and per-workspace endpoint, called as a different user, must return 404.
 
+Status of 7.3: done. Deviations and notes:
+- Headers come from one middleware (`logr.api.security`). HSTS is sent only on HTTPS requests. The API's policy also sets `base-uri` and `form-action` to `'none'`.
+- Each dashboard page's CSP allows only its own inline scripts, hashed by `npm run build` into `web/out/csp.json`. Without that file, pages run no inline script (failing closed) and the server logs a warning once.
+- The access-control suite classifies every route; an unclassified route fails it. Non-admins get 403 on admin routes.
+- Found on the way: a disabled account's calendar feed kept working, and a disabled account still got reminders. Both stop now.
+- `/api/docs` loads Swagger UI from a CDN, so it's off on hosted servers unless `LOGR_API_DOCS=on`.
+- The ZAP job has not run yet: there's no Docker locally, so its first run is in CI.
+
 **7.4 Privacy and legal**
 - **Pages:**
   - a privacy policy listing the data stored (email, OAuth id, tracking data, notification destinations) and every third party it goes to (OAuth providers, the email provider, Telegram, Discord, the LLM provider);
@@ -305,6 +313,12 @@ Status of 7.2: done. Deviations and notes:
   - GDPR basics, plus India's DPDP Act, since many users come through Unstop and Devfolio;
   - reminders and digests are opt-in.
 
+Status of 7.4: done as drafts. Deviations and notes:
+- The legal pages read the operator's details from `GET /api/site` at run time.
+- A test keeps the privacy policy true to the code: what's stored, retention periods, third parties.
+- The operator must fill in the `[Operator: …]` parts and have the pages reviewed.
+- Accounts are 18+ (DPDP parental consent): stated but not enforced.
+
 **7.5 Source terms and permissions**
 - **Review.** Read the ToS of each enabled source. Write to Devpost, Devfolio, Unstop, Hack2skill, Luma, MLH and HackQuest with a short description of Logr:
   - it is free;
@@ -314,6 +328,12 @@ Status of 7.2: done. Deviations and notes:
 - **What's stored:** facts and links only (title, dates, mode, location, prize, link). No copied descriptions.
 - **Banner images:** shown only where a source allows it.
 - **Turning a source off:** `LOGR_SOURCES` lets the admin disable one at once if asked, and the takedown process is documented.
+
+Status of 7.5: done, except the permission requests, which are the owner's to send (drafts in docs/SOURCES.md). Deviations and notes:
+- **Source terms.** Devpost's terms ban automated access and using its content without written consent. Luma's allow only its public interfaces and ban republishing. Ask both before a public launch, or run with `LOGR_SOURCES=devfolio,unstop,hack2skill`. Unstop's and Hack2skill's terms pages need JavaScript and weren't read.
+- **Turning a source off.** Its listings disappear at once, but users keep the listings they already track.
+- **Images.** The API serves no images (the dashboard never showed them) until a source allows them.
+- **No per-listing block list yet.** A row deleted by hand comes back at the next sync.
 
 **7.6 Deployment and operations**
 - **Containers.** A Docker image and compose file:
@@ -328,10 +348,25 @@ Status of 7.2: done. Deviations and notes:
   - JSON logs.
 - **Email.** A transactional provider with SPF, DKIM and DMARC set up, instead of personal SMTP.
 
+Status of 7.6: done; Docker, compose and a real Litestream restore are first run by CI or the owner (no Docker locally). Deviations and notes:
+- Litestream ships inside the Logr image, with a one-shot `restore` service that refills an empty volume.
+- sentry-sdk 3.x and 2.x are both handled. 3.x rejected the old settings and would have crashed start-up.
+- No SQLite change was needed; tests guard the rules Litestream relies on.
+- Caddy compresses dashboard files only, not API responses.
+- Still the owner's: choose an S3-compatible provider and an email provider, and run the first drill (`scripts/restore_drill.sh --from compose`).
+
 **7.7 Performance with many users**
 - **Listings cache.** The merged, enriched listing set is kept in memory and rebuilt once per sync, since listings only change then. Each user's tracked flags are applied on top, and `/api/hackathons` returns an `ETag`.
 - **Load test.** k6 or locust, measured against the targets in §6.
 - **When to move to Postgres.** Move when a second app instance is needed (for high availability, or CPU saturation after the cache), or when write latency at p95 goes over 100 ms. Until then SQLite with WAL on one VM is simpler and cheaper. Keep the `Store` and `Tracker` interfaces clean now, so the swap stays contained.
+
+Status of 7.7: done; measured on an Apple M2, not yet on a 2-vCPU server. Deviations and notes:
+- **Cache invalidation.** A `catalog_version` (schema v5), bumped by triggers on listing changes in the writer's own transaction, tells every process when to rebuild the cached set.
+- **Cache key.** The set is keyed by the enabled sources as well. A tracked listing from a turned-off source is read by itself.
+- **ETags** on listings, detail and tracked: `private, no-cache` when signed in, with `Vary: Cookie`.
+- **Results at 50 requests a second, merged code with the security middleware.** Listings: p50 7 ms, p95 11 ms, p99 15 ms. Tracked: p95 8 ms. No failures.
+- **Before the cache**, at the same rate, listings p50 was 42 s, with drops and timeouts.
+- **Statement count.** The tracked list runs exactly 10 statements.
 
 **Agents:**
 - (a) accounts, sessions and abuse limits;

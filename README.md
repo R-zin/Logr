@@ -144,11 +144,14 @@ src/logr/
   accounts.py      server-side sessions, invite codes, the admin's user list
   limits.py        size limits per user (tracked, notes, to-dos, teammates, saved searches)
   emailconfirm.py  reminder emails only to confirmed addresses; bounces
+  catalog.py       the merged listings, cached per catalog version
+  logging_config.py  text or JSON logs, with credentials redacted
+  error_reporting.py optional Sentry, without personal data
   userdata.py      per-user export/import/delete, database backups
   retention.py     pruning of old data
   sync.py          runs connectors and enrichment; failures are isolated per source
   cli.py           command-line interface
-  api/             FastAPI JSON API (docs/API.md)
+  api/             FastAPI JSON API (docs/API.md); security.py: headers and CSP; ratelimit.py
   auth.py          local mode, GitHub/Google OAuth, sessions, CSRF
   notify.py        reminders, moved/health alerts; email, Telegram, Discord; daily cap per user
   ics.py           iCalendar feed and per-user feed tokens
@@ -156,6 +159,19 @@ src/logr/
 web/               Next.js dashboard (static export served by `logr serve`)
 tests/             offline tests against recorded API fixtures
 ```
+
+## Running Logr for other people
+
+- **Production:** `docker compose --env-file deploy/.env up -d` runs the dashboard and API, the scheduler, Caddy (HTTPS) and Litestream (continuous backups). See [docs/DEPLOY.md](docs/DEPLOY.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
+- **Before opening it up:**
+  - set `LOGR_OPERATOR_NAME` and `LOGR_CONTACT_EMAIL`;
+  - review the draft Privacy, Terms and Contact pages;
+  - read [docs/SOURCES.md](docs/SOURCES.md): some sources' terms need their permission, and `LOGR_SOURCES` chooses which are used.
+- **Security:**
+  - every response carries security headers and a Content Security Policy;
+  - an access-control suite covers every route;
+  - CI runs an OWASP ZAP baseline scan.
+- **Performance:** one `logr serve` caches the merged listings and answers repeat requests with 304. The load test and results are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Tests
 
