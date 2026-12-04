@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 
-from logr.models import DATE_FIELDS, Hackathon, Source
+from logr.models import DATE_FIELDS, Eligibility, Hackathon, Source
 
 # Generic words that say nothing about *which* hackathon it is.
 _STOP = {
@@ -118,6 +118,30 @@ def _precision(h: Hackathon) -> tuple[int, int, int]:
     return (-exact - len(h.rounds), SOURCE_RANK.get(h.source, 9), len(h.uid))
 
 
+# Facts the merged primary takes from a twin when it doesn't state them itself
+# (a Luma copy is often the primary, and Luma says nothing about fees, prizes
+# or who may enter). Taken from the most precise twin that states each.
+FILLED_FROM_TWINS = ("kind", "eligibility", "entry_fee", "place", "event_tz", "prizes",
+                     "application_required", "links", "winners_announced", "participants")
+
+
+def _stated(v: object) -> bool:
+    return v is not None and v != []
+
+
+def with_twin_facts(primary: Hackathon, others: list[Hackathon]) -> Hackathon:
+    """The group's primary with the facts it lacks filled in from its twins,
+    and invite-only if any copy is: filters, badges and the detail page judge
+    the hackathon by everything its sources say, not by the copy that happens
+    to have the most exact dates. The primary itself is stored unchanged."""
+    update = {f: v for f in FILLED_FROM_TWINS if not _stated(getattr(primary, f))
+              for v in [next((getattr(o, f) for o in others if _stated(getattr(o, f))), None)] if v is not None}
+    elig: Eligibility | None = update.get("eligibility", primary.eligibility)
+    if any(o.invite_only for o in others) and not (elig and elig.invite_only):
+        update["eligibility"] = (elig or Eligibility()).model_copy(update={"invite_only": True})
+    return primary.model_copy(update=update) if update else primary
+
+
 def group(items: list[Hackathon]) -> list[Listing]:
     parent = list(range(len(items)))
 
@@ -159,7 +183,7 @@ def group(items: list[Hackathon]) -> list[Listing]:
             else:
                 used.add(m.source)
                 rest.append(m)
-        out.append(Listing(primary, rest))
+        out.append(Listing(with_twin_facts(primary, rest), rest))
     return out
 
 

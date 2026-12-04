@@ -164,7 +164,7 @@ def test_repeat_requests_read_one_version_row_not_every_listing(catalog, sql_log
     listing_reads = [q for q in sql_log if "FROM hackathons" in q]
     # Phase 8.4: a signed-in request also reads that user's own listings added by
     # hand (never cached: they're private), by the owner index; nothing else.
-    own = [q for q in listing_reads if q.startswith("SELECT data FROM hackathons WHERE owner = 'u:")]
+    own = [q for q in listing_reads if q.startswith("SELECT data, first_seen_at FROM hackathons WHERE owner = 'u:")]
     assert listing_reads == own and len(own) == 2 * sum(1 for u in clients if u is not None), listing_reads
     path, *_ = catalog
     plan = " ".join(r[3] for r in Store(path).db.execute("EXPLAIN QUERY PLAN " + own[0].replace("'u:", "'x:")))

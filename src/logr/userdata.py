@@ -15,16 +15,21 @@ calendar-feed token (a credential; import issues none, the user makes a new
 one) and notification bookkeeping (``notify_*``: state, not the user's data).
 
 ``hackathons`` (Phase 8.4) are the ones the user added by hand, without
-``owner``: an import gives them to the importing user, checked like ``logr
-add``, under a new uid if theirs is taken, so a file can never claim someone
-else's listing; tracking rows follow the new uid. A tracking row naming a
-listing added by hand that isn't in the file is refused. ``suggestions`` are
-for the user to see and aren't imported: they were decisions on this server.
+``owner``: an import gives them to the importing user, rebuilt from what
+``logr add`` takes (``ListingFields``, checked the same way; a file whose
+listing sets anything else, such as links or a credit, is refused), under a
+new uid if theirs is taken, so a file can never claim someone else's listing;
+tracking rows follow the new uid. A tracking row naming a listing added by
+hand that isn't in the file is refused. ``not_interested`` (hidden listings)
+keeps only listings that exist here and the importer may see. ``suggestions``
+are for the user to see and aren't imported: they were decisions on this
+server.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,7 +38,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError
 
-from logr import limits, manual, migrations, notify, suggestions
+from logr import discovery, limits, manual, migrations, notify, suggestions
 from logr.limits import MANUAL_MAX
 from logr.manual import ListingFields
 from logr.models import Hackathon, Source, owner_key
@@ -46,7 +51,7 @@ VERSION = 1
 
 # What an export holds, in import order.
 EXPORT_TABLES = ("tracked", "tracked_status_history", "tracked_team", "tracked_checklist",
-                 "saved_searches", "preferences")
+                 "saved_searches", "preferences", "not_interested")
 _STATUS_COLUMNS = {"tracked": ("status",), "tracked_status_history": ("old_status", "new_status")}
 
 
@@ -145,30 +150,72 @@ def _validate(db: sqlite3.Connection, data: Any) -> dict[str, list[dict[str, Any
                     raise BadExport(f"{t}[{i}].{col}: unknown status {v!r}")
             if t == "preferences":
                 _check_pref(i, r)
+            elif t == "not_interested":
+                _check_hidden(i, r)
+    if len(tables.get("not_interested") or []) > limits.NOT_INTERESTED_MAX:
+        raise BadExport(f"not_interested: at most {limits.NOT_INTERESTED_MAX} hidden listings")
     return tables
 
 
+def _check_hidden(i: int, row: dict[str, Any]) -> None:
+    """A hidden listing: a uid, and when (``logr not-interested`` shows it)."""
+    uid, at = row.get("uid"), row.get("at")
+    if not isinstance(uid, str) or not uid.strip() or len(uid) > 200:
+        raise BadExport(f"not_interested[{i}]: uid must be a listing's uid")
+    try:
+        row["at"] = discovery.iso_z(discovery.parse_when(at)) if isinstance(at, str) else None
+    except ValueError:
+        row["at"] = None
+    if row["at"] is None:
+        raise BadExport(f"not_interested[{i}]: at must be a time like 2026-12-01T10:00:00Z")
+
+
+# Keys of an exported listing added by hand besides ``ListingFields``: what it
+# is (``owner`` must be empty: it's whoever imports the file).
+_LISTING_KEYS = frozenset({"source", "source_id", "owner", "fetched_at"})
+_SOURCE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _empty(field: str, value: Any) -> bool:
+    """``value`` is what a listing added by hand has for this field: nothing."""
+    return value is None or value == Hackathon.model_fields[field].get_default(call_default_factory=True)
+
+
 def _validate_listings(data: dict[str, Any]) -> list[Hackathon]:
-    """The file's listings added by hand, checked like ``logr add`` (a file
-    anyone can edit could otherwise hold an http: link, or a public listing)."""
+    """The file's listings added by hand, rebuilt from what ``logr add`` takes
+    (``ListingFields``) and checked the same way. Every other field must be
+    empty, as Logr exports it: a file anyone can edit could otherwise hold a
+    ``javascript:`` link, a credit, or a public listing."""
     raw = data.get("hackathons", [])
     if not isinstance(raw, list) or not all(isinstance(r, dict) for r in raw):
         raise BadExport("\"hackathons\" must be a list of objects")
     if len(raw) > MANUAL_MAX:
         raise BadExport(f"at most {MANUAL_MAX} hackathons added by hand")
+    typed = set(ListingFields.model_fields)
     out: list[Hackathon] = []
     for i, r in enumerate(raw):
         if r.get("source") != Source.MANUAL.value:
             raise BadExport(f"hackathons[{i}]: only hackathons added by hand can be imported")
         if r.get("owner") is not None:
             raise BadExport(f"hackathons[{i}]: owner can't be set: it's whoever imports the file")
+        sid = r.get("source_id")
+        if not isinstance(sid, str) or not _SOURCE_ID.fullmatch(sid):
+            raise BadExport(f"hackathons[{i}].source_id: expected the id Logr gave it")
+        for key, value in r.items():
+            if key in typed or key in _LISTING_KEYS:
+                continue
+            if key not in Hackathon.model_fields:
+                raise BadExport(f"hackathons[{i}]: unknown field {key!r}")
+            if not _empty(key, value):
+                raise BadExport(f"hackathons[{i}].{key}: a hackathon added by hand has only what"
+                                " `logr add` takes, so this can't be imported")
         try:
-            h = Hackathon.model_validate(r | {"owner": "u:"})
-            ListingFields.from_hackathon(h)
+            fields = ListingFields.model_validate({k: v for k, v in r.items() if k in typed})
         except ValidationError as exc:
             e = exc.errors()[0]
             raise BadExport(f"hackathons[{i}].{'.'.join(map(str, e['loc']))}: "
                             f"{e['msg'].removeprefix('Value error, ')}") from None
+        h = fields.to_hackathon(Source.MANUAL, sid, owner="u:")
         if any(o.source_id == h.source_id for o in out):
             raise BadExport(f"hackathons[{i}]: {h.uid} is in the file twice")
         out.append(h)
@@ -221,11 +268,27 @@ def _check_pref(i: int, row: dict[str, Any]) -> None:
             row["value"] = notify.validate_pref(key, value)
         except ValueError as e:
             raise BadExport(f"preferences[{i}]: {e}") from None
+    elif key in discovery.PREF_KEYS:  # the profile, and the last look at Discover
+        try:
+            row["value"] = discovery.validate_pref(key, value)
+        except ValueError as e:
+            raise BadExport(f"preferences[{i}]: {e}") from None
     elif key == "tz":
         try:
             ZoneInfo(value)
         except (ZoneInfoNotFoundError, ValueError):
             raise BadExport(f"preferences[{i}]: unknown timezone {value!r}") from None
+
+
+def _visible_rows(db: sqlite3.Connection, rows: list[dict[str, Any]], user_id: str) -> list[dict[str, Any]]:
+    """The rows naming a listing that exists here and ``user_id`` may see (a
+    public one, or theirs): hiding anything else would only fill the table."""
+    out = []
+    for r in rows:
+        row = db.execute("SELECT owner FROM hackathons WHERE uid = ?", (r["uid"],)).fetchone()
+        if row is not None and row[0] in (None, owner_key(user_id)):
+            out.append(r)
+    return out
 
 
 def _counts(db: sqlite3.Connection, user_id: str, tables: tuple[str, ...]) -> dict[str, int]:
@@ -257,10 +320,11 @@ def import_user(db: sqlite3.Connection, data: Any, user_id: str, *, replace: boo
         moved = _restore_listings(db, listings, user_id)
         out: dict[str, int] = {}
         for t in EXPORT_TABLES:
-            rows = tables.get(t) or []
+            rows = [r | {"uid": moved[r["uid"]]} if "uid" in r and r["uid"] in moved else r
+                    for r in tables.get(t) or []]
+            if t == "not_interested":
+                rows = _visible_rows(db, rows, user_id)
             for r in rows:
-                if "uid" in r and r["uid"] in moved:
-                    r = r | {"uid": moved[r["uid"]]}
                 cols = ["user_id", *r]
                 vals = [user_id, *r.values()]
                 if t == "tracked_team" and "name_key" not in r and "name" in r:

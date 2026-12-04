@@ -31,18 +31,24 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import urljoin
 
+from logr.countries import country_code
 from logr.models import Eligibility, Hackathon, Kind, Level, Mode, Place, Source
-from logr.sources.base import Connector, clean, http_url, parse_dt
+from logr.sources.base import Connector, clean, each_event, http_url, parse_dt
 
 SITE = "https://www.mlh.com"
 REGIONS = ("AMER", "EMEA", "APAC")
-_DATA = re.compile(r'<script\b[^>]*\bdata-page="app"[^>]*>(.*?)</script>', re.S)
+# A script's opening tag. ``[^<>]`` keeps each try within one tag, and the
+# closing tag is found with str.find: a lazy ``(.*?)</script>`` rescans to the
+# end of the page from every opening tag, quadratic on a page of them.
+_SCRIPT = re.compile(r"<script\b([^<>]*)>")
+_APP = re.compile(r'\bdata-page="app"')
 # MLH's stand-ins for "no time given" (seen on 3 Dec 2026 across all regions).
 _DATE_ONLY = ("01:11:11", "23:59:59")
 _MODES = {"physical": Mode.OFFLINE, "digital": Mode.ONLINE}
 _LEVELS = ((re.compile(r"high school", re.I), Level.HIGH_SCHOOL),
            (re.compile(r"college|university|undergrad", re.I), Level.UNDERGRAD),
-           (re.compile(r"graduate|post-?grad", re.I), Level.GRAD))
+           # not "graduate" inside "Undergraduate"
+           (re.compile(r"\bgraduate\b|post-?grad", re.I), Level.GRAD))
 
 
 def season_for(day: date) -> int:
@@ -60,18 +66,27 @@ def mlh_time(value: Any) -> tuple[datetime | None, bool]:
     return dt, False
 
 
+def _app_script(page: str) -> str | None:
+    """The text of the first ``<script ... data-page="app">`` element."""
+    for m in _SCRIPT.finditer(page):
+        if _APP.search(m.group(1)):
+            end = page.find("</script>", m.end())
+            return page[m.end():end] if end >= 0 else None
+    return None
+
+
 def page_data(page: str) -> dict[str, Any]:
-    m = _DATA.search(page)
-    if not m:
+    text = _app_script(page)
+    if text is None:
         raise ValueError("MLH page has no data-page JSON (did the page layout change?)")
-    data = json.loads(m.group(1))
+    data = json.loads(text)
     if not isinstance(data, dict) or not isinstance(data.get("props"), dict):
         raise ValueError("MLH page data has no props (did the page layout change?)")
     return data
 
 
 def _eligibility(fields: dict[str, Any]) -> Eligibility | None:
-    labels = [s for s in (clean(x) for x in fields.get("underserved_types") or []) if s]
+    labels = _texts(fields.get("underserved_types"))
     only = [s for s in labels if re.search(r"\bonly\b", s, re.I)]
     if not only:
         return None
@@ -84,9 +99,8 @@ def _eligibility(fields: dict[str, Any]) -> Eligibility | None:
 def _place(addr: Any) -> Place | None:
     if not isinstance(addr, dict):
         return None
-    code = clean(addr.get("country"))
     place = Place(city=clean(addr.get("city")), region=clean(addr.get("state")),
-                  country_code=code if code and len(code) == 2 and code.isalpha() else None)
+                  country_code=country_code(addr.get("country")))
     return place if place != Place() else None
 
 
@@ -125,35 +139,44 @@ class MLHConnector(Connector):
 
     @staticmethod
     def _parse(data: dict[str, Any]) -> Iterator[Hackathon]:
-        for e in data["props"].get("upcomingEvents") or []:
-            if not isinstance(e, dict):
-                continue
-            name, sid = clean(e.get("name")), clean(e.get("id"))
-            if not name or not sid:
-                continue
-            fmt = (e.get("formatType") or "").lower()
-            mode = Mode.HYBRID if fmt.startswith("hybrid") else _MODES.get(fmt, Mode.UNKNOWN)
-            start, start_day = mlh_time(e.get("startsAt"))
-            end, end_day = mlh_time(e.get("endsAt"))
-            approx = (["registration_closes_at"] if start else []) + (["starts_at"] if start_day else []) + (
-                ["ends_at"] if end_day else [])
-            fields = e.get("customFields") or {}
-            link = clean(e.get("url"))
-            yield Hackathon(
-                source=Source.MLH,
-                source_id=sid,
-                title=name,
-                url=(http_url(urljoin(SITE, link)) if link else None) or f"{SITE}/seasons",
-                organizer=clean(e.get("organizationName")),
-                kind=Kind.HACKATHON,
-                eligibility=_eligibility(fields),
-                mode=mode,
-                location=None if mode is Mode.ONLINE else clean(e.get("location")),
-                place=None if mode is Mode.ONLINE else _place(e.get("venueAddress")),
-                themes=[t for t in (clean(x) for x in fields.get("hackathon_focus") or []) if t],
-                image_url=http_url(e.get("backgroundUrl")) or http_url(e.get("logoUrl")),
-                registration_closes_at=start,
-                starts_at=start,
-                ends_at=end,
-                approx_fields=approx,
-            )
+        return each_event(Source.MLH, data["props"].get("upcomingEvents"), _event)
+
+
+def _texts(v: Any) -> list[str]:
+    """A list of labels; anything else is none."""
+    return [t for t in (clean(x) for x in v) if t] if isinstance(v, list) else []
+
+
+def _event(e: Any) -> Hackathon | None:
+    if not isinstance(e, dict):
+        return None
+    name, sid = clean(e.get("name")), clean(e.get("id"))
+    if not name or not sid:
+        return None
+    fmt = (clean(e.get("formatType")) or "").lower()
+    mode = Mode.HYBRID if fmt.startswith("hybrid") else _MODES.get(fmt, Mode.UNKNOWN)
+    start, start_day = mlh_time(e.get("startsAt"))
+    end, end_day = mlh_time(e.get("endsAt"))
+    approx = (["registration_closes_at"] if start else []) + (["starts_at"] if start_day else []) + (
+        ["ends_at"] if end_day else [])
+    raw_fields = e.get("customFields")
+    fields: dict[str, Any] = raw_fields if isinstance(raw_fields, dict) else {}
+    link = clean(e.get("url"))
+    return Hackathon(
+        source=Source.MLH,
+        source_id=sid,
+        title=name,
+        url=(http_url(urljoin(SITE, link)) if link else None) or f"{SITE}/seasons",
+        organizer=clean(e.get("organizationName")),
+        kind=Kind.HACKATHON,
+        eligibility=_eligibility(fields),
+        mode=mode,
+        location=None if mode is Mode.ONLINE else clean(e.get("location")),
+        place=None if mode is Mode.ONLINE else _place(e.get("venueAddress")),
+        themes=_texts(fields.get("hackathon_focus")),
+        image_url=http_url(e.get("backgroundUrl")) or http_url(e.get("logoUrl")),
+        registration_closes_at=start,
+        starts_at=start,
+        ends_at=end,
+        approx_fields=approx,
+    )

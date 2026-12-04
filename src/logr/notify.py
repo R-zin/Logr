@@ -84,8 +84,9 @@ import httpx
 
 from logr import emailconfirm, locks, migrations
 from logr.dedupe import best_records
-from logr.models import Deadline, Hackathon
+from logr.models import Deadline, Hackathon, Source, in_zone
 from logr.searches import Preferences
+from logr.sources import CONNECTORS
 from logr.store import DATE_CHANGE_SQL, Store
 from logr.tracking import TERMINAL, Tracker, upcoming
 
@@ -445,6 +446,17 @@ def _coverage_drops(store: Store, run: sqlite3.Row) -> list[tuple[str, float, fl
     return out
 
 
+def _may_be_empty(source: str) -> bool:
+    """A source whose feed can hold no hackathon on a normal day
+    (``Connector.may_be_empty``): its connector fails the run instead when the
+    feed itself is empty, so fetching nothing isn't news."""
+    try:
+        conn = CONNECTORS.get(Source(source))
+    except ValueError:
+        return False
+    return bool(conn and conn.may_be_empty)
+
+
 def health_messages(store: Store, now: datetime) -> list[Message]:
     now = _aware(now)
     out: list[Message] = []
@@ -458,7 +470,7 @@ def health_messages(store: Store, now: datetime) -> list[Message]:
                 kind="health", key=f"health:error:{source}:{run_id}",
                 subject=f"⚠️ Logr sync: {source} failed",
                 text=f"The latest {source} sync failed{when}:\n{err}\n\nListings from {source} are not being updated."))
-        elif r["finished_at"] and not r["fetched"]:
+        elif r["finished_at"] and not r["fetched"] and not _may_be_empty(source):
             # an unfinished run (finished_at NULL) is still in progress: not "empty"
             out.append(Message(
                 kind="health", key=f"health:empty:{source}:{run_id}",
@@ -736,13 +748,13 @@ def _tzname(dt: datetime) -> str:
 
 def _fmt_long(dt: datetime, tz) -> str:
     """"Thu 24 Dec 2026, 23:59 IST"."""
-    d = dt.astimezone(tz)
+    d = in_zone(dt, tz)
     return f"{d:%a} {d.day} {d:%b %Y}, {d:%H:%M} {_tzname(d)}"
 
 
 def _fmt_short(dt: datetime, tz) -> str:
     """"24 Dec 23:59"."""
-    d = dt.astimezone(tz)
+    d = in_zone(dt, tz)
     return f"{d.day} {d:%b %H:%M}"
 
 
@@ -862,7 +874,7 @@ def _moved(row: sqlite3.Row, h: Hackathon | None, uid: str, tz) -> tuple[Message
             head = f"{title}: {label} date removed (was {old_s})"
             detail = []
         else:
-            new_s = f"{_fmt_short(new_dt, tz)} {_tzname(new_dt.astimezone(tz))}" if new_dt else new_v
+            new_s = f"{_fmt_short(new_dt, tz)} {_tzname(in_zone(new_dt, tz))}" if new_dt else new_v
             head = f"{title}: {label} moved from {old_s} to {new_s}"
             if old_dt and new_dt and old_dt != new_dt:
                 delta = new_dt - old_dt

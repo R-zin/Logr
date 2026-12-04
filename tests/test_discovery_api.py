@@ -355,7 +355,7 @@ def test_per_user_extras_cost_two_small_queries_and_no_listing_reads(users, sql_
     assert c[A].get(url).status_code == 200
     # no listing reads but one: the listings this user added by hand (8.4), by the owner index
     assert [q for q in sql_log if "FROM hackathons" in q] == [
-        "SELECT data FROM hackathons WHERE owner = 'u:github:1' ORDER BY first_seen_at DESC, uid"]
+        "SELECT data, first_seen_at FROM hackathons WHERE owner = 'u:github:1' ORDER BY first_seen_at DESC, uid"]
     assert sum("FROM preferences" in q for q in sql_log) == 1, "prefs read once: default search, profile, visit"
     assert sum("FROM not_interested" in q for q in sql_log) == 1
     # as many as before Phase 8: the extras (8.3) and your own listings (8.4) cost what 8.3 saved

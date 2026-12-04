@@ -124,11 +124,19 @@ def test_listings_you_add_or_suggest_are_described(privacy):
     for words in ("seen only by you, never by other users or in the public list",
                   "it is in your data download",
                   "they can correct its details before deciding",
-                  "showing your login only if you ticked “Credit me”",
-                  "your login is removed from it if you delete your account",
+                  "showing your GitHub user name only if you ticked “Credit me” (it starts unticked)",
+                  "A Google account can't be credited: its login is your email address, and Logr never shows that.",
+                  "You can take your name off at any time, also after approval",
+                  "it is removed if you delete your account",
                   "If they reject it or take it down, the reason is kept with your suggestion",
-                  "show the suggester's login only if they asked for credit"):
+                  "show the suggester's GitHub user name only if they asked for credit; never an email address"):
         assert words in privacy, words
+
+
+def test_hidden_listings_are_in_the_download(privacy):
+    from logr import userdata
+    assert "not_interested" in userdata.EXPORT_TABLES
+    assert "Kept until you undo it or delete your account; they are in your data download." in privacy
 
 
 def test_reminders_are_opt_in_is_stated(privacy):

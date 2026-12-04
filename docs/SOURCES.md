@@ -43,7 +43,25 @@ project-gallery links, and whether winners are announced. A few of these are
 the source's own short words: an eligibility label (Unstop's filter names,
 or Devpost's statement of who is invited to an invite-only event), a prize's
 name and its non-cash reward. The model keeps each as one line of at most 200
-characters. A fact the source doesn't send stays unknown; Logr never guesses one.
+characters, and so every text field copied from a source: title, organiser,
+place, prize, each theme (at most 20 kept) and each round's name. A fact the
+source doesn't send stays unknown; Logr never guesses one.
+
+**One odd event never stops a source.** A value of an unexpected type or out of
+range becomes unknown (a country that isn't an ISO code, a number too large, a
+date at either end of the calendar, a time zone the machine doesn't know; an
+old zone name such as `Canada/Pacific` is stored by its current one). An event
+that still can't be read is skipped: the connectors read events one at a time
+(`sources.base.each_event`), log a warning naming only the source and the
+event's id, and `logr sync` reports how many were skipped. If every event is
+skipped, the sync fetched nothing and the admins get the usual "returned
+nothing" alert. HackerEarth's feed often has no hackathon at all, so for it an
+empty result is normal and the alert comes instead when the feed itself is
+empty or unreadable (a failed sync).
+
+**Size:** Logr reads at most 10 MB of any one response (`logr.http.MAX_RESPONSE_BYTES`;
+the largest real page is a few hundred KB); a larger one fails that source's sync.
+Pages are scanned in linear time: no pattern that rescans the page from every tag.
 
 `tests/test_facts_only.py` enforces this: it runs every recorded fixture,
 with long text planted in each source's description-like fields, through the

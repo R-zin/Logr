@@ -1,8 +1,9 @@
 """Phase 8 security and privacy review: tests that reveal bugs.
 
-Each ``test_reveals_bug_*`` fails on the code as reviewed (4487f22) because of
-the bug it names, and passes once that bug is fixed. Nothing here reaches the
-network.
+Each test here failed on the code as reviewed (4487f22) because of the bug
+it names (they were ``test_reveals_bug_*``); renamed once fixed, they keep it
+fixed. tests/test_review8_fixes.py pins each layer of the fixes. Nothing here
+reaches the network.
 """
 
 from __future__ import annotations
@@ -82,11 +83,14 @@ def as_(who: str | None) -> dict[str, str]:
 # --- 1. A Google user's email address is published as the suggestion credit -------------
 
 
-def test_reveals_bug_google_email_published_as_credit(client):
+def test_a_google_email_is_never_published_as_credit(client):
     """A Google user's ``login`` is their email address. "Suggest for everyone"
-    credits the login by default (``credit: true``; the dashboard's "Credit me:
-    show my login" box starts ticked), so once an admin approves, the address is
-    on a public listing that anyone, signed out, can read."""
+    credited the login by default (``credit: true``; the dashboard's "Credit me:
+    show my login" box started ticked), so once an admin approved, the address
+    was on a public listing that anyone, signed out, can read. Now credit is off
+    unless asked for, and a Google account can't ask for it."""
+    r = client.post("/api/suggestions", json={"listing": fields(), "credit": True}, headers=as_("gina"))
+    assert r.status_code == 400, r.text
     r = client.post("/api/suggestions", json={"listing": fields()}, headers=as_("gina"))
     assert r.status_code == 201, r.text
     r = client.post(f"/api/admin/suggestions/{r.json()['id']}/approve", headers=as_("root"))
@@ -103,7 +107,7 @@ def test_reveals_bug_google_email_published_as_credit(client):
 # --- 2. A date at the end of the calendar: 500, or stored and crashing later ------------
 
 
-def test_reveals_bug_listing_dates_out_of_range(client):
+def test_listing_dates_out_of_range_are_refused(client):
     """``ListingFields`` converts with ``astimezone`` instead of ``models.to_utc``,
     so a time near either end of the calendar is an OverflowError (500) or is
     stored, and a stored 9999-12-31 crashes ``logr list`` for anyone whose
@@ -160,37 +164,50 @@ def _h2s(registrations) -> dict:
     return {"data": {"flagshipEvents": [dict(e, _id="a"), dict(e, _id="b")]}}
 
 
+def _unchanged(e):
+    pass
+
+
+# (the parse with one odd value, the same parse without it)
 ODD_EVENTS = {
     # Place.country_code wants [A-Z]{2}; str.isalpha() lets "É" through
-    "hackclub country code": lambda: list(HackClubConnector.parse(_hackclub(countryCode="Éa"))),
-    "mlh country code": lambda: list(MLHConnector._parse(_mlh(_set("venueAddress", {"country": "Éa"})))),
-    "mlh formatType not text": lambda: list(MLHConnector._parse(_mlh(_set("formatType", 1)))),
-    "mlh customFields a list": lambda: list(MLHConnector._parse(_mlh(_set("customFields", ["x"])))),
-    "hackquest teachStack a number": lambda: list(HackQuestConnector.parse(_hackquest_page(_set_teach_stack))),
+    "hackclub country code": (lambda: HackClubConnector.parse(_hackclub(countryCode="Éa")),
+                              lambda: HackClubConnector.parse(_hackclub())),
+    "mlh country code": (lambda: MLHConnector._parse(_mlh(_set("venueAddress", {"country": "Éa"}))),
+                         lambda: MLHConnector._parse(_mlh(_unchanged))),
+    "mlh formatType not text": (lambda: MLHConnector._parse(_mlh(_set("formatType", 1))),
+                                lambda: MLHConnector._parse(_mlh(_unchanged))),
+    "mlh customFields a list": (lambda: MLHConnector._parse(_mlh(_set("customFields", ["x"]))),
+                                lambda: MLHConnector._parse(_mlh(_unchanged))),
+    "hackquest teachStack a number": (lambda: HackQuestConnector.parse(_hackquest_page(_set_teach_stack)),
+                                      lambda: HackQuestConnector.parse(_hackquest_page(_unchanged))),
     # base.number(): float(int) overflows for a huge integer
-    "hack2skill registrations": lambda: list(Hack2skillConnector.parse(_h2s(10 ** 400))),
+    "hack2skill registrations": (lambda: Hack2skillConnector.parse(_h2s(10 ** 400)),
+                                 lambda: Hack2skillConnector.parse(_h2s(5))),
 }
 
 
 @pytest.mark.parametrize("case", list(ODD_EVENTS))
-def test_reveals_bug_one_odd_event_stops_the_whole_source(case):
+def test_one_odd_value_loses_neither_the_event_nor_the_source(case):
     """PLAN.md "Status of Phase 8": "A malformed value becomes unknown instead of
-    losing the listing". Here one event's odd value raises out of the parser, so
-    ``sync`` records the whole source as failed and none of its listings update
-    (the other events here are well formed)."""
+    losing the listing". One event's odd value used to raise out of the parser,
+    so ``sync`` recorded the whole source as failed and none of its listings
+    updated. Now the odd value is dropped and the event kept (and an event that
+    still can't be read is skipped alone: tests/test_review8_fixes.py)."""
+    odd, plain = ODD_EVENTS[case]
     try:
-        items = ODD_EVENTS[case]()
+        items = list(odd())
     except Exception as exc:  # noqa: BLE001 — the bug: any exception loses the source
         pytest.fail(f"{case}: {type(exc).__name__}: {exc}")
-    assert len(items) >= 1
+    assert len(items) == len(list(plain())) >= 2, "the odd value is dropped, not the event"
 
 
-def test_reveals_bug_unstop_number_overflow():
+def test_unstop_huge_numbers_dont_overflow():
     """The same root cause in Unstop (on by default): a prize or fee that is a
     huge JSON integer is an OverflowError, which loses every Unstop listing."""
     try:
-        parse_prizes([{"rank": 1, "cash": 10 ** 400}])
-        parse_entry_fee({"isPaid": 1, "payment_services": [{"amount": 10 ** 400}]})
+        assert parse_prizes([{"rank": 1, "cash": 10 ** 400}]) == []  # an amount that isn't one says nothing
+        assert parse_entry_fee({"isPaid": 1, "payment_services": [{"amount": 10 ** 400}]}) is None
     except OverflowError as exc:
         pytest.fail(f"OverflowError: {exc}")
 
@@ -207,15 +224,15 @@ def _seconds(fn) -> float:
     return time.perf_counter() - t
 
 
-def test_reveals_bug_mlh_page_regex_is_quadratic():
+def test_mlh_page_is_scanned_in_linear_time():
     """``mlh._DATA`` (``<script ...data-page="app"...>(.*?)</script>``, re.S)
-    rescans to the end of the page from every opening tag: a 144 KB page of
-    opening tags takes seconds, a few MB hours, with the sync lock held."""
+    rescanned to the end of the page from every opening tag: a 144 KB page of
+    opening tags took seconds, a few MB hours, with the sync lock held."""
     page = '<script data-page="app">' * 6000
     assert _seconds(lambda: page_data(page)) < 0.5
 
 
-def test_reveals_bug_hackquest_push_regex_is_quadratic():
+def test_hackquest_page_is_scanned_in_linear_time():
     """``hackquest._PUSH`` (``self.__next_f.push((\\[.*?\\]))</script>``, re.S) likewise."""
     page = "self.__next_f.push([" * 6000
     assert _seconds(lambda: rsc_stream(page)) < 0.5
@@ -224,7 +241,7 @@ def test_reveals_bug_hackquest_push_regex_is_quadratic():
 # --- 5. Source text isn't capped (facts only, huge payloads) ---------------------------
 
 
-def test_reveals_bug_source_text_is_not_capped():
+def test_source_text_is_capped():
     """PLAN.md 8.1: "Text copied from a source is capped at 200 characters on one
     line" (and tests/test_facts_only.py rule 2). The model caps only the v3
     sub-objects; a new connector's title, organizer or location is stored
@@ -258,12 +275,12 @@ def _export_with(listing: dict | None = None, prefs: list[dict] | None = None) -
             "hackathons": [listing] if listing else []}
 
 
-def test_reveals_bug_import_keeps_fields_logr_add_refuses(store):
-    """userdata._validate_listings says a file's listings are "checked like
-    ``logr add``", but only the ``ListingFields`` part is checked: the rest of
-    the record is stored as the file says, e.g. a ``javascript:`` participants
+def test_import_refuses_fields_logr_add_refuses(store):
+    """userdata._validate_listings said a file's listings are "checked like
+    ``logr add``", but only the ``ListingFields`` part was checked: the rest of
+    the record was stored as the file said, e.g. a ``javascript:`` participants
     link (rendered as a link on the detail page), a fake "suggested by" credit
-    and a 50,000-character round name."""
+    and a 50,000-character round name. Now the file is refused."""
     h = Hackathon(source=Source.MANUAL, source_id="tok", title="Mine", url="https://mine.example.org/",
                   owner="u:x", registration_closes_at=SOON)
     rec = h.model_dump(mode="json", exclude={"fetched_at", "owner"}) | {
@@ -271,14 +288,12 @@ def test_reveals_bug_import_keeps_fields_logr_add_refuses(store):
         "suggested_by": "root",
         "rounds": [{"name": "R" * 50_000, "starts_at": iso(SOON)}],
     }
-    try:
-        userdata.import_user(store.db, _export_with(listing=rec), "github:2")
-    except userdata.BadExport:
-        return  # refused: fixed
-    [got] = store.owned(owner_key("github:2"))
-    assert got.links is None or not (got.links.participants or "").startswith("javascript:")
-    assert got.suggested_by is None
-    assert all(len(r.name) <= 200 for r in got.rounds)
+    for extra in ("links", "suggested_by", "rounds"):
+        with pytest.raises(userdata.BadExport, match=extra):
+            userdata.import_user(store.db, _export_with(listing=rec | {
+                k: v for k, v in h.model_dump(mode="json").items() if k in {"links", "suggested_by", "rounds"} - {extra}
+            }), "github:2")
+    assert store.owned(owner_key("github:2")) == []
 
 
 @pytest.mark.parametrize("key,value", [
@@ -286,10 +301,10 @@ def test_reveals_bug_import_keeps_fields_logr_add_refuses(store):
     ("profile_age", "7"),  # the API allows 10..100
     ("discover_seen_at", "not a time"),
 ], ids=["skill-too-long", "age-out-of-range", "seen-at-not-a-time"])
-def test_reveals_bug_import_skips_profile_validation(store, key, value):
+def test_import_validates_profile_prefs(store, key, value):
     """userdata._check_pref: "A preference must be one Logr knows, with a value
     the CLI or dashboard would have accepted". The Phase 8 keys
-    (``discovery.PREF_KEYS``) aren't passed through ``discovery.validate_pref``."""
+    (``discovery.PREF_KEYS``) weren't passed through ``discovery.validate_pref``."""
     with pytest.raises(ValueError):
         discovery.validate_pref(key, value)  # what the API and CLI do
     with pytest.raises(userdata.BadExport):
@@ -300,9 +315,9 @@ def test_reveals_bug_import_skips_profile_validation(store, key, value):
 # --- 7. Export: the "not interested" list is missing -----------------------------------
 
 
-def test_reveals_bug_export_misses_not_interested(store):
+def test_export_has_the_hidden_listings(store):
     """The privacy page says "You can download all your data"; the
-    ``not_interested`` table (8.3, user data in ``migrations.USER_TABLES``) is
+    ``not_interested`` table (8.3, user data in ``migrations.USER_TABLES``) was
     not in the download."""
     pub = Hackathon(source=Source.DEVPOST, source_id="hidden-one", title="Hidden", url="https://devpost.com/h",
                     registration_closes_at=SOON)

@@ -10,7 +10,7 @@ from typing import Any
 from logr.http import Http
 from logr.models import Hackathon, Mode, Source, utcnow
 from logr.sources import CONNECTORS
-from logr.sources.base import Connector
+from logr.sources.base import Connector, count_skipped
 from logr.store import DELIST_AFTER, Store, UpsertResult
 
 
@@ -33,6 +33,7 @@ class SourceReport:
     enrich_errors: int = 0
     delisted: int = 0
     coverage: dict[str, float] | None = None
+    skipped: int = 0  # events the source sent that couldn't be read (``base.each_event``; logged)
 
 
 def _enrich(conn: Connector, store: Store, items: list[Hackathon],
@@ -97,8 +98,9 @@ def sync(
             rep = SourceReport(src, 0, None, None)
             try:
                 conn = CONNECTORS[src](http, **opts.connector_opts.get(src, {}))
-                items = list(conn.fetch())
-                rep.fetched = len(items)
+                with count_skipped() as skipped:
+                    items = list(conn.fetch())
+                rep.fetched, rep.skipped = len(items), len(skipped)
                 items, rep.enriched, rep.enrich_errors = _enrich(conn, store, items, opts)
                 rep.result = store.upsert_many(items)
                 rep.coverage = coverage(items)

@@ -126,8 +126,8 @@ def default_sync_fn(db_path: str | Path) -> JobFn:
                 log.warning("sync %s failed: %s", r.source, r.error)
             else:
                 res = r.result
-                log.info("sync %s: %d fetched, %d new, %d updated", r.source, r.fetched,
-                         res.created if res else 0, res.updated if res else 0)
+                log.info("sync %s: %d fetched, %d new, %d updated, %d unreadable (skipped)", r.source, r.fetched,
+                         res.created if res else 0, res.updated if res else 0, r.skipped)
         if reports and all(r.error for r in reports):
             raise RuntimeError("every source failed")
 

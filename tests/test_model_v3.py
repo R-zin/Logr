@@ -94,8 +94,6 @@ def test_every_v3_field_survives_the_json_round_trip():
     {"entry_fee": {"amount": 10, "currency": "rupees"}},
     {"entry_fee": {"amount": -1, "currency": "INR"}},
     {"prizes": [{"amount": 5, "currency": "dollars"}]},
-    {"event_tz": "India Standard Time"},
-    {"event_tz": "../../etc/passwd"},
     {"place": {"lat": 91}},
     {"place": {"lng": -181}},
 ])
@@ -103,6 +101,20 @@ def test_malformed_v3_values_are_refused(bad):
     data = public().model_dump(mode="json") | bad
     with pytest.raises(ValidationError):
         Hackathon.model_validate(data)
+
+
+@pytest.mark.parametrize("zone,stored", [
+    ("India Standard Time", None),
+    ("../../etc/passwd", None),
+    ("Canada/Pacific", "America/Vancouver"),  # an old name: stored by its current one
+    ("Asia/Calcutta", "Asia/Kolkata"),
+])
+def test_an_unknown_zone_becomes_unknown_and_an_old_name_is_renamed(zone, stored):
+    """Phase 8 review: a zone the machine doesn't know (a tz database without
+    the legacy names, a hand edit) is dropped rather than refused, because
+    refusing it on read made the whole stored catalog unreadable."""
+    h = Hackathon.model_validate(public().model_dump(mode="json") | {"event_tz": zone})
+    assert h.event_tz == stored
 
 
 def test_free_text_copied_from_a_source_is_capped_and_kept_on_one_line():

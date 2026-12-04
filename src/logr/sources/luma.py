@@ -26,7 +26,7 @@ from typing import Any
 
 from logr.countries import country_code
 from logr.models import Hackathon, Mode, Place, Source
-from logr.sources.base import Connector, clean, iana_zone, parse_dt
+from logr.sources.base import Connector, clean, each_event, iana_zone, parse_dt
 
 API = "https://api.lu.ma/discover/get-paginated-events"
 QUERIES = ("hackathon", "buildathon")
@@ -93,33 +93,36 @@ class LumaConnector(Connector):
 
     @staticmethod
     def parse(data: dict[str, Any]) -> Iterator[Hackathon]:
-        for entry in data.get("entries") or []:
-            ev = entry.get("event") or {}
-            name = clean(ev.get("name"))
-            if not name or not HACKY.search(name) or not ev.get("api_id"):
-                continue
-            loc_type = (ev.get("location_type") or "").lower()
-            mode = Mode.ONLINE if loc_type == "online" else Mode.OFFLINE if loc_type == "offline" else Mode.UNKNOWN
-            geo = ev.get("geo_address_info")
-            geo = geo if isinstance(geo, dict) else {}
-            place = geo.get("city_state") or ", ".join(p for p in (geo.get("city"), geo.get("country")) if p) or None
-            hosts = [h.get("name") for h in entry.get("hosts") or [] if h.get("name")]
-            organizer = (entry.get("calendar") or {}).get("name") or (hosts[0] if hosts else None)
-            start = parse_dt(ev.get("start_at"))
-            yield Hackathon(
-                source=Source.LUMA,
-                source_id=ev["api_id"],
-                title=name,
-                url=f"https://luma.com/{ev.get('url')}" if ev.get("url") else "https://luma.com/discover",
-                organizer=clean(organizer),
-                mode=mode,
-                location=None if mode is Mode.ONLINE else place,
-                participants=entry.get("guest_count"),
-                image_url=ev.get("cover_url"),
-                registration_closes_at=start,
-                starts_at=start,
-                ends_at=parse_dt(ev.get("end_at")),
-                approx_fields=["registration_closes_at"] if start else [],
-                event_tz=iana_zone(ev.get("timezone")),
-                place=None if mode is Mode.ONLINE else parse_place(geo),
-            )
+        return each_event(Source.LUMA, data.get("entries"), _event, id_key=("event", "api_id"))
+
+
+def _event(entry: dict[str, Any]) -> Hackathon | None:
+    ev = entry.get("event") or {}
+    name = clean(ev.get("name"))
+    if not name or not HACKY.search(name) or not ev.get("api_id"):
+        return None
+    loc_type = (ev.get("location_type") or "").lower()
+    mode = Mode.ONLINE if loc_type == "online" else Mode.OFFLINE if loc_type == "offline" else Mode.UNKNOWN
+    geo = ev.get("geo_address_info")
+    geo = geo if isinstance(geo, dict) else {}
+    place = geo.get("city_state") or ", ".join(p for p in (geo.get("city"), geo.get("country")) if p) or None
+    hosts = [h.get("name") for h in entry.get("hosts") or [] if h.get("name")]
+    organizer = (entry.get("calendar") or {}).get("name") or (hosts[0] if hosts else None)
+    start = parse_dt(ev.get("start_at"))
+    return Hackathon(
+        source=Source.LUMA,
+        source_id=ev["api_id"],
+        title=name,
+        url=f"https://luma.com/{ev.get('url')}" if ev.get("url") else "https://luma.com/discover",
+        organizer=clean(organizer),
+        mode=mode,
+        location=None if mode is Mode.ONLINE else place,
+        participants=entry.get("guest_count"),
+        image_url=ev.get("cover_url"),
+        registration_closes_at=start,
+        starts_at=start,
+        ends_at=parse_dt(ev.get("end_at")),
+        approx_fields=["registration_closes_at"] if start else [],
+        event_tz=iana_zone(ev.get("timezone")),
+        place=None if mode is Mode.ONLINE else parse_place(geo),
+    )

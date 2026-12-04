@@ -365,7 +365,9 @@ class SuggestionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     uid: str | None = None
     listing: ListingFields | None = None
-    credit: bool = True  # show your login on the listing once it's approved
+    # show your GitHub login on the listing once it's approved; off unless asked
+    # for, and refused (400) for an account without one (Google: an email address)
+    credit: bool = False
 
     @model_validator(mode="after")
     def _one(self) -> SuggestionIn:

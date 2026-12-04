@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import logging
+import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from logr.http import Http
-from logr.models import Hackathon, Kind, Round, Source
+from logr.models import Hackathon, Kind, Round, Source, known_zone
+
+log = logging.getLogger(__name__)
 
 
 class Connector(ABC):
@@ -32,6 +37,11 @@ class Connector(ABC):
     # Listings only count as missing when the same scope was searched again
     # (Luma searches chosen cities; one searched elsewhere isn't a miss).
     scope: str = ""
+    # True when the source's feed can hold no hackathon on a normal day
+    # (HackerEarth: mostly hiring challenges), so fetching none isn't reported
+    # as a broken source; ``fetch`` raises instead when the feed itself is
+    # empty or unreadable.
+    may_be_empty: bool = False
 
     def __init__(self, http: Http, *, max_pages: int = 30, **_: Any) -> None:
         self.http = http
@@ -42,6 +52,52 @@ class Connector(ABC):
 
     def enrich(self, h: Hackathon) -> dict[str, Any] | None:
         return None
+
+
+# --- one event at a time --------------------------------------------------------
+# What reading one malformed event raises: a type the connector didn't expect
+# (TypeError, AttributeError, KeyError, IndexError), a value the model refuses
+# (ValueError, pydantic's ValidationError) or a number out of range.
+EVENT_ERRORS = (ValueError, TypeError, AttributeError, KeyError, IndexError, OverflowError)
+_skipped: ContextVar[list[str] | None] = ContextVar("logr_skipped_events", default=None)
+
+
+def _event_id(e: Any, key: str | tuple[str, ...]) -> str:
+    for k in key if isinstance(key, tuple) else (key,):
+        e = e.get(k) if isinstance(e, dict) else None
+    return str(e)[:64] if isinstance(e, str | int) and not isinstance(e, bool) else "?"
+
+
+def each_event(source: Source, events: Any, build: Callable[[Any], Hackathon | None], *,
+               id_key: str | tuple[str, ...] = "id") -> Iterator[Hackathon]:
+    """``build(e)`` for each raw event of a list (anything else holds none),
+    yielding the listings made (None: not a hackathon). An event that can't be
+    read is skipped: logged at warning with its source and id only, and
+    counted (``count_skipped``), so one odd value never fails the whole
+    source. If every event fails, the sync fetched nothing and says so."""
+    for e in events if isinstance(events, list) else []:
+        try:
+            h = build(e)
+        except EVENT_ERRORS as exc:
+            sid = _event_id(e, id_key)
+            log.warning("%s: skipped event %r that couldn't be read (%s)", source.value, sid, type(exc).__name__)
+            tally = _skipped.get()
+            if tally is not None:
+                tally.append(sid)
+            continue
+        if h is not None:
+            yield h
+
+
+@contextmanager
+def count_skipped() -> Iterator[list[str]]:
+    """The ids of the events ``each_event`` skips inside the block."""
+    tally: list[str] = []
+    token = _skipped.set(tally)
+    try:
+        yield tally
+    finally:
+        _skipped.reset(token)
 
 
 def parse_dt(value: Any) -> datetime | None:
@@ -94,8 +150,15 @@ def iso(dt: datetime | None) -> str | None:
 # whole listing; these turn an odd value from a source into None instead.
 
 def number(v: Any) -> float | None:
-    """An int or float from JSON (not a bool, which is an int in Python)."""
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    """A finite int or float from JSON (not a bool, which is an int in Python;
+    not an integer too large for a float, nor NaN or infinity)."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return None
+    try:
+        n = float(v)
+    except OverflowError:
+        return None
+    return n if math.isfinite(n) else None
 
 
 def whole(v: Any, lo: int, hi: int) -> int | None:
@@ -111,7 +174,9 @@ def link(v: Any) -> str | None:
     v = v.strip()
     if v.startswith("//"):
         v = "https:" + v
-    return v if re.fullmatch(r"https?://[^\s/]+\S*", v) else None
+    # the host, then optionally /anything: two overlapping ``\S`` runs would
+    # backtrack quadratically on a long link with a space in it
+    return v if re.fullmatch(r"https?://[^\s/]+(?:/\S*)?", v) else None
 
 
 def currency_code(v: Any) -> str | None:
@@ -122,28 +187,11 @@ def currency_code(v: Any) -> str | None:
     return v if re.fullmatch(r"[A-Z]{3}", v) else None
 
 
-# Old names some sources still send (Devfolio: "Asia/Calcutta"). Newer tz
-# databases ship them only in an optional package, so store the current name.
-_ZONE_RENAMES = {
-    "Asia/Calcutta": "Asia/Kolkata", "Asia/Saigon": "Asia/Ho_Chi_Minh", "Asia/Katmandu": "Asia/Kathmandu",
-    "Asia/Rangoon": "Asia/Yangon", "Asia/Dacca": "Asia/Dhaka", "Europe/Kiev": "Europe/Kyiv",
-    "America/Buenos_Aires": "America/Argentina/Buenos_Aires", "US/Pacific": "America/Los_Angeles",
-    "US/Mountain": "America/Denver", "US/Central": "America/Chicago", "US/Eastern": "America/New_York",
-}
-
-
 def iana_zone(v: Any) -> str | None:
-    """The IANA time zone a source states, by its current name; None if unknown here."""
-    if not isinstance(v, str) or not v.strip() or len(v) > 64:
-        return None
-    name = v.strip()
-    for candidate in (_ZONE_RENAMES.get(name, name), name):
-        try:
-            ZoneInfo(candidate)
-        except (ZoneInfoNotFoundError, ValueError, OSError):
-            continue
-        return candidate
-    return None
+    """The IANA time zone a source states, by its current name (old names such
+    as "Asia/Calcutta" or "Canada/Pacific": ``models.ZONE_RENAMES``); None if
+    unknown here."""
+    return known_zone(v)
 
 
 _KINDS = {

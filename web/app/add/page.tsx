@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
-import { CreditChoice, MySuggestions } from "@/components/Contributions";
+import { CreditChoice, MySuggestions, useCanCredit } from "@/components/Contributions";
 import { ListingForm } from "@/components/ListingForm";
 import { PageHeader, PageSection, RequireUser, Skeleton, cx, useDocTitle } from "@/components/ui";
 import { api, contributions, type ListingOut } from "@/lib/api";
@@ -17,7 +17,8 @@ function AddForm({ onSuggested }: { onSuggested: () => void }) {
   const router = useRouter();
   const { tz } = useSession();
   const [audience, setAudience] = useState<Audience>("me");
-  const [credit, setCredit] = useState(true);
+  const [credit, setCredit] = useState(false); // off unless asked for
+  const canCredit = useCanCredit();
   const [sent, setSent] = useState<string | null>(null);
   const [formKey, setFormKey] = useState(0);
 
@@ -64,7 +65,7 @@ function AddForm({ onSuggested }: { onSuggested: () => void }) {
             router.push(`/hackathon/?uid=${encodeURIComponent(h.uid)}`);
             return;
           }
-          await contributions.suggest({ listing, credit });
+          await contributions.suggest({ listing, credit: credit && canCredit });
           setSent(listing.title);
           setFormKey((k) => k + 1);
           onSuggested();

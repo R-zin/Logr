@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from logr.models import Eligibility, Hackathon, Mode, Money, Source
-from logr.sources.base import Connector, clean, parse_dt, whole
+from logr.sources.base import Connector, clean, each_event, parse_dt, whole
 
 API = "https://hack2skill.com/api/v1/innovator/public/event/list"
 CURRENCY = "INR"  # Hack2skill sells tickets in rupees; only "FREE" is ever turned into a fee
@@ -52,30 +52,34 @@ class Hack2skillConnector(Connector):
     def parse(data: dict[str, Any]) -> Iterator[Hackathon]:
         body = data.get("data") or {}
         for bucket in ("flagshipEvents", "communityEvents"):
-            for e in body.get(bucket) or []:
-                if e.get("status") not in (None, "APPROVED"):
-                    continue
-                tags = e.get("tags") or {}
-                mode_raw = ((tags.get("mode") or {}).get("value") or "").lower()
-                mode = {"online": Mode.ONLINE, "virtual": Mode.ONLINE, "offline": Mode.OFFLINE,
-                        "in_person": Mode.OFFLINE, "hybrid": Mode.HYBRID}.get(mode_raw, Mode.UNKNOWN)
-                team = tags.get("teamSize") or {}
-                tech = (tags.get("technology") or {}).get("value") or []
-                url = e.get("customEventUrl") or f"https://hack2skill.com/event/{e.get('eventUrl', '')}"
-                yield Hackathon(
-                    source=Source.HACK2SKILL,
-                    source_id=str(e["_id"]),
-                    title=clean(e.get("title")) or "Untitled",
-                    url=url,
-                    organizer="Hack2skill" if bucket == "flagshipEvents" else None,
-                    mode=mode,
-                    themes=[str(t) for t in tech if isinstance(t, str)],
-                    participants=whole(_tag(tags, "registrations").get("value"), 0, 10**8),
-                    team_size_min=team.get("min"),
-                    team_size_max=team.get("max"),
-                    image_url=e.get("thumbnail"),
-                    registration_opens_at=parse_dt(e.get("registrationStart")),
-                    registration_closes_at=parse_dt(e.get("registrationEnd")),
-                    eligibility=parse_eligibility(tags),
-                    entry_fee=parse_entry_fee(tags),
-                )
+            yield from each_event(Source.HACK2SKILL, body.get(bucket), lambda e, b=bucket: _event(e, b),
+                                  id_key="_id")
+
+
+def _event(e: dict[str, Any], bucket: str) -> Hackathon | None:
+    if e.get("status") not in (None, "APPROVED"):
+        return None
+    tags = e.get("tags") or {}
+    mode_raw = ((tags.get("mode") or {}).get("value") or "").lower()
+    mode = {"online": Mode.ONLINE, "virtual": Mode.ONLINE, "offline": Mode.OFFLINE,
+            "in_person": Mode.OFFLINE, "hybrid": Mode.HYBRID}.get(mode_raw, Mode.UNKNOWN)
+    team = tags.get("teamSize") or {}
+    tech = (tags.get("technology") or {}).get("value") or []
+    url = e.get("customEventUrl") or f"https://hack2skill.com/event/{e.get('eventUrl', '')}"
+    return Hackathon(
+        source=Source.HACK2SKILL,
+        source_id=str(e["_id"]),
+        title=clean(e.get("title")) or "Untitled",
+        url=url,
+        organizer="Hack2skill" if bucket == "flagshipEvents" else None,
+        mode=mode,
+        themes=[str(t) for t in tech if isinstance(t, str)],
+        participants=whole(_tag(tags, "registrations").get("value"), 0, 10**8),
+        team_size_min=team.get("min"),
+        team_size_max=team.get("max"),
+        image_url=e.get("thumbnail"),
+        registration_opens_at=parse_dt(e.get("registrationStart")),
+        registration_closes_at=parse_dt(e.get("registrationEnd")),
+        eligibility=parse_eligibility(tags),
+        entry_fee=parse_entry_fee(tags),
+    )

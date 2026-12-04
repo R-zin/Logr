@@ -25,7 +25,7 @@ from typing import Any
 
 from logr.countries import country_code
 from logr.models import Hackathon, Mode, Place, Prize, Source
-from logr.sources.base import Connector, clean, iana_zone, kind_of, parse_dt
+from logr.sources.base import Connector, clean, each_event, iana_zone, kind_of, parse_dt
 
 API = "https://api.devfolio.co/api/search/hackathons"
 TYPES = ("application_open", "upcoming")
@@ -58,37 +58,40 @@ class DevfolioConnector(Connector):
 
     @staticmethod
     def parse(data: dict[str, Any]) -> Iterator[Hackathon]:
-        for hit in (data.get("hits") or {}).get("hits") or []:
-            s = hit.get("_source") or {}
-            if s.get("private") or not s.get("uuid"):
-                continue
-            setting = s.get("hackathon_setting") or {}
-            sub = setting.get("subdomain") or s.get("slug")
-            url = setting.get("external_apply_url") or (f"https://{sub}.devfolio.co/" if sub else "https://devfolio.co/hackathons")
-            online = s.get("is_online")
-            place = ", ".join(p for p in (s.get("city"), s.get("state"), s.get("country")) if p)
-            prizes = [p.get("name") for p in s.get("prizes") or [] if p.get("name")]
-            yield Hackathon(
-                source=Source.DEVFOLIO,
-                source_id=s["uuid"],
-                title=clean(s.get("name")) or "Untitled",
-                url=url,
-                mode=Mode.ONLINE if online else Mode.OFFLINE if online is False else Mode.UNKNOWN,
-                location=None if online else (place or clean(s.get("location"))),
-                themes=[t["name"] for t in s.get("themes") or [] if t.get("name")],
-                prize=", ".join(prizes[:3]) or None,
-                participants=s.get("participants_count"),
-                team_size_max=s.get("team_size"),
-                image_url=s.get("cover_img"),
-                registration_opens_at=parse_dt(setting.get("reg_starts_at")),
-                registration_closes_at=parse_dt(setting.get("reg_ends_at")),
-                starts_at=parse_dt(s.get("starts_at")),
-                ends_at=(ends := parse_dt(s.get("ends_at"))),
-                submission_deadline=ends,
-                approx_fields=["submission_deadline"] if ends else [],
-                kind=kind_of(s.get("type")),
-                event_tz=iana_zone(s.get("timezone")),
-                place=None if online else parse_place(s),
-                prizes=[Prize(title=n) for p in s.get("prizes") or [] if isinstance(p, dict)
-                        if (n := clean(p.get("name")))],
-            )
+        return each_event(Source.DEVFOLIO, (data.get("hits") or {}).get("hits"), _event, id_key=("_source", "uuid"))
+
+
+def _event(hit: dict[str, Any]) -> Hackathon | None:
+    s = hit.get("_source") or {}
+    if s.get("private") or not s.get("uuid"):
+        return None
+    setting = s.get("hackathon_setting") or {}
+    sub = setting.get("subdomain") or s.get("slug")
+    url = setting.get("external_apply_url") or (f"https://{sub}.devfolio.co/" if sub else "https://devfolio.co/hackathons")
+    online = s.get("is_online")
+    place = ", ".join(p for p in (s.get("city"), s.get("state"), s.get("country")) if p)
+    prizes = [p.get("name") for p in s.get("prizes") or [] if p.get("name")]
+    return Hackathon(
+        source=Source.DEVFOLIO,
+        source_id=s["uuid"],
+        title=clean(s.get("name")) or "Untitled",
+        url=url,
+        mode=Mode.ONLINE if online else Mode.OFFLINE if online is False else Mode.UNKNOWN,
+        location=None if online else (place or clean(s.get("location"))),
+        themes=[t["name"] for t in s.get("themes") or [] if t.get("name")],
+        prize=", ".join(prizes[:3]) or None,
+        participants=s.get("participants_count"),
+        team_size_max=s.get("team_size"),
+        image_url=s.get("cover_img"),
+        registration_opens_at=parse_dt(setting.get("reg_starts_at")),
+        registration_closes_at=parse_dt(setting.get("reg_ends_at")),
+        starts_at=parse_dt(s.get("starts_at")),
+        ends_at=(ends := parse_dt(s.get("ends_at"))),
+        submission_deadline=ends,
+        approx_fields=["submission_deadline"] if ends else [],
+        kind=kind_of(s.get("type")),
+        event_tz=iana_zone(s.get("timezone")),
+        place=None if online else parse_place(s),
+        prizes=[Prize(title=n) for p in s.get("prizes") or [] if isinstance(p, dict)
+                if (n := clean(p.get("name")))],
+    )

@@ -166,11 +166,22 @@ class View:
         return self.store.is_enabled(h.source) or self.tracked_of([h]) is not None
 
     @cached_property
-    def own_listings(self) -> dict[str, Hackathon]:
-        """The listings this user added by hand, by uid (one query, when needed)."""
+    def _own_rows(self) -> list[tuple[Hackathon, str]]:
+        """The listings this user added by hand, with when (one query, when needed)."""
         if self.user is None:
-            return {}
-        return {h.uid: h for h in self.store.owned(owner_key(self.user.id), include_delisted=True)}
+            return []
+        return self.store.owned_with_first_seen(owner_key(self.user.id), include_delisted=True)
+
+    @cached_property
+    def own_listings(self) -> dict[str, Hackathon]:
+        """The listings this user added by hand, by uid."""
+        return {h.uid: h for h, _ in self._own_rows}
+
+    @cached_property
+    def own_first_seen(self) -> dict[str, str]:
+        """uid -> when each of them was added, for "newest" and "new since"
+        (the cached ``Listings.first_seen`` holds public listings only)."""
+        return {h.uid: seen for h, seen in self._own_rows}
 
     # Phase 8.4: the signed-in user's own listings join their lists, each by itself
     def owns(self, h: Hackathon) -> bool:
