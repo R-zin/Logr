@@ -218,6 +218,23 @@ No server setting: each user stores their own webhook URL in the
 | `LOGR_GOOGLE_CLIENT_ID` / `LOGR_GOOGLE_CLIENT_SECRET` | Google OAuth client (callback `<LOGR_BASE_URL>/api/auth/google/callback`). |
 | `LOGR_ADMINS` | Comma-separated user ids (e.g. `github:12345`) who can trigger syncs and **receive sync-health alerts** (failed or empty sources, no successful sync in 24h). In `local` mode the local user gets them. |
 
+### Operator, legal pages and sources (Phase 7.4-7.5)
+
+The dashboard's Privacy, Terms and Contact pages (`/privacy/`, `/terms/`,
+`/contact/`) show who runs the server; they read it from `GET /api/site` at run
+time. They are **drafts**: before opening a server to other people, read all
+three, fill in the parts marked `[Operator: ...]` (hosting and email providers,
+log and backup retention, governing law), and have them checked. A malformed
+address in these variables, or an unknown source name, stops `logr serve` at
+start-up with a message.
+
+| Variable | What it does |
+|---|---|
+| `LOGR_OPERATOR_NAME` | The person or organisation running this server and responsible for its data. Shown on the legal pages. |
+| `LOGR_CONTACT_EMAIL` | Where people send privacy requests, questions and takedown requests. Must be an email address. |
+| `LOGR_GRIEVANCE_NAME` / `LOGR_GRIEVANCE_EMAIL` | The grievance officer India's DPDP Act asks you to publish. Default: `LOGR_OPERATOR_NAME` and `LOGR_CONTACT_EMAIL`. |
+| `LOGR_SOURCES` | Comma-separated sources to use: `devpost,devfolio,unstop,hack2skill,luma`, or `none`. Default (unset or empty): all of them. A source left out is not synced (scheduler, `logr sync`), its listings disappear from every public list, search and calendar at once, and health checks ignore it. Hackathons users already track stay visible to them. Untracked listings of the source are deleted at the next prune (after every scheduled sync, or `logr prune`). See [SOURCES.md](SOURCES.md) for takedown requests. |
+
 ## Setting up your channels
 
 ```sh
