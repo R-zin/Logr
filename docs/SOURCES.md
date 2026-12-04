@@ -20,7 +20,10 @@ requests to these sites, and you are the one who should ask them.
   dates are older than 12 hours, soonest deadline first, at most 150 per source
   per sync. Logr keeps only the dates it reads there.
 - **Public data only.** No login, no cookies, no getting around bot checks.
-  The endpoints are the ones the sites' own pages load.
+  The endpoints are the ones the sites' own pages load, or (MLH, HackQuest) the
+  pages themselves as the server renders them. Logr never fetches a path the
+  site's robots.txt disallows (HackQuest disallows `/api/`, so Logr reads only
+  its `/hackathons` page).
 
 ## What Logr stores (every source)
 
@@ -64,14 +67,31 @@ read on 2026-12-04; they change, so read them again before you ask.
 | **Hack2skill** | `GET https://hack2skill.com/api/v1/innovator/public/event/list?page=1&records=100` (returns every event at once). No detail requests. | title, url, organizer, mode, themes, team_size_min, team_size_max, registration_opens_at, registration_closes_at | `thumbnail` | Not found: the site needs JavaScript. Read the terms from its footer before asking. | not yet asked |
 | **Luma** | `GET https://api.lu.ma/discover/get-paginated-events?query=hackathon\|buildathon&pagination_limit=50`, once globally and once per place in `LOGR_LUMA_NEAR` / the `luma_near` pref. Keeps only titles that look like hackathons. No detail requests. | title, url, organizer (the host, can be a person), mode, location, participants, starts_at, ends_at, registration_closes_at (= starts_at, approximate) | `cover_url` | [Terms of Use](https://luma.com/terms). Users must not "access the Service by any means other than our publicly supported interfaces" (this endpoint is the website's own, not Luma's documented API, which needs a Luma Plus key and covers only your own calendars), must not reproduce or republish "Site Content", and must not download or republish images. | not yet asked |
 
+### Sources that start off
+
+These four connectors are built and tested but **off unless `LOGR_SOURCES`
+names them** (`DEFAULT_OFF` in `logr/sources/__init__.py`): with
+`LOGR_SOURCES` unset, Logr sends them no request and shows none of their
+listings. To turn one on, list it with the others you want, e.g.
+`LOGR_SOURCES=devpost,devfolio,unstop,hack2skill,luma,hackclub`. Robots.txt was
+checked for each on 2026-12-04, and the paths below are allowed.
+
+| Source | What Logr reads | Fields it fills | Image field (not shown) | Terms | Status |
+|---|---|---|---|---|---|
+| **Hack Club** | `GET https://hackathons.hackclub.com/api/events/upcoming/` (one JSON list of every upcoming event, no paging). No detail requests. | title, url (the event's own website), organizer ("Hack Club" for its own events, otherwise none), kind, mode, location, place (city, region, country code, coordinates), eligibility (high school: the site lists "high school hackathons"), starts_at, ends_at, registration_closes_at (= starts_at, approximate) | `banner` (else `logo`) | Open source ([github.com/hackclub/hackathons](https://github.com/hackclub/hackathons)), a public JSON API; the host has no robots.txt. Any separate terms for the listing weren't reviewed. | off by default; not yet asked. Likely the easiest yes |
+| **MLH** | `GET https://www.mlh.com/seasons/<season>/events?region=AMER\|EMEA\|APAC`, then `&upcoming_page=N` while the page says there is a next one (24 per page). The listing is the JSON in the page's `<script data-page="app">`. The season is the year the August–July season ends in. No detail requests. | title, url (MLH's event page), kind, mode, location, place (city, region, country code), themes (MLH's focus labels), eligibility (only where MLH says "… Only": the label is kept, and "Students Only" sets students-only and the level it names), starts_at, ends_at, registration_closes_at (= starts_at, approximate). A `01:11:11Z` start or `23:59:59Z` end means MLH has only the day: stored as 00:00 UTC that day, approximate | `backgroundUrl` (else `logoUrl`) | [Terms of Use](https://www.mlh.com/terms) (last updated 16 June 2021). Use of the site is granted "solely for your personal purposes and non-commercial use"; users must not "Use the Service or Site commercially", nor publish, distribute or publicly display its content "other than as necessary for your own personal non-commercial use, without our written consent". | off by default; **ask first**, and say whether your Logr is commercial |
+| **HackQuest** (BuidlBox merged into it) | `GET https://www.hackquest.io/hackathons`: the server-rendered page. Its data is a React stream in the page's scripts; Logr reads the "All Hackathon" list (first 9 open hackathons) and skips "Past Hackathon". Never its `/api/`, which robots.txt disallows, so hackathons past the first 9 aren't seen. No detail requests. | title, url, organizer (the host), kind, mode (no venue: in-person events get no place), themes (tech stack), prize (summed per currency, e.g. "100,000 USDG"), participants, event_tz, registration_opens_at, registration_closes_at, starts_at (= submissions open), submission_deadline; rounds: Registration, Submission, Winners announced | `info.image` | Not yet reviewed: the terms couldn't be read automatically. Review them before turning it on. | off by default; not yet asked |
+| **HackerEarth** (optional) | `GET https://www.hackerearth.com/chrome-extension/events/` (the list its browser extension reads; no paging). Keeps only `/challenges/hackathon/` entries, usually one or two; the rest are hiring and coding challenges. No detail requests. | title, url, kind, event_tz, starts_at, ends_at, submission_deadline (= ends_at, approximate) | `cover_image` (else `thumbnail`) | Not yet reviewed. | off by default; not yet asked. Low value: turn on only if wanted |
+
 LinkedIn is in the code's list of source names, reserved for posts users add
 themselves in a later phase. Logr never fetches from it.
 
 **Read this before opening a server to the public.** Devpost's and Luma's terms,
-read literally, don't allow what Logr does without their permission. Until
-they agree, an operator running Logr for other people should either ask first
-or leave them out (`LOGR_SOURCES=devfolio,unstop,hack2skill`). This is a
-decision for the operator, not legal advice.
+read literally, don't allow what Logr does without their permission, and
+MLH's allow only personal, non-commercial use. Until they agree, an operator
+running Logr for other people should either ask first or leave them out
+(`LOGR_SOURCES=devfolio,unstop,hack2skill`; MLH is already off unless named).
+This is a decision for the operator, not legal advice.
 
 ## Draft permission request
 

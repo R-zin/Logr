@@ -63,7 +63,7 @@ LONG = (f"{MARK} Join us for an unforgettable weekend of building. This hackatho
 SHORT = f"{MARK} Build. Ship. Win."
 # description-like keys the sources (or ones like them) send
 PROSE_KEYS = ("description", "desc", "tagline", "about", "summary", "details", "description_md",
-              "eligibility_requirement_invite_only_description", "rules")
+              "eligibility_requirement_invite_only_description", "rules", "intro")
 
 
 def poison(item: dict[str, Any]) -> dict[str, Any]:
@@ -104,8 +104,45 @@ def poisoned_payloads() -> dict[str, Any]:
         poison(e["event"])
     dates = (FIX / "devpost_dates.html").read_text().replace(
         '<div id="challenge-dates">', f'<div class="description"><p>{LONG}</p></div><div id="challenge-dates">')
+    # Phase 8.5 sources
+    hackclub = [poison(e) for e in _load("hackclub.json")]
+    hackerearth = _load("hackerearth.json")
+    for e in hackerearth["response"]:
+        poison(e)
     return {"devpost": devpost, "devfolio": devfolio, "unstop": unstop, "unstop_competition": comp,
-            "hack2skill": h2s, "luma": luma, "devpost_dates": dates}
+            "hack2skill": h2s, "luma": luma, "devpost_dates": dates, "hackclub": hackclub,
+            "mlh": _poisoned_mlh(), "hackquest": _poisoned_hackquest(), "hackerearth": hackerearth}
+
+
+def _poisoned_mlh() -> str:
+    """MLH's page with prose planted in every event (its data is JSON in a script tag)."""
+    page = (FIX / "mlh.html").read_text()
+    m = re.search(r'(<script data-page="app" type="application/json">)(.*?)(</script>)', page, re.S)
+    assert m, "mlh.html has no data-page script"
+    data = json.loads(m.group(2))
+    for e in data["props"]["upcomingEvents"] + data["props"]["pastEvents"]:
+        poison(e)
+        poison(e["customFields"])
+    return page[:m.start(2)] + json.dumps(data).replace("/", "\\/") + page[m.end(2):]
+
+
+def _poisoned_hackquest() -> str:
+    """HackQuest's page with prose planted in every hackathon. Its data is a React
+    stream split over script tags; the hackathon lists are ``<id>:{"data":[...]}`` rows."""
+    page = (FIX / "hackquest.html").read_text()
+    chunks = re.findall(r"self\.__next_f\.push\((\[.*?\])\)</script>", page, re.S)
+    stream = "".join(json.loads(c)[1] for c in chunks)
+
+    def plant(m: re.Match[str]) -> str:
+        rows = json.loads(m.group(2))
+        for h in rows["data"]:
+            poison(h)
+            poison(h["info"])
+        return f"{m.group(1)}:{json.dumps(rows)}"
+
+    stream, n = re.subn(r'^([0-9a-f]+):(\{"data":\[.*)$', plant, stream, flags=re.M)
+    assert n >= 2, "hackquest.html has no hackathon lists"
+    return f"<html><body><script>self.__next_f.push({json.dumps([1, stream])})</script></body></html>"
 
 
 def fixture_http(payloads: dict[str, Any], served: set[str]) -> Http:
@@ -126,10 +163,19 @@ def fixture_http(payloads: dict[str, Any], served: set[str]) -> Http:
             name = "hack2skill"
         elif host == "api.lu.ma":
             name = "luma"
+        elif host == "hackathons.hackclub.com":
+            name = "hackclub"
+        elif host == "www.mlh.com":
+            name = "mlh"
+        elif host == "www.hackquest.io":
+            name = "hackquest"
+        elif host == "www.hackerearth.com":
+            name = "hackerearth"
         else:
             return httpx.Response(404)
         served.add(name)
-        return httpx.Response(200, json=payloads[name])
+        body = payloads[name]
+        return httpx.Response(200, text=body) if isinstance(body, str) else httpx.Response(200, json=body)
 
     return Http(httpx.Client(transport=httpx.MockTransport(handler)), min_interval=0, retries=0)
 
@@ -137,7 +183,8 @@ def fixture_http(payloads: dict[str, Any], served: set[str]) -> Http:
 @pytest.fixture(scope="module")
 def synced(tmp_path_factory) -> Store:
     mp = pytest.MonkeyPatch()
-    mp.delenv("LOGR_SOURCES", raising=False)
+    # every connector, including those off by default until their owners agree (DEFAULT_OFF)
+    mp.setenv("LOGR_SOURCES", ",".join(s.value for s in CONNECTORS))
     mp.setattr(logr.sync, "utcnow", lambda: WHEN)
     served: set[str] = set()
     store = Store(tmp_path_factory.mktemp("facts") / "facts.db")
@@ -148,7 +195,8 @@ def synced(tmp_path_factory) -> Store:
         mp.undo()
     assert all(r.error is None for r in reports), [r.error for r in reports]
     # every fixture was used, and both enrichers wrote to the cache
-    assert served == {"devpost", "devfolio", "unstop", "unstop_competition", "hack2skill", "luma", "devpost_dates"}
+    assert served == {"devpost", "devfolio", "unstop", "unstop_competition", "hack2skill", "luma", "devpost_dates",
+                      "hackclub", "mlh", "hackquest", "hackerearth"}
     enriched = {r.source: r.enriched for r in reports}
     assert enriched[Source.DEVPOST] > 0 and enriched[Source.UNSTOP] > 0
     return store

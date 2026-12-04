@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from logr.http import Http
 from logr.models import Hackathon, Round, Source
@@ -58,6 +59,31 @@ def clean(s: Any) -> str | None:
         return None
     s = " ".join(s.split())
     return s or None
+
+
+def http_url(value: Any) -> str | None:
+    """An absolute http(s) link, or None. A "website" field is whatever the
+    organiser typed: a bare domain gets https://, anything else (``javascript:``,
+    ``mailto:``) is refused, because the dashboard turns ``url`` into a link."""
+    v = clean(value)
+    if not v or " " in v:
+        return None
+    if "://" not in v and ":" not in v.split("/", 1)[0]:
+        v = "https://" + v
+    scheme, _, rest = v.partition("://")
+    return v if scheme.lower() in ("http", "https") and rest and not rest.startswith("/") else None
+
+
+def zone(value: Any) -> str | None:
+    """An IANA time zone the system knows (``Hackathon.event_tz``), or None."""
+    name = clean(value)
+    if not name:
+        return None
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    return name
 
 
 def rounds_json(rounds: list[Round]) -> list[dict[str, Any]]:
