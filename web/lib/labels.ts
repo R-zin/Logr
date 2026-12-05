@@ -2,14 +2,21 @@ import type { Eligibility, EventKind, Kind, Level, Mode, Money, OpenTo, RoundKin
 
 export const STATUS_LABEL: Record<Status, string> = {
   interested: "Interested",
+  applied: "Applied",
+  waitlisted: "Waitlisted",
+  accepted: "Accepted",
   registered: "Registered",
   team_formed: "Team formed",
   submitted: "Submitted",
   shortlisted: "Shortlisted",
   won: "Won",
   lost: "Lost",
+  rejected: "Rejected",
   withdrawn: "Withdrawn",
 };
+
+/** Phase 9.4: payout status of a prize won. */
+export const PAYOUT_LABEL: Record<"pending" | "paid", string> = { pending: "Not received yet", paid: "Received" };
 
 export const SOURCE_LABEL: Record<Source, string> = {
   devpost: "Devpost",
@@ -62,10 +69,11 @@ export const DATE_FIELD_LABEL: Record<string, string> = {
   mode: "Mode",
   location: "Location",
   team_size: "Team size",
+  winners_announced: "Winners", // Phase 9.4: "not announced" → "announced"
 };
 
 /** date_changes fields whose values are text, not times. */
-export const TEXT_FIELDS = new Set(["prize", "mode", "location", "team_size"]);
+export const TEXT_FIELDS = new Set(["prize", "mode", "location", "team_size", "winners_announced"]);
 
 // --- discovery (Phase 8.2-8.3) ---------------------------------------------
 

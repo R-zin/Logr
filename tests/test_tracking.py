@@ -85,7 +85,9 @@ def test_get_unknown_is_none(tr):
     assert tr.history("nope:1") == []
 
 
-def test_untrack_cascades_and_retrack_starts_fresh(tr, store):
+def test_purge_cascades_and_retrack_starts_fresh(tr, store):
+    # Phase 9.4: untrack moves a hackathon to the trash (tests/test_tracking_depth.py);
+    # purge is what deletes it with everything attached, as untrack used to.
     tr.track(UID)
     tr.set_status(UID, Status.REGISTERED)
     tr.append_note(UID, "hi", now=NOW)
@@ -93,8 +95,10 @@ def test_untrack_cascades_and_retrack_starts_fresh(tr, store):
     tr.add_member(UID, "Asha")
     tr.add_todo(UID, "slides", NOW)
     assert tr.untrack(UID) is True
+    assert tr.get(UID) is None
+    assert tr.purge(UID) is True
     assert tr.get(UID) is None and tr.history(UID) == []
-    for table in ("tracked", "tracked_status_history", "tracked_team", "tracked_checklist"):
+    for table in ("tracked", "tracked_status_history", "tracked_team", "tracked_checklist", "tracked_notes"):
         assert store.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
     assert tr.untrack(UID) is False
 
@@ -184,7 +188,7 @@ def test_status_accepts_plain_strings(tr):
 def test_is_active():
     for s in PIPELINE:
         t = Tracked(uid=UID, status=s, added_at=T0, updated_at=T0)
-        assert t.is_active is (s not in {Status.WON, Status.LOST, Status.WITHDRAWN})
+        assert t.is_active is (s not in {Status.WON, Status.LOST, Status.REJECTED, Status.WITHDRAWN})
 
 
 # --- notes / repo / team ------------------------------------------------------------

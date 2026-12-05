@@ -226,12 +226,16 @@ export function ModeText({ mode }: { mode: Mode }) {
 
 const STATUS_TONE: Record<Status, string> = {
   interested: "bg-sunken text-muted",
+  applied: "bg-sunken text-ink",
+  waitlisted: "bg-sunken text-ink",
+  accepted: "bg-accent-soft text-accent",
   registered: "bg-accent-soft text-accent",
   team_formed: "bg-accent-soft text-accent",
   submitted: "bg-accent text-accent-ink",
   shortlisted: "bg-good-soft text-good",
   won: "bg-good text-surface",
   lost: "bg-sunken text-faint",
+  rejected: "bg-sunken text-faint",
   withdrawn: "bg-sunken text-faint",
 };
 

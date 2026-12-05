@@ -132,6 +132,20 @@ class StatusChangeOut(BaseModel):
     note: str | None
 
 
+class NoteOut(BaseModel):
+    """One note (Phase 9.4): ``notes`` is all of them as one text."""
+
+    id: int
+    text: str  # may span lines
+    created_at: UTCDateTime
+    edited_at: UTCDateTime | None
+    author_id: str  # who wrote it ("(deleted)" once their account is gone)
+    can_edit: bool  # whether the caller may edit or delete it
+
+
+PayoutStatus = Literal["pending", "paid"]
+
+
 class TrackedOut(BaseModel):
     uid: str
     status: Status
@@ -144,6 +158,17 @@ class TrackedOut(BaseModel):
     next_action: DeadlineOut | None
     history: list[StatusChangeOut]
     hackathon: ListingOut | None
+    # Phase 9.4: submission links, the outcome, housekeeping, notes as entries
+    demo_url: str | None = None
+    deck_url: str | None = None
+    submission_url: str | None = None
+    placement: str | None = None
+    prize_won: str | None = None
+    payout_status: PayoutStatus | None = None
+    results_at: UTCDateTime | None = None
+    archived_at: UTCDateTime | None = None
+    deleted_at: UTCDateTime | None = None  # set only in the trash (GET /api/tracked?trash=true)
+    note_entries: list[NoteOut] = []
 
 
 class HackathonDetail(ListingOut):
@@ -164,6 +189,15 @@ class TrackedPatch(BaseModel):
     status: Status | None = None
     status_note: str | None = None
     repo_url: str | None = None
+    # Phase 9.4: null clears one; given or not is told apart (model_fields_set)
+    demo_url: str | None = None
+    deck_url: str | None = None
+    submission_url: str | None = None
+    placement: str | None = None
+    prize_won: str | None = None
+    payout_status: PayoutStatus | None = None
+    results_at: datetime | None = None
+    archived: bool | None = None
 
 
 class NoteIn(BaseModel):
@@ -180,7 +214,36 @@ class TodoIn(BaseModel):
 
 
 class TodoPatch(BaseModel):
-    done: bool
+    """Any of these (Phase 9.4: text and due date too); ``due_at: null`` clears it."""
+
+    done: bool | None = None
+    text: str | None = None
+    due_at: datetime | None = None
+
+
+class ArchivedOut(BaseModel):
+    archived: list[str]  # uids, oldest tracked first
+
+
+class PortfolioItem(BaseModel):
+    uid: str
+    title: str
+    url: str | None
+    organizer: str | None
+    source: str
+    date: UTCDateTime | None
+    status: Status
+    placement: str | None
+    prize_won: str | None
+    payout_status: PayoutStatus | None
+    results_at: UTCDateTime | None
+    links: dict[str, str]  # repo, demo, deck, submission: the ones set
+    team: list[str]
+    archived: bool
+
+
+class PortfolioOut(BaseModel):
+    items: list[PortfolioItem]
 
 
 # --- calendar -------------------------------------------------------------------

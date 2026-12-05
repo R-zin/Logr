@@ -47,6 +47,13 @@ first pass, after the hackathon was tracked) yields one message, e.g.
 "Inceptrix 3.0: registration closes moved from 24 Dec 23:59 to 31 Dec 23:59
 (extended by 7d)". Key: ``f"moved:{date_changes.id}"``.
 
+Outcome alerts (Phase 9.4)
+--------------------------
+A prize still pending ``PAYOUT_AFTER`` (30 days) after the results gets one
+reminder (``payout:<uid>``), and a tracked Devpost listing whose winners get
+announced gives one "results are out" alert (``results:<uid>``). Both reach
+everyone the scope reaches, archived hackathons included; see ``_outcome_items``.
+
 Health alerts (admins only)
 ---------------------------
 From ``Store.last_runs()``: a source whose latest run has ``error`` → key
@@ -91,8 +98,8 @@ from logr.models import Deadline, Hackathon, Source, in_zone
 from logr.scopes import Scope, recipients, scopes_of
 from logr.searches import Preferences
 from logr.sources import CONNECTORS
-from logr.store import DATE_CHANGE_SQL, Store
-from logr.tracking import TERMINAL, Tracker, upcoming
+from logr.store import DATE_CHANGE_SQL, WINNERS, Store
+from logr.tracking import TERMINAL, Tracked, Tracker, upcoming
 
 DEFAULT_OFFSETS: tuple[timedelta, ...] = (timedelta(days=7), timedelta(days=1), timedelta(hours=3))
 
@@ -961,6 +968,8 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
                 continue
             msg, sort_at = _moved(row, own, t.uid, tz)
             items.append((sort_at or now, 1, msg.key, msg))
+    if moved:
+        items.extend(_outcome_items(store, user_id, now, best, tz))  # Phase 9.4: payout and results
     items.sort(key=lambda x: (x[0], x[1], x[2]))
     messages: dict[str, Message] = {}
     for *_, m in items:
@@ -1171,3 +1180,80 @@ class DiscordChannel(_HttpChannel):
         if resp.status_code == 429:
             detail = detail or ": rate limited"
         raise ChannelError(f"discord: HTTP {resp.status_code}{detail}")
+
+
+# --- Phase 9.4: outcome alerts (the payout reminder, "results are out") -----------------------------
+
+PAYOUT_AFTER = timedelta(days=30)  # a prize still pending this long after the results: one reminder
+RESULTS_FRESH = timedelta(days=14)  # a "winners announced" change older than this is old news
+
+
+def _outcome_items(store: Store, user_id: str, now: datetime, best: dict[str, Hackathon],
+                   tz) -> list[tuple[datetime, int, str, Message]]:
+    """The outcome alerts for one user, over every board they see
+    (``scopes_of``: each member of a workspace collects its alerts for
+    themselves). Archived hackathons count (a prize you're owed, or results
+    you wait for, still matter once a hackathon is put away); the trash doesn't.
+
+    - Payout: ``payout_status`` pending and ``results_at`` at least
+      ``PAYOUT_AFTER`` ago. Key ``payout:<uid>``: once per user, however long it
+      stays pending (``retention`` keeps the key while the uid is tracked).
+    - Results are out: the listing's ``winners_announced`` changed to announced
+      (a ``date_changes`` row, ``store.WINNERS``) after the hackathon was
+      tracked and within ``RESULTS_FRESH``, it's still announced, and no results
+      date is set yet. Key ``results:<uid>``: once per user.
+
+    A hackathon on two of the user's boards gives one message (same key)."""
+    out: list[tuple[datetime, int, str, Message]] = []
+    for scope in scopes_of(store.db, user_id):
+        for t in Tracker(store.db, scope, migrate=False).all(include_archived=True):
+            h = best.get(t.uid) or store.get_for(t.uid, user_id)
+            if h is None and store.get(t.uid) is not None:
+                continue  # someone else's listing added by hand (Phase 8.4)
+            if t.payout_status == "pending" and t.results_at is not None and now - t.results_at >= PAYOUT_AFTER:
+                msg = _payout_message(h, t, now, tz)
+                out.append((now, 2, msg.key, msg))
+            if t.results_at is None and _results_flip(store, t, h, now) is not None:
+                msg = _results_message(h, t)
+                out.append((now, 2, msg.key, msg))
+    return out
+
+
+def _payout_message(h: Hackathon | None, t: Tracked, now: datetime, tz) -> Message:
+    title = _one_line(h.title) if h else t.uid
+    assert t.results_at is not None
+    days = (now - t.results_at).days
+    prize = f" ({_one_line(t.prize_won)})" if t.prize_won else ""
+    lines = [f"Results for {title} came out {days} days ago ({_fmt_long(t.results_at, tz)}), and the prize{prize}"
+             " is still marked as pending.",
+             "If it hasn't arrived, now is a good time to ask the organizers. Mark it paid in Logr when it does."]
+    if h:
+        lines.append(f"Link: {h.url}")
+    return Message(kind="reminder", key=f"payout:{t.uid}", subject=_one_line(f"💸 {title}: prize not received yet?"),
+                   text="\n".join(lines), url=h.url if h else None, uid=t.uid)
+
+
+def _results_flip(store: Store, t: Tracked, h: Hackathon | None, now: datetime) -> datetime | None:
+    """When the winners were announced, if that's news for this tracked row
+    (see ``_outcome_items``); else None. Reads the row's own listing and the
+    merged group's best record, as moved alerts do."""
+    uids = [t.uid] if h is None or h.uid == t.uid else [t.uid, h.uid]
+    rows = store.db.execute(
+        f"SELECT new_value, changed_at FROM date_changes WHERE uid IN ({','.join('?' * len(uids))})"
+        " AND field = 'winners_announced' ORDER BY id", uids).fetchall()
+    if not rows or rows[-1]["new_value"] != WINNERS[True]:
+        return None
+    changed = _parse_dt_opt(rows[-1]["changed_at"])
+    if changed is None or changed <= t.added_at or changed > now or changed < now - RESULTS_FRESH:
+        return None
+    return changed
+
+
+def _results_message(h: Hackathon | None, t: Tracked) -> Message:
+    title = _one_line(h.title) if h else t.uid
+    lines = [f"{title} has announced its winners.",
+             "Record how it went in Logr: your placement, any prize, and whether it has been paid."]
+    if h:
+        lines.append(f"Link: {h.url}")
+    return Message(kind="reminder", key=f"results:{t.uid}", subject=_one_line(f"🏆 Results are out: {title}"),
+                   text="\n".join(lines), url=h.url if h else None, uid=t.uid)

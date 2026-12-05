@@ -92,9 +92,11 @@ def test_retention_periods_are_the_ones_the_code_uses(tmp_path, env):
         "delisted_listing_days": retention.LISTING_DAYS,
         "email_link_hours": int(emailconfirm.LINK_TTL.total_seconds() // 3600),
         "retry_days": notify.RETRY_FOR.days, "invite_days": accounts.INVITE_DAYS,
+        "trash_days": retention.TRASH_DAYS,  # Phase 9.4: untracked hackathons
     }
     # read from the code at request time, not copied into the page
     env.setattr(accounts, "IDLE", timedelta(days=30))
     env.setattr(retention, "SENT_DAYS", 60)
+    env.setattr(retention, "TRASH_DAYS", 7)
     r = site(tmp_path)["retention"]
-    assert (r["session_idle_days"], r["sent_log_days"]) == (30, 60)
+    assert (r["session_idle_days"], r["sent_log_days"], r["trash_days"]) == (30, 60, 7)

@@ -89,6 +89,7 @@ class RetentionOut(BaseModel):
     email_link_hours: int
     retry_days: int
     invite_days: int
+    trash_days: int  # Phase 9.4: an untracked hackathon stays in the trash this long
 
 
 class SiteOut(BaseModel):
@@ -106,6 +107,7 @@ def retention_periods() -> RetentionOut:
         delisted_listing_days=retention.LISTING_DAYS,
         email_link_hours=int(emailconfirm.LINK_TTL.total_seconds() // 3600),
         retry_days=notify.RETRY_FOR.days, invite_days=accounts.INVITE_DAYS,
+        trash_days=retention.TRASH_DAYS,
     )
 
 

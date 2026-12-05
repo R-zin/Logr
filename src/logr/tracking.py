@@ -11,22 +11,33 @@ who may use which scope is decided before, by ``scopes.scope_for``.
 
 A tracked hackathon is referenced by its listing ``uid`` (e.g. ``unstop:1794479``).
 Tracking survives the listing being delisted or closing.
+
+Phase 9.4 (tracking depth): submission links and the outcome (``update``);
+archiving (``archive``, ``archive_finished``): an archived hackathon is still
+tracked, but left out of the active list, deadline reminders and the calendar
+feed; and a trash: ``untrack`` moves a hackathon there for ``TRASH_DAYS``
+(``restore`` undoes it, tracking it again restores it, ``retention.prune``
+deletes it after that). A row in the trash is as good as untracked everywhere
+except ``trash``, ``in_trash``, ``restore`` and ``purge``.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
 from logr import limits, migrations
-from logr.models import Deadline, Hackathon, RoundKind, to_utc, utcnow
-from logr.scopes import Scope
+from logr.manual import check_url
+from logr.models import SHORT_TEXT, Deadline, Hackathon, RoundKind, to_utc, utcnow
+from logr.scopes import Forbidden, Scope
 
 LOCAL_USER = "local"
+TRASH_DAYS = 30  # an untracked hackathon stays in the trash this long (retention.prune empties it)
 
 
 def _iso(dt: datetime) -> str:
@@ -57,23 +68,41 @@ def _aware_utc(dt: datetime | None, what: str) -> datetime | None:
 
 class Status(StrEnum):
     """Pipeline, in order. Any status can be set from any other (people fix
-    mistakes); every change is recorded in the history."""
+    mistakes); every change is recorded in the history.
+
+    Phase 9.4: events that review applications (MLH, ETHGlobal, many on
+    Devfolio) go interested → applied → waitlisted or accepted, or rejected;
+    accepted is as good as registered from there on."""
 
     INTERESTED = "interested"
+    APPLIED = "applied"
+    WAITLISTED = "waitlisted"
+    ACCEPTED = "accepted"
     REGISTERED = "registered"
     TEAM_FORMED = "team_formed"
     SUBMITTED = "submitted"
     SHORTLISTED = "shortlisted"
     WON = "won"
     LOST = "lost"
+    REJECTED = "rejected"
     WITHDRAWN = "withdrawn"
 
 
 PIPELINE: tuple[Status, ...] = tuple(Status)
-TERMINAL: frozenset[Status] = frozenset({Status.WON, Status.LOST, Status.WITHDRAWN})
+TERMINAL: frozenset[Status] = frozenset({Status.WON, Status.LOST, Status.REJECTED, Status.WITHDRAWN})
 # You're going to the event, so its start is something you must act on. Not
 # "submitted": an idea-round submission doesn't mean you'll be in the finale.
-ATTENDING: frozenset[Status] = frozenset({Status.REGISTERED, Status.TEAM_FORMED, Status.SHORTLISTED})
+ATTENDING: frozenset[Status] = frozenset({Status.ACCEPTED, Status.REGISTERED, Status.TEAM_FORMED,
+                                          Status.SHORTLISTED})
+# You applied and wait to hear: the registration cutoff is behind you, the event not yet yours.
+APPLYING: frozenset[Status] = frozenset({Status.APPLIED, Status.WAITLISTED})
+# You made and handed in something: what a portfolio lists (``logr.portfolio``).
+PARTICIPATED: frozenset[Status] = frozenset({Status.SUBMITTED, Status.SHORTLISTED, Status.WON, Status.LOST})
+
+# What ``Tracker.update`` sets (Phase 9.4), and the payout states.
+LINK_FIELDS = ("demo_url", "deck_url", "submission_url")
+OUTCOME_FIELDS = ("placement", "prize_won", "payout_status", "results_at")
+PAYOUT_STATES = ("pending", "paid")
 
 
 @dataclass
@@ -120,6 +149,16 @@ class Tracked:
     team: list[str] = field(default_factory=list)  # in insertion order, no duplicates (case-insensitive)
     checklist: list[ChecklistItem] = field(default_factory=list)  # in insertion order
     note_entries: list[Note] = field(default_factory=list)  # oldest first
+    # Phase 9.4: submission links (https only), the outcome, housekeeping
+    demo_url: str | None = None
+    deck_url: str | None = None
+    submission_url: str | None = None
+    placement: str | None = None  # e.g. "2nd place" or "Best use of AI"
+    prize_won: str | None = None  # e.g. "$500" or "a Raspberry Pi each"
+    payout_status: str | None = None  # None, "pending" or "paid"
+    results_at: datetime | None = None  # when the results came out (tz-aware UTC)
+    archived_at: datetime | None = None  # put away: out of the active list, reminders and the feed
+    deleted_at: datetime | None = None  # in the trash since (``Tracker.untrack``)
 
     @property
     def notes(self) -> str:
@@ -133,16 +172,78 @@ class Tracked:
 
 # One tracked row, with its notes as JSON (one statement for both: the tracked
 # list has a statement budget, docs/PLAN.md §6).
+_DEPTH = ("demo_url", "deck_url", "submission_url", "placement", "prize_won", "payout_status",
+          "results_at", "archived_at", "deleted_at")
 _ROW = ("SELECT uid, status, added_at, updated_at, repo_url,"
         " (SELECT json_group_array(json_array(n.id, n.text, n.created_at, n.author_id, n.edited_at))"
-        "  FROM tracked_notes n WHERE n.scope_id = tracked.scope_id AND n.uid = tracked.uid)"
+        "  FROM tracked_notes n WHERE n.scope_id = tracked.scope_id AND n.uid = tracked.uid),"
+        f" {', '.join(_DEPTH)}"
         " FROM tracked")
+_LIVE = "deleted_at IS NULL"  # not in the trash
+_NEWEST_TRASH = "ORDER BY deleted_at DESC, rowid DESC"  # most recently untracked first
+_TIMES = frozenset({"results_at", "archived_at", "deleted_at"})
 
 
 def _notes_of(blob: str | None) -> list[Note]:
     items = sorted(json.loads(blob or "[]"), key=lambda x: x[0])
     return [Note(id=int(i), text=text, created_at=_dt(at), author_id=author, edited_at=_dt_opt(edited))
             for i, text, at, author, edited in items]
+
+
+def delete_rows(db: sqlite3.Connection, scope_id: str, uid: str) -> int:
+    """Delete one tracked hackathon of one scope and everything attached, in the
+    caller's transaction (``Tracker.purge``, ``retention.prune``). Returns 1 if
+    the tracked row was there."""
+    n = db.execute("DELETE FROM tracked WHERE scope_id=? AND uid=?", (scope_id, uid)).rowcount
+    for table in ("tracked_status_history", "tracked_team", "tracked_checklist", "tracked_notes", "tracked_mutes"):
+        db.execute(f"DELETE FROM {table} WHERE scope_id=? AND uid=?", (scope_id, uid))
+    return n
+
+
+def _one_line(value: Any, what: str) -> str | None:
+    """Short text someone typed (a placement, a prize): one line, spaces
+    collapsed, at most ``SHORT_TEXT`` characters; empty clears it."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{what} must be text")
+    value = " ".join(value.split())
+    limits.check_text(what, value, SHORT_TEXT)
+    return value or None
+
+
+def _link(value: Any, what: str) -> str | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{what} must be a link")
+    try:
+        return check_url(value)
+    except ValueError as exc:
+        raise ValueError(f"{what}: {exc}") from None
+
+
+_LABELS = {"demo_url": "the demo link", "deck_url": "the deck link", "submission_url": "the submission link",
+           "placement": "the placement", "prize_won": "the prize won", "payout_status": "the payout status",
+           "results_at": "the results date"}
+
+
+def _checked(name: str, value: Any) -> str | None:
+    """One ``update`` field as stored, or ValueError saying what's wrong."""
+    what = _LABELS.get(name)
+    if what is None:
+        raise ValueError(f"{name!r} isn't a link or an outcome")
+    if name in LINK_FIELDS:
+        return _link(value, what)
+    if name == "payout_status":
+        if value is not None and value not in PAYOUT_STATES:
+            raise ValueError(f"{what} must be pending, paid or empty")
+        return value
+    if name == "results_at":
+        if value is not None and not isinstance(value, datetime):
+            raise ValueError(f"{what} must be a time")
+        return _iso_opt(_aware_utc(value, what))
+    return _one_line(value, what)
 
 
 class Tracker:
@@ -176,7 +277,8 @@ class Tracker:
     # --- internals ---------------------------------------------------------
 
     def _exists(self, uid: str) -> bool:
-        return self.db.execute("SELECT 1 FROM tracked WHERE scope_id=? AND uid=?",
+        """Tracked and not in the trash."""
+        return self.db.execute(f"SELECT 1 FROM tracked WHERE scope_id=? AND uid=? AND {_LIVE}",
                                (self.scope_id, uid)).fetchone() is not None
 
     def _require(self, uid: str) -> None:
@@ -201,14 +303,19 @@ class Tracker:
         if row is None:
             raise KeyError(item_id)
 
+    def _active_count(self) -> int:
+        return self.db.execute(f"SELECT COUNT(*) FROM tracked WHERE scope_id=? AND {_LIVE}",
+                               (self.scope_id,)).fetchone()[0]
+
     def track(self, uid: str, status: Status = Status.INTERESTED) -> Tracked:
         """Start tracking. Idempotent: if already tracked, returns it unchanged
-        (the ``status`` argument is ignored then). Records an initial history
-        entry (old=None)."""
+        (the ``status`` argument is ignored then). One in the trash is restored
+        as it was (``restore``). Records an initial history entry (old=None)."""
         status = Status(status)
+        if self.in_trash(uid):
+            return self.restore(uid)
         if not self._exists(uid):
-            n = self.db.execute("SELECT COUNT(*) FROM tracked WHERE scope_id=?", (self.scope_id,)).fetchone()[0]
-            limits.check_count(n, limits.TRACKED_MAX, "tracked hackathons (untrack some first)")
+            limits.check_count(self._active_count(), limits.TRACKED_MAX, "tracked hackathons (untrack some first)")
             now = _iso(utcnow())
             with self.db:
                 # ON CONFLICT: another request may have tracked it since the check
@@ -224,16 +331,53 @@ class Tracker:
         return self._get_or_raise(uid)
 
     def untrack(self, uid: str) -> bool:
-        """Delete the tracking record and everything attached. False if it wasn't tracked."""
+        """Move it to the trash, with everything attached, for ``TRASH_DAYS``
+        (``restore`` brings it back). False if it wasn't tracked. The trash
+        holds at most ``limits.TRACKED_MAX`` hackathons: the oldest one in it
+        is deleted for good to make room."""
+        if not self._exists(uid):
+            return False
         with self.db:
-            cur = self.db.execute("DELETE FROM tracked WHERE scope_id=? AND uid=?", (self.scope_id, uid))
-            for table in ("tracked_status_history", "tracked_team", "tracked_checklist", "tracked_notes",
-                          "tracked_mutes"):
-                self.db.execute(f"DELETE FROM {table} WHERE scope_id=? AND uid=?", (self.scope_id, uid))
+            full = self.db.execute(
+                f"SELECT uid FROM tracked WHERE scope_id=? AND deleted_at IS NOT NULL {_NEWEST_TRASH}"
+                " LIMIT -1 OFFSET ?", (self.scope_id, max(limits.TRACKED_MAX - 1, 0))).fetchall()
+            for (old,) in full:
+                delete_rows(self.db, self.scope_id, old)
+            cur = self.db.execute(f"UPDATE tracked SET deleted_at=? WHERE scope_id=? AND uid=? AND {_LIVE}",
+                                  (_iso(utcnow()), self.scope_id, uid))
         return cur.rowcount > 0
 
+    def in_trash(self, uid: str) -> bool:
+        return self.db.execute("SELECT 1 FROM tracked WHERE scope_id=? AND uid=? AND deleted_at IS NOT NULL",
+                               (self.scope_id, uid)).fetchone() is not None
+
+    def trash(self) -> list[Tracked]:
+        """What's in the trash, most recently untracked first."""
+        rows = self.db.execute(f"{_ROW} WHERE scope_id=? AND deleted_at IS NOT NULL {_NEWEST_TRASH}",
+                               (self.scope_id,)).fetchall()
+        return self._build_many(rows)
+
+    def restore(self, uid: str) -> Tracked:
+        """Take it out of the trash, as it was. KeyError if it isn't there;
+        ``LimitReached`` if that would go over ``limits.TRACKED_MAX``."""
+        if not self.in_trash(uid):
+            raise KeyError(uid)
+        limits.check_count(self._active_count(), limits.TRACKED_MAX, "tracked hackathons (untrack some first)")
+        with self.db:
+            self.db.execute("UPDATE tracked SET deleted_at=NULL WHERE scope_id=? AND uid=?", (self.scope_id, uid))
+            self._touch(uid)
+        return self._get_or_raise(uid)
+
+    def purge(self, uid: str) -> bool:
+        """Delete it now, in the trash or not, with everything attached. False
+        if there was nothing to delete."""
+        with self.db:
+            n = delete_rows(self.db, self.scope_id, uid)
+        return n > 0
+
     def get(self, uid: str) -> Tracked | None:
-        row = self.db.execute(f"{_ROW} WHERE scope_id=? AND uid=?", (self.scope_id, uid)).fetchone()
+        """The tracked hackathon (archived or not); None if it isn't tracked or is in the trash."""
+        row = self.db.execute(f"{_ROW} WHERE scope_id=? AND uid=? AND {_LIVE}", (self.scope_id, uid)).fetchone()
         return self._build(row) if row is not None else None
 
     def _build(self, row: sqlite3.Row | tuple) -> Tracked:
@@ -257,10 +401,11 @@ class Tracker:
                 checklist[uid].append(ChecklistItem(id=int(i), text=text, done=bool(done), due_at=_dt_opt(due)))
         out = []
         for row in rows:
-            uid, status, added_at, updated_at, repo_url, notes = tuple(row)
+            uid, status, added_at, updated_at, repo_url, notes, *depth = tuple(row)
+            extra: dict[str, Any] = {k: (_dt_opt(v) if k in _TIMES else v) for k, v in zip(_DEPTH, depth, strict=True)}
             out.append(Tracked(uid=uid, status=Status(status), added_at=_dt(added_at), updated_at=_dt(updated_at),
                                repo_url=repo_url, team=team[uid], checklist=checklist[uid],
-                               note_entries=_notes_of(notes)))
+                               note_entries=_notes_of(notes), **extra))
         return out
 
     def _uids_clause(self, uids: list[str]) -> tuple[str, list[str]]:
@@ -270,9 +415,14 @@ class Tracker:
             return f"scope_id=? AND uid IN ({','.join('?' * len(uids))})", [self.scope_id, *uids]
         return "scope_id=?", [self.scope_id]
 
-    def all(self, statuses: Iterable[Status] | None = None) -> list[Tracked]:
-        """Every tracked hackathon (optionally only these statuses), oldest added first."""
-        sql = f"{_ROW} WHERE scope_id=?"
+    def all(self, statuses: Iterable[Status] | None = None, *, include_archived: bool = False) -> list[Tracked]:
+        """Every tracked hackathon (optionally only these statuses), oldest added
+        first. Never the ones in the trash; archived ones only with
+        ``include_archived``: what reminders and the calendar feed go over is
+        what's active."""
+        sql = f"{_ROW} WHERE scope_id=? AND {_LIVE}"
+        if not include_archived:
+            sql += " AND archived_at IS NULL"
         args: list[str] = [self.scope_id]
         if statuses is not None:
             wanted = sorted({Status(s).value for s in statuses})
@@ -345,6 +495,48 @@ class Tracker:
             self._touch(uid)
         return self._get_or_raise(uid)
 
+    # --- notes: edit and delete (Phase 9.4) --------------------------------------
+
+    def _note_for_change(self, uid: str, note_id: int, others: bool) -> tuple[Tracked, Note]:
+        """The note, if the actor may change it. On a personal board every note
+        is the owner's; in a workspace only its author may, or an owner who says
+        so (``others``: the API passes it for the owner role). KeyError if the
+        note isn't on this hackathon of this board; ``Forbidden`` otherwise."""
+        cur = self.get(uid)
+        if cur is None:
+            raise KeyError(uid)
+        note = next((n for n in cur.note_entries if n.id == note_id), None)
+        if note is None:
+            raise KeyError(note_id)
+        if self.scope.is_workspace and not others and note.author_id != self._actor():
+            raise Forbidden("only the note's author or a workspace owner can change it")
+        return cur, note
+
+    def edit_note(self, uid: str, note_id: int, text: str, *, others: bool = False) -> Tracked:
+        """Change a note's text (its date stays; ``edited_at`` is set)."""
+        cur, note = self._note_for_change(uid, note_id, others)
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("note text is empty")
+        limits.check_text("a note", text, limits.NOTE_CHARS)
+        after = [Note(n.id, text if n.id == note_id else n.text, n.created_at, n.author_id)
+                 for n in cur.note_entries]
+        if len(render_notes(after)) > limits.NOTES_TOTAL:
+            raise limits.LimitReached(f"this hackathon's notes are full ({limits.NOTES_TOTAL} characters)")
+        with self.db:
+            self.db.execute("UPDATE tracked_notes SET text=?, edited_at=? WHERE scope_id=? AND uid=? AND id=?",
+                            (text, _iso(utcnow()), self.scope_id, uid, note.id))
+            self._touch(uid)
+        return self._get_or_raise(uid)
+
+    def delete_note(self, uid: str, note_id: int, *, others: bool = False) -> Tracked:
+        _, note = self._note_for_change(uid, note_id, others)
+        with self.db:
+            self.db.execute("DELETE FROM tracked_notes WHERE scope_id=? AND uid=? AND id=?",
+                            (self.scope_id, uid, note.id))
+            self._touch(uid)
+        return self._get_or_raise(uid)
+
     def set_repo(self, uid: str, url: str | None) -> Tracked:
         self._require(uid)
         url = (url or "").strip() or None
@@ -353,6 +545,59 @@ class Tracker:
             self.db.execute("UPDATE tracked SET repo_url=? WHERE scope_id=? AND uid=?", (url, self.scope_id, uid))
             self._touch(uid)
         return self._get_or_raise(uid)
+
+    # --- submission links and the outcome (Phase 9.4) -----------------------------
+
+    def update(self, uid: str, changes: Mapping[str, Any]) -> Tracked:
+        """Set any of ``LINK_FIELDS`` and ``OUTCOME_FIELDS`` (None or empty
+        clears one), checked as people type them: https links like every link
+        a person adds (``manual.check_url``), one-line text up to
+        ``SHORT_TEXT`` characters, a payout status of ``PAYOUT_STATES``, a
+        timezone-aware results date. All or nothing: ValueError names the
+        first field that's wrong, and nothing is written."""
+        values = {name: _checked(name, value) for name, value in changes.items()}
+        self._require(uid)
+        if not values:
+            return self._get_or_raise(uid)
+        sets = ", ".join(f"{name}=?" for name in values)  # names come from _LABELS only
+        with self.db:
+            self.db.execute(f"UPDATE tracked SET {sets} WHERE scope_id=? AND uid=?",
+                            (*values.values(), self.scope_id, uid))
+            self._touch(uid)
+        return self._get_or_raise(uid)
+
+    # --- archive (Phase 9.4) ----------------------------------------------------
+
+    def archive(self, uid: str) -> Tracked:
+        """Put it away: still tracked (it opens and can be changed), but out of
+        the active list, deadline reminders and the calendar feed. Archiving
+        again keeps the first date."""
+        self._require(uid)
+        with self.db:
+            self.db.execute("UPDATE tracked SET archived_at=coalesce(archived_at, ?) WHERE scope_id=? AND uid=?",
+                            (_iso(utcnow()), self.scope_id, uid))
+            self._touch(uid)
+        return self._get_or_raise(uid)
+
+    def unarchive(self, uid: str) -> Tracked:
+        self._require(uid)
+        with self.db:
+            self.db.execute("UPDATE tracked SET archived_at=NULL WHERE scope_id=? AND uid=?", (self.scope_id, uid))
+            self._touch(uid)
+        return self._get_or_raise(uid)
+
+    def archive_finished(self, listing_of: Callable[[str], Hackathon | None], now: datetime) -> list[str]:
+        """Archive every active hackathon that's ``finished``; ``listing_of``
+        gives the record to judge by (the merged group's best). Returns their
+        uids, oldest added first."""
+        done = [t.uid for t in self.all() if finished(listing_of(t.uid), t, now)]
+        if done:
+            stamp = _iso(utcnow())
+            with self.db:
+                self.db.executemany(
+                    "UPDATE tracked SET archived_at=?, updated_at=? WHERE scope_id=? AND uid=? AND archived_at IS NULL",
+                    [(stamp, stamp, self.scope_id, uid) for uid in done])
+        return done
 
     def add_member(self, uid: str, name: str) -> Tracked:
         """Add a teammate; a case-insensitive duplicate is ignored. Name is stripped;
@@ -404,6 +649,29 @@ class Tracker:
         assert cur.lastrowid is not None
         return ChecklistItem(id=cur.lastrowid, text=text, done=False, due_at=due)
 
+    _KEEP: Any = object()  # edit_todo: "leave this as it is"
+
+    def edit_todo(self, uid: str, item_id: int, *, text: Any = _KEEP, due_at: Any = _KEEP) -> Tracked:
+        """Change a to-do's text and/or due date (``due_at=None`` clears it),
+        checked as ``add_todo`` checks them. KeyError if the item doesn't
+        belong to ``uid``."""
+        sets: dict[str, str | None] = {}
+        if text is not self._KEEP:
+            text = (text or "").strip()
+            if not text:
+                raise ValueError("todo text is empty")
+            limits.check_text("a to-do", text, limits.TODO_CHARS)
+            sets["text"] = text
+        if due_at is not self._KEEP:
+            sets["due_at"] = _iso_opt(_aware_utc(due_at, "due_at"))
+        self._require_item(uid, item_id)
+        if sets:
+            with self.db:
+                self.db.execute(f"UPDATE tracked_checklist SET {', '.join(f'{k}=?' for k in sets)}"
+                                " WHERE scope_id=? AND uid=? AND id=?", (*sets.values(), self.scope_id, uid, item_id))
+                self._touch(uid)
+        return self._get_or_raise(uid)
+
     def set_todo_done(self, uid: str, item_id: int, done: bool = True) -> Tracked:
         """Raises KeyError if the item doesn't belong to ``uid``."""
         self._require_item(uid, item_id)
@@ -426,16 +694,18 @@ class Tracker:
 def upcoming(h: Hackathon | None, t: Tracked, now: datetime) -> list[Deadline]:
     """What *you* still have to act on, soonest first, all ``>= now``:
 
-    - terminal status (won/lost/withdrawn): nothing, not even todos.
+    - terminal status (won/lost/rejected/withdrawn): nothing, not even todos.
     - interested: all of ``h.deadlines()``.
-    - registered / team_formed: ``h.deadlines()`` minus "registration closes"
-      (you're already in).
+    - applied / waitlisted / accepted / registered / team_formed:
+      ``h.deadlines()`` minus "registration closes" (you're already in, or
+      have applied).
     - submitted / shortlisted: only submission rounds that haven't *started* yet
       (later stages, e.g. a prototype round after the idea round). The deadline
       you just submitted for, or the generic "submission due", no longer applies.
-    - registered / team_formed / shortlisted also get ``h.milestones()``: when the
-      event (or a finale or demo day) starts, since you're going. Without it a
-      registered Luma event, whose only deadline is its start, had nothing left.
+    - accepted / registered / team_formed / shortlisted (``ATTENDING``) also get
+      ``h.milestones()``: when the event (or a finale or demo day) starts, since
+      you're going. Without it a registered Luma event, whose only deadline is
+      its start, had nothing left. Applied and waitlisted don't: you may not go.
     - plus every not-done checklist item with a due date, labelled ``"todo: <text>"``
       (approximate=False).
 
@@ -466,3 +736,24 @@ def next_action(h: Hackathon | None, t: Tracked, now: datetime) -> Deadline | No
     """First item of ``upcoming`` or None."""
     items = upcoming(h, t, now)
     return items[0] if items else None
+
+
+def ended_at(h: Hackathon | None) -> datetime | None:
+    """When the hackathon is over: the latest of its end, start, submission
+    deadline and round dates (None if it gives none of them). Registration
+    closing says nothing about when the event ends, so it doesn't count."""
+    if h is None:
+        return None
+    dates = [d for d in (h.ends_at, h.starts_at, h.submission_deadline) if d is not None]
+    dates += [d for r in h.rounds for d in (r.starts_at, r.ends_at) if d is not None]
+    return max(dates) if dates else None
+
+
+def finished(h: Hackathon | None, t: Tracked, now: datetime) -> bool:
+    """Done with: an outcome status (``TERMINAL``), or the hackathon is over
+    (``ended_at`` is past). A listing that's gone, or gives no dates, isn't
+    over: nobody can say."""
+    if t.status in TERMINAL:
+        return True
+    end = ended_at(h)
+    return end is not None and end < now

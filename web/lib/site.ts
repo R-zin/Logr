@@ -31,6 +31,8 @@ export interface SiteInfo {
     email_link_hours: number;
     retry_days: number;
     invite_days: number;
+    /** Phase 9.4: how long an untracked hackathon stays in the trash. */
+    trash_days: number;
   };
 }
 
