@@ -25,6 +25,7 @@ from logr.models import Deadline, Hackathon
 from logr.scopes import scopes_of
 from logr.store import Store
 from logr.tracking import ATTENDING, TERMINAL, Tracked, Tracker, upcoming
+from logr.workspaces import feed_includes_workspaces
 
 PRODID = "-//Logr//Hackathon deadlines//EN"
 
@@ -189,7 +190,10 @@ def tracked_events(store: Store, user_id: str, now: datetime,
     # two of them is shown once, as their own board has it.
     migrations.migrate(store.db)
     mine: dict[str, Tracked] = {}
-    for scope in scopes_of(store.db, user_id):
+    scopes = scopes_of(store.db, user_id)
+    if len(scopes) > 1 and not feed_includes_workspaces(store.db, user_id):  # Phase 9.2: they turned it off
+        scopes = scopes[:1]
+    for scope in scopes:
         for t in Tracker(store.db, scope, migrate=False).all():
             mine.setdefault(t.uid, t)
     tracked = [t for t in mine.values() if t.status not in TERMINAL]

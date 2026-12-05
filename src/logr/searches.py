@@ -579,6 +579,8 @@ PREF_KEYS: dict[str, str] = {
     "skills": "your skills, comma-separated, e.g. python, design (kept with your profile)",
     "discover_seen_at": "when you last looked at Discover; listings first seen after it are marked new "
                         "(the dashboard sets it; so does `logr list --mark-seen`)",
+    # Phase 9.2 — validated by logr.workspaces.validate_feed_pref
+    "feed_workspaces": "include your workspaces' boards in your calendar feed: yes (default) or no",
 }
 
 # Pref values that are secrets: display layers show them masked.

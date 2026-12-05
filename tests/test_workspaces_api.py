@@ -441,3 +441,10 @@ def test_a_workspace_board_with_50_tracked_stays_within_its_statement_budget(wor
 def test_invite_tokens_in_paths_are_kept_out_of_logs():
     assert redact("POST /api/invites/abc_DEF-123/accept HTTP/1.1") == "POST /api/invites/[redacted]/accept HTTP/1.1"
     assert redact("GET /api/invites/abc?x=1") == "GET /api/invites/[redacted]?x=1"
+
+
+def test_the_calendar_feed_setting_is_a_preference(world):
+    c = world
+    r = c["bob"].put("/api/prefs/feed_workspaces", headers=H, json={"value": "maybe"})
+    assert r.status_code == 400 and "yes or no" in r.json()["detail"]
+    assert ok(c["bob"].put("/api/prefs/feed_workspaces", headers=H, json={"value": " No"}))["value"] == "no"

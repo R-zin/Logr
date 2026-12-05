@@ -606,3 +606,22 @@ def test_an_export_lists_your_memberships_for_you_to_read(store):
     assert wid  # and importing ignores it: memberships come from invites
     assert userdata.import_user(store.db, out, "github:77")["tracked"] == 0
 
+
+# --- the calendar feed ---------------------------------------------------------------------------------
+
+
+def test_the_calendar_feed_includes_your_workspaces_unless_you_turn_that_off(store):
+    from logr import ics
+    from logr.searches import PREF_KEYS
+    wid = team(store.db, bob="viewer")
+    Tracker(store.db, Scope.workspace(wid), actor_id=ALICE).track(UID)
+    Tracker(store.db, Scope.user(BOB)).track("devpost:solo")
+    assert {e.uid.split("/")[0] for e in ics.tracked_events(store, BOB, NOW)} == {UID, "devpost:solo"}
+    assert "feed_workspaces" in PREF_KEYS
+    assert workspaces.validate_feed_pref(" No ") == "no" and workspaces.validate_feed_pref("yes") == "yes"
+    with pytest.raises(ValueError, match="yes or no"):
+        workspaces.validate_feed_pref("sometimes")
+    Preferences(store.db, BOB).set("feed_workspaces", "no")
+    assert {e.uid.split("/")[0] for e in ics.tracked_events(store, BOB, NOW)} == {"devpost:solo"}
+    assert {e.uid.split("/")[0] for e in ics.tracked_events(store, ALICE, NOW)} == {UID}  # hers is her own setting
+

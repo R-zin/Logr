@@ -85,18 +85,28 @@ export default function PrivacyPage() {
             add to a status change), your notes, your project&apos;s repository link, the teammates&apos; names you type
             in, and your to-do list with due dates. Kept until you stop tracking that hackathon (which deletes its notes,
             team and to-dos) or delete your account. Only add teammates&apos; names they are happy for you to keep; only
-            you can see them.
+            you can see them, or on a workspace&apos;s board its members.
           </li>
           <li>
             <strong>Workspaces you join.</strong> If you are a member of a shared workspace: your membership and role,
-            and which of its hackathons you muted. What you add to a workspace&apos;s hackathons (status, notes with you as
-            their author, to-dos) belongs to the workspace, and its other members see it. When you delete your account,
-            your memberships and mutes are deleted; notes you wrote in a workspace stay, with the author shown as
-            &quot;(deleted)&quot;; and a workspace left with no members is deleted with everything in it.
+            when you joined, and which of its hackathons you muted. Its other members see your GitHub user name, display
+            name and profile picture, never your email address (with Google, whose login name is your email address,
+            only your display name and picture). What you add to a workspace&apos;s hackathons (status, notes with you as
+            their author, teammates&apos; names, to-dos and whom each is assigned to) belongs to the workspace, and its
+            other members see it; so does a hackathon you added by hand once it is on the workspace&apos;s board. The
+            workspace keeps an activity log of who changed a status, added a note or completed a to-do, and who joined,
+            left or was removed, for as long as the workspace exists. An invite keeps a fingerprint (hash) of its link,
+            never the link itself; an invite sent by email keeps the address it went to until it is used or revoked, or
+            until the clean-up after it expires, and the email shows the inviter&apos;s display name, never their
+            address. Your calendar feed includes your workspaces&apos; hackathons unless you turn that off in Settings.
+            When you delete your account, your memberships and mutes are deleted; notes you wrote and your entries in
+            activity logs stay, with you shown as &quot;(deleted)&quot;; and a workspace left with no members is deleted
+            with everything in it.
           </li>
           <li>
             <strong>Saved searches and preferences.</strong> Your saved filters, timezone, default search, Luma places,
-            when to be reminded, and the reminder destinations you add: an email address, a Telegram chat id, a Discord
+            when to be reminded, whether your calendar feed includes your workspaces, and the reminder destinations you
+            add: an email address, a Telegram chat id, a Discord
             webhook address (a secret: Logr shows it masked and never logs it). Kept until you change or remove them, or
             delete your account.
           </li>
@@ -109,7 +119,8 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>Hackathons you add or suggest.</strong> A hackathon you add by hand is stored with the details you
-            type and seen only by you, never by other users or in the public list. It is kept until you remove it or
+            type and seen only by you, never by other users or in the public list, unless you put it on a
+            workspace&apos;s board (see above). It is kept until you remove it or
             delete your account, and it is in your data download. A hackathon you suggest for everyone waits for an
             administrator with your account noted, and they can correct its details before deciding. If they approve it,
             a copy joins the public list, showing your GitHub user name only if you ticked &ldquo;Credit me&rdquo; (it

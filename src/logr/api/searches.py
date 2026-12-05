@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Request, Response
 
-from logr import discovery, limits, notify
+from logr import discovery, limits, notify, workspaces
 from logr.searches import PREF_KEYS, SECRET_PREF_KEYS, Filter
 from logr.sources.luma import resolve_place
 
@@ -114,6 +114,11 @@ def validate_pref(key: str, value: str, view: View) -> str:
     elif key in discovery.PREF_KEYS:  # the profile and the last look at Discover (Phase 8.2-8.3)
         try:
             value = discovery.validate_pref(key, value)
+        except ValueError as exc:
+            raise bad_request(str(exc)) from None
+    elif key == workspaces.FEED_PREF:  # Phase 9.2
+        try:
+            value = workspaces.validate_feed_pref(value)
         except ValueError as exc:
             raise bad_request(str(exc)) from None
     return value

@@ -18,6 +18,7 @@ import ipaddress
 import json
 import logging
 import os
+import shlex
 import signal
 import sqlite3
 import sys
@@ -46,11 +47,12 @@ from logr import (
     retention,
     scopes,
     userdata,
+    workspaces,
 )
 from logr.dedupe import Listing, group
 from logr.models import Hackathon, Kind, Links, Mode, Prize, Source, in_zone, owner_key, to_utc, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
-from logr.scopes import Scope
+from logr.scopes import Role, Scope
 from logr.searches import (
     LOCAL_USER,
     OPEN_TO,
@@ -180,8 +182,23 @@ class Ctx:
         return self.store.get_for(uid, LOCAL_USER)
 
     @cached_property
+    def scope(self) -> Scope:
+        """Your own board, or with ``--ws NAME`` that workspace's (Phase 9.2),
+        with the role the command needs (``ws_need``: editor unless it only reads)."""
+        name = getattr(self.args, "ws", None)
+        if name is None:
+            return Scope.user(LOCAL_USER)
+        return _ws_scope(self.store.db, name, getattr(self.args, "ws_need", Role.EDITOR))
+
+    @property
+    def ws_flag(self) -> str:
+        """`` --ws NAME`` to repeat in a hint, or nothing."""
+        name = getattr(self.args, "ws", None)
+        return f" --ws {shlex.quote(name)}" if name else ""
+
+    @cached_property
     def tracker(self) -> Tracker:
-        return Tracker(self.store.db, Scope.user(LOCAL_USER))
+        return Tracker(self.store.db, self.scope, actor_id=LOCAL_USER)
 
     @cached_property
     def searches(self) -> SavedSearches:
@@ -213,7 +230,7 @@ class Ctx:
     def require_tracked(self, uid: str) -> Tracked:
         t = self.tracker.get(uid)
         if t is None:
-            raise CliError(f"not tracking {uid}; start with `logr track {uid}`")
+            raise CliError(f"not tracking {uid}; start with `logr track {uid}{self.ws_flag}`")
         return t
 
 
@@ -632,6 +649,8 @@ def _check_log_format() -> None:
     try:
         logging_config.log_format()
         scopes.workspaces_enabled()  # LOGR_WORKSPACES
+        limits.workspaces_per_user()  # LOGR_WORKSPACES_PER_USER (Phase 9.2)
+        limits.workspace_members()  # LOGR_WORKSPACE_MEMBERS
     except ValueError as exc:
         raise CliError(str(exc), 2) from None
 
@@ -975,6 +994,8 @@ def cmd_track(args: argparse.Namespace, ctx: Ctx) -> int:
     existing = ctx.tracker.get(args.uid)
     if h is not None and existing is None and not ctx.store.is_enabled(h.source):
         raise CliError(f"{args.uid}: {h.source} is turned off (LOGR_SOURCES), so its listings can't be tracked")
+    if h is not None and existing is None and h.owner is not None and h.owner != owner_key(LOCAL_USER):
+        h = None  # added by hand by someone else: it stays on the board that shares it (Phase 9.2)
     if h is None:
         raise CliError(f"no hackathon {args.uid!r} in the database (see `logr list -v` for uids)")
     if existing:
@@ -1013,7 +1034,11 @@ def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
     if not args.all and not statuses:
         hidden = sum(1 for t in items if t.status in TERMINAL)
         items = [t for t in items if t.status not in TERMINAL]
+    board = f"Workspace “{_ws_name(ctx)}”: " if ctx.scope.is_workspace else ""
     if not items:
+        if board and not hidden and not statuses:
+            print(f"{board}nothing tracked yet. Add one with `logr track UID{ctx.ws_flag}`.")
+            return 0
         if hidden:
             print(f"Nothing active. {hidden} finished hackathon(s) hidden; use --all to show them.")
         elif statuses:
@@ -1036,7 +1061,7 @@ def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
             label, when, left = "—", "—", ""
         print(f"{t.status:<12} {_clip(label, 28):<28} {when:<22} {left:>8}  {_clip(h.title if h else t.uid, 60)}")
     extra = f" ({hidden} finished hidden; --all to show)" if hidden else ""
-    print(f"\n{len(rows)} tracked{extra}. Times in {ctx.tz_label}.")
+    print(f"\n{board}{len(rows)} tracked{extra}. Times in {ctx.tz_label}.")
     return 0
 
 
@@ -1093,6 +1118,116 @@ def cmd_todo(args: argparse.Namespace, ctx: Ctx) -> int:
         raise CliError(f"no todo #{args.id} on {args.uid}") from None
     verb = {"rm": "Removed", "done": "Done:", "undo": "Reopened"}[args.action]
     print(f"{verb} #{args.id}")
+    return 0
+
+
+# --- shared workspaces (Phase 9.2) ----------------------------------------------
+
+WS_OFF = ("workspaces are off. They're for a Logr server with accounts (LOGR_AUTH=oauth), where they're on "
+          "by default; to use them with this database anyway, set LOGR_WORKSPACES=on")
+
+
+def _require_workspaces() -> None:
+    try:
+        on = scopes.workspaces_enabled()
+    except ValueError as exc:
+        raise CliError(str(exc), 2) from None
+    if not on:
+        raise CliError(WS_OFF)
+
+
+def _ws_call(fn, *a, **kw):
+    """Run a workspaces/scopes call as the local user, its refusals as CLI errors."""
+    try:
+        return fn(*a, **kw)
+    except limits.LimitReached:
+        raise
+    except (scopes.NotFound, scopes.Forbidden, workspaces.NoSuchMember, workspaces.NoSuchInvite, ValueError) as exc:
+        raise CliError(str(exc)) from None
+    except workspaces.InvalidInvite:
+        raise CliError("this invite link is unknown, used up, expired or revoked") from None
+
+
+def _find_ws(db: sqlite3.Connection, name: str) -> scopes.Membership:
+    _require_workspaces()
+    return _ws_call(workspaces.find, db, LOCAL_USER, name)
+
+
+def _ws_scope(db: sqlite3.Connection, name: str, need: Role) -> Scope:
+    m = _find_ws(db, name)
+    return _ws_call(scopes.scope_for, db, LOCAL_USER, m.workspace_id, need)
+
+
+def _ws_name(ctx: Ctx) -> str:
+    return _find_ws(ctx.store.db, ctx.args.ws).name
+
+
+def cmd_ws_ls(args: argparse.Namespace, ctx: Ctx) -> int:
+    _require_workspaces()
+    mine = workspaces.mine(ctx.store.db, LOCAL_USER)
+    if not mine:
+        print("You're not in any workspace. Make one with `logr ws create NAME`, or join one with "
+              "`logr ws join LINK`.")
+        return 0
+    print(f"{'ID':>4}  {'ROLE':<7} {'MEMBERS':>7}  NAME")
+    for w in mine:
+        print(f"{w.id:>4}  {w.role.value:<7} {w.members:>7}  {w.name}")
+    return 0
+
+
+def cmd_ws_create(args: argparse.Namespace, ctx: Ctx) -> int:
+    _require_workspaces()
+    w = _ws_call(workspaces.create, ctx.store.db, LOCAL_USER, " ".join(args.name))
+    print(f"Created workspace “{w.name}” (id {w.id}). Invite people with `logr ws invite {shlex.quote(w.name)}`; "
+          f"track on its board with `logr track UID --ws {shlex.quote(w.name)}`.")
+    return 0
+
+
+def cmd_ws_rename(args: argparse.Namespace, ctx: Ctx) -> int:
+    m = _find_ws(ctx.store.db, args.workspace)
+    w = _ws_call(workspaces.rename, ctx.store.db, LOCAL_USER, m.workspace_id, " ".join(args.new_name))
+    print(f"Renamed “{m.name}” to “{w.name}”.")
+    return 0
+
+
+def cmd_ws_members(args: argparse.Namespace, ctx: Ctx) -> int:
+    m = _find_ws(ctx.store.db, args.workspace)
+    people = _ws_call(workspaces.members, ctx.store.db, LOCAL_USER, m.workspace_id)
+    print(f"“{m.name}”: {len(people)} member(s)")
+    for p in people:
+        who = f"@{p.login}" if p.login else (p.name or p.user_id)
+        name = f" ({p.name})" if p.login and p.name else ""
+        print(f"  {p.role.value:<7} {who}{name}  joined {_day(p.joined_at)}")
+    return 0
+
+
+def cmd_ws_invite(args: argparse.Namespace, ctx: Ctx) -> int:
+    m = _find_ws(ctx.store.db, args.workspace)
+    base = (args.base or os.environ.get("LOGR_BASE_URL") or "http://127.0.0.1:8000").rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        raise CliError(f"--base must start with http:// or https:// (got {base!r})", 2)
+    inv, token = _ws_call(workspaces.create_invite, ctx.store.db, LOCAL_USER, m.workspace_id, role=args.role,
+                          max_uses=None if args.multi else 1)
+    days = int(workspaces.INVITE_TTL.total_seconds() // 86400)
+    uses = "anyone with the link" if inv.max_uses is None else "one person"
+    print(f"Invite to “{m.name}” as {inv.role.value}, for {uses}, working for {days} days:")
+    print(f"{base}/join/#{token}")
+    print("It's shown only now. They open it and sign in; on this machine: logr ws join LINK", file=sys.stderr)
+    return 0
+
+
+def cmd_ws_join(args: argparse.Namespace, ctx: Ctx) -> int:
+    _require_workspaces()
+    token = args.link.rsplit("#", 1)[-1].strip()
+    w = _ws_call(workspaces.accept, ctx.store.db, LOCAL_USER, token)
+    print(f"Joined “{w.name}” as {w.role.value}. Its board: `logr mine --ws {shlex.quote(w.name)}`.")
+    return 0
+
+
+def cmd_ws_leave(args: argparse.Namespace, ctx: Ctx) -> int:
+    m = _find_ws(ctx.store.db, args.workspace)
+    _ws_call(workspaces.leave, ctx.store.db, LOCAL_USER, m.workspace_id)
+    print(f"You left “{m.name}”.")
     return 0
 
 
@@ -1284,6 +1419,11 @@ def _validate_pref(key: str, value: str, ctx: Ctx) -> str:
             value = discovery.validate_pref(key, value)
         except ValueError as exc:
             raise CliError(f"{key}: {exc}", 2) from None
+    elif key == workspaces.FEED_PREF:  # Phase 9.2
+        try:
+            value = workspaces.validate_feed_pref(value)
+        except ValueError as exc:
+            raise CliError(f"{key}: {exc}", 2) from None
     return value
 
 
@@ -1345,6 +1485,15 @@ def _add_filter_args(p: argparse.ArgumentParser, src_choices: list[str]) -> None
     p.add_argument("--open-to", choices=list(OPEN_TO),
                    help="leave out events that say they don't admit you (unknown eligibility stays in)")
     p.add_argument("--include-invite-only", action="store_true", help="also show invite-only events")
+
+
+def _add_ws_arg(p: argparse.ArgumentParser, need: Role = Role.EDITOR, inherited: bool = False) -> None:
+    """``--ws NAME``: act on that workspace's board (Phase 9.2). ``inherited``:
+    a subcommand's copy, which mustn't reset what its parent parsed."""
+    p.add_argument("--ws", metavar="NAME", default=argparse.SUPPRESS if inherited else None,
+                   help="a workspace's board instead of your own (its name or id)")
+    if not inherited:
+        p.set_defaults(ws_need=need)
 
 
 def _add_listing_args(p: argparse.ArgumentParser) -> None:
@@ -1493,6 +1642,7 @@ def build_parser() -> argparse.ArgumentParser:
     tr = sub.add_parser("track", help="start tracking a hackathon")
     tr.add_argument("uid")
     tr.add_argument("--status", choices=status_choices, help="initial status (default interested)")
+    _add_ws_arg(tr)
     tr.set_defaults(fn=cmd_track)
 
     ut = sub.add_parser("untrack", help="stop tracking (deletes notes, team, checklist)")
@@ -1503,11 +1653,13 @@ def build_parser() -> argparse.ArgumentParser:
     mk.add_argument("uid")
     mk.add_argument("status", choices=status_choices)
     mk.add_argument("--note", metavar="TEXT", help="why (kept in the status history)")
+    _add_ws_arg(mk)
     mk.set_defaults(fn=cmd_mark)
 
     mi = sub.add_parser("mine", help="your tracked hackathons by next action")
     mi.add_argument("--status", action="append", choices=status_choices, help="only these statuses (repeatable)")
     mi.add_argument("--all", "-a", action="store_true", help="include won/lost/withdrawn")
+    _add_ws_arg(mi, need=Role.VIEWER)
     mi.set_defaults(fn=cmd_mine)
 
     no = sub.add_parser("note", help="append a timestamped note")
@@ -1533,10 +1685,40 @@ def build_parser() -> argparse.ArgumentParser:
     tda = tds.add_parser("add", help="add an item")
     tda.add_argument("text", nargs="+")
     tda.add_argument("--due", metavar="WHEN", help="YYYY-MM-DD (end of day) or 'YYYY-MM-DD HH:MM', display timezone")
+    _add_ws_arg(tda, inherited=True)
     for action, help_ in (("done", "mark done"), ("undo", "mark not done"), ("rm", "delete")):
         x = tds.add_parser(action, help=help_)
         x.add_argument("id", type=int)
+        _add_ws_arg(x, inherited=True)
+    _add_ws_arg(td)
     td.set_defaults(fn=cmd_todo)
+
+    # shared workspaces (Phase 9.2)
+    ws = sub.add_parser("ws", help="shared workspaces: ls, create, rename, invite, join, leave, members")
+    wss = ws.add_subparsers(dest="ws_cmd", required=True)
+    wss.add_parser("ls", help="your workspaces").set_defaults(fn=cmd_ws_ls)
+    wc = wss.add_parser("create", help="make a workspace (you're its owner)")
+    wc.add_argument("name", nargs="+")
+    wc.set_defaults(fn=cmd_ws_create)
+    wr = wss.add_parser("rename", help="rename a workspace you own")
+    wr.add_argument("workspace", help="its name or id")
+    wr.add_argument("new_name", nargs="+")
+    wr.set_defaults(fn=cmd_ws_rename)
+    wi = wss.add_parser("invite", help="make an invite link (shown once; works for 7 days)")
+    wi.add_argument("workspace", help="its name or id")
+    wi.add_argument("--role", choices=["editor", "viewer"], default="editor", help="what they join as (default editor)")
+    wi.add_argument("--multi", action="store_true", help="anyone with the link may join (default: one person)")
+    wi.add_argument("--base", metavar="URL", help="server URL (default $LOGR_BASE_URL, then http://127.0.0.1:8000)")
+    wi.set_defaults(fn=cmd_ws_invite)
+    wj = wss.add_parser("join", help="join with an invite link (or, after --, its token)")
+    wj.add_argument("link")
+    wj.set_defaults(fn=cmd_ws_join)
+    wl = wss.add_parser("leave", help="leave a workspace (its owner hands it over first)")
+    wl.add_argument("workspace", help="its name or id")
+    wl.set_defaults(fn=cmd_ws_leave)
+    wm = wss.add_parser("members", help="who's in a workspace, and their roles")
+    wm.add_argument("workspace", help="its name or id")
+    wm.set_defaults(fn=cmd_ws_members)
 
     # hackathons added by hand
     ad = sub.add_parser("add", help="add a hackathon by hand (only you see it)")

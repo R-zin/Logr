@@ -463,6 +463,25 @@ def preview(db: sqlite3.Connection, user_id: str, token: str) -> InvitePreview:
                          member=role_of(db, user_id, inv.workspace_id) is not None)
 
 
+# --- the calendar feed --------------------------------------------------------------------------------
+
+FEED_PREF = "feed_workspaces"  # "no": a member's calendar feed leaves their workspaces' boards out
+
+
+def validate_feed_pref(value: str) -> str:
+    v = value.strip().lower()
+    if v in ("yes", "y", "true", "on"):
+        return "yes"
+    if v in ("no", "n", "false", "off"):
+        return "no"
+    raise ValueError(f"{FEED_PREF} must be yes or no")
+
+
+def feed_includes_workspaces(db: sqlite3.Connection, user_id: str) -> bool:
+    row = db.execute("SELECT value FROM preferences WHERE user_id = ? AND key = ?", (user_id, FEED_PREF)).fetchone()
+    return row is None or row[0] != "no"
+
+
 def forget_expired_emails(db: sqlite3.Connection, now: datetime) -> int:
     """Clears the address of every email invite that has expired; how many.
     Runs inside the caller's transaction (``logr.retention.prune``)."""
