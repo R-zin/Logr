@@ -88,6 +88,13 @@ export default function PrivacyPage() {
             you can see them.
           </li>
           <li>
+            <strong>Workspaces you join.</strong> If you are a member of a shared workspace: your membership and role,
+            and which of its hackathons you muted. What you add to a workspace&apos;s hackathons (status, notes with you as
+            their author, to-dos) belongs to the workspace, and its other members see it. When you delete your account,
+            your memberships and mutes are deleted; notes you wrote in a workspace stay, with the author shown as
+            &quot;(deleted)&quot;; and a workspace left with no members is deleted with everything in it.
+          </li>
+          <li>
             <strong>Saved searches and preferences.</strong> Your saved filters, timezone, default search, Luma places,
             when to be reminded, and the reminder destinations you add: an email address, a Telegram chat id, a Discord
             webhook address (a secret: Logr shows it masked and never logs it). Kept until you change or remove them, or

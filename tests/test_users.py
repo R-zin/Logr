@@ -1,4 +1,5 @@
 """Phase 4 groundwork: stores are scoped per user."""
+from logr.scopes import Scope
 from logr.searches import Filter, Preferences, SavedSearches
 from logr.store import Store
 from logr.tracking import Status, Tracker
@@ -6,7 +7,7 @@ from logr.tracking import Status, Tracker
 
 def test_users_are_isolated(tmp_path):
     db = Store(tmp_path / "u.db").db
-    alice, bob, local = Tracker(db, "gh:alice"), Tracker(db, "gh:bob"), Tracker(db)
+    alice, bob, local = (Tracker(db, Scope.user(u)) for u in ("gh:alice", "gh:bob", "local"))
     alice.track("devpost:1", Status.REGISTERED)
     alice.add_todo("devpost:1", "deck")
     bob.track("devpost:1")

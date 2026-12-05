@@ -9,7 +9,10 @@ Who gets what
 - Every user who tracks at least one hackathon and has at least one channel
   configured (prefs ``notify_email`` / ``notify_telegram_chat`` /
   ``notify_discord_webhook``) gets reminders and moved-alerts for *their*
-  tracked hackathons.
+  tracked hackathons: those on their own board and, Phase 9, on every workspace
+  they're a member of (``scopes.scopes_of``; ``scopes.recipients`` says who
+  hears about a scope). Deduplication is per user, so a hackathon on two of
+  their boards is one message.
 - Admins (``run_pass(admins=...)``) also get health alerts about the sync.
 
 Server-wide secrets come from the environment (``NotifierConfig.from_env``):
@@ -85,6 +88,7 @@ import httpx
 from logr import emailconfirm, locks, migrations
 from logr.dedupe import best_records
 from logr.models import Deadline, Hackathon, Source, in_zone
+from logr.scopes import Scope, recipients, scopes_of
 from logr.searches import Preferences
 from logr.sources import CONNECTORS
 from logr.store import DATE_CHANGE_SQL, Store
@@ -529,8 +533,8 @@ def run_pass(
     dry_run: bool = False,
     channel_factory=channels_for,
 ) -> PassReport:
-    """One notification pass over every user (distinct user_id in the tracking
-    table, plus admins). For each: prefs → channels; collect(since=last_pass);
+    """One notification pass over every user (the recipients of every scope
+    that tracks something, plus admins). For each: prefs → channels; collect(since=last_pass);
     send every (message, channel) not yet sent; mark sent on success; mark
     suppressed keys; set last_pass = now. Admins additionally get
     health_messages. ``dry_run``: send nothing, mark nothing, don't advance
@@ -547,17 +551,28 @@ def run_pass(
         return _run_pass(store, now, config, admins=admins, dry_run=False, channel_factory=channel_factory)
 
 
+def _tracking_recipients(db: sqlite3.Connection) -> set[str]:
+    """Everyone who hears about some scope's tracked hackathons
+    (``scopes.recipients``): each user with a personal board, and every member
+    of a workspace that tracks something."""
+    out: set[str] = set()
+    for (key,) in db.execute("SELECT DISTINCT scope_id FROM tracked"):
+        try:
+            scope = Scope.parse(key)
+        except ValueError:
+            continue  # not a scope Logr writes; nobody to tell
+        out.update(recipients(db, scope))
+    return out
+
+
 def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Sequence[str],
               dry_run: bool, channel_factory) -> PassReport:
     now = _aware(now)
     report = PassReport()
-    outbox = Outbox(store.db)
-    Tracker(store.db)  # make sure the tracking tables exist
+    outbox = Outbox(store.db)  # makes sure every table exists
     # A disabled account (accounts.set_disabled) gets nothing; local mode's user has no users row.
-    users = [r[0] for r in store.db.execute(
-        "SELECT DISTINCT t.user_id FROM tracked t LEFT JOIN users u ON u.id = t.user_id"
-        " WHERE u.disabled_at IS NULL ORDER BY t.user_id")]
     disabled = {r[0] for r in store.db.execute("SELECT id FROM users WHERE disabled_at IS NOT NULL")}
+    users = sorted(u for u in _tracking_recipients(store.db) if u not in disabled)
     admin_set = list(dict.fromkeys(a for a in admins if a and a not in disabled))
     users = list(dict.fromkeys([*users, *admin_set]))
     best = _best_map(store)
@@ -900,11 +915,14 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
         best = _best_map(store)
     tz = _tz_for(prefs)
     offsets = _offsets_for(prefs)
-    tracker = Tracker(store.db, user_id)
     outbox = Outbox(store.db)  # make sure notify_sent exists (collect() may run before any pass)
     items: list[tuple[datetime, int, str, Message]] = []
     suppressed: list[str] = []
-    for t in tracker.all():
+    # Their own board and every workspace they're in (the fan-out: each member
+    # collects a workspace's reminders for themselves; keys are per user, so a
+    # hackathon on two of their boards yields one message).
+    tracked = [t for scope in scopes_of(store.db, user_id) for t in Tracker(store.db, scope, migrate=False).all()]
+    for t in tracked:
         h = best.get(t.uid) or store.get_for(t.uid, user_id)
         for d in upcoming(h, t, now):
             due = [o for o in offsets if d.at - o <= now < d.at]
@@ -944,7 +962,10 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
             msg, sort_at = _moved(row, own, t.uid, tz)
             items.append((sort_at or now, 1, msg.key, msg))
     items.sort(key=lambda x: (x[0], x[1], x[2]))
-    return [m for *_, m in items], suppressed
+    messages: dict[str, Message] = {}
+    for *_, m in items:
+        messages.setdefault(m.key, m)  # the same key from two boards is one message
+    return list(messages.values()), list(dict.fromkeys(suppressed))
 
 
 def _with_dashboard(msg: Message, base_url: str | None) -> Message:

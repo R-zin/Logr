@@ -14,6 +14,7 @@ from logr.auth import User
 from logr.catalog import Listings, ListingsCache
 from logr.dedupe import Listing
 from logr.models import Deadline, Hackathon, Source, owner_key, utcnow
+from logr.scopes import Scope
 from logr.searches import Preferences, SavedSearches, prize_usd
 from logr.sources import images_allowed
 from logr.store import Store
@@ -101,7 +102,7 @@ class View:
     @cached_property
     def tracker(self) -> Tracker:
         assert self.user is not None
-        return Tracker(self.store.db, self.user.id, migrate=False)
+        return Tracker(self.store.db, Scope.user(self.user.id), migrate=False)
 
     @cached_property
     def searches(self) -> SavedSearches:

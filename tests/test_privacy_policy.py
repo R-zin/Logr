@@ -51,6 +51,10 @@ TABLES = {
     "suggestions": "A hackathon you suggest for everyone waits for an administrator with your account noted",
     "not_interested": "Which listings you marked “Not interested”, and when.",
     "invites": "the invite record notes which account used it",
+    # Phase 9: notes as entries, and workspaces
+    "tracked_notes": "your notes",
+    "workspace_members": "your membership and role",
+    "tracked_mutes": "which of its hackathons you muted",
 }
 
 PREFS = {
@@ -71,7 +75,7 @@ PREFS = {
 
 
 def test_every_table_of_user_data_is_described(privacy):
-    tables = set(migrations.USER_TABLES) | {"users", "invites"}
+    tables = set(migrations.USER_TABLES) | set(migrations.SCOPE_TABLES) | {"users", "invites"}
     missing = sorted(tables - set(TABLES))
     assert missing == [], f"describe these tables on the privacy page, then add them to TABLES: {missing}"
     for table, words in TABLES.items():

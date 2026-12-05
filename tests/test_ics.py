@@ -10,6 +10,7 @@ import pytest
 
 from logr.ics import PRODID, FeedTokens, IcsEvent, build_calendar, tracked_events
 from logr.models import Hackathon, Mode, Round, Source
+from logr.scopes import Scope
 from logr.store import Store
 from logr.tracking import Status, Tracker
 
@@ -261,7 +262,7 @@ def test_untracked_user_has_no_events(store):
 
 
 def test_tracked_events_content(store):
-    tr = Tracker(store.db, "local")
+    tr = Tracker(store.db, Scope.user("local"))
     tr.track("luma:evt-alpha", Status.INTERESTED)  # tracked via the Luma copy → Devfolio dates
     tr.track("unstop:1794479", Status.INTERESTED)
     tr.track("devpost:gamma", Status.REGISTERED)
@@ -315,14 +316,14 @@ def test_tracked_events_content(store):
 def test_registered_event_start_is_one_entry_with_alarms(store):
     # Once you're going, the start is something to be reminded of. It's already
     # drawn as the 🏁 span, so it gets the alarms instead of a second, instant entry.
-    Tracker(store.db, "local").track("devfolio:alpha", Status.REGISTERED)
+    Tracker(store.db, Scope.user("local")).track("devfolio:alpha", Status.REGISTERED)
     at_start = [e for e in tracked_events(store, "local", NOW) if e.start == d(10)]
     assert [(e.uid, e.end, e.alarm_before) for e in at_start] == [
         ("devfolio:alpha/event@logr", d(12), [1440, 180])]
 
 
 def test_submitted_only_later_rounds(store):
-    tr = Tracker(store.db, "local")
+    tr = Tracker(store.db, Scope.user("local"))
     tr.track("devfolio:alpha", Status.SUBMITTED)
     # two days in, the idea round has started (and was submitted): only the prototype round
     # is left, even though the 30-day lookback reaches back before the idea round started
@@ -331,7 +332,7 @@ def test_submitted_only_later_rounds(store):
 
 
 def test_uids_stable_across_regenerations(store):
-    tr = Tracker(store.db, "local")
+    tr = Tracker(store.db, Scope.user("local"))
     tr.track("devfolio:alpha")
     tr.add_todo("devfolio:alpha", "pitch", due_at=d(3))
     first = [e.uid for e in tracked_events(store, "local", NOW)]
@@ -344,7 +345,7 @@ def test_uids_stable_across_regenerations(store):
 
 
 def test_tracked_hackathon_missing_from_store_keeps_todos(store):
-    tr = Tracker(store.db, "local")
+    tr = Tracker(store.db, Scope.user("local"))
     tr.track("devpost:gamma")
     tr.add_todo("devpost:gamma", "ship", due_at=d(1))
     store.db.execute("DELETE FROM hackathons WHERE uid = 'devpost:gamma'")
@@ -354,8 +355,8 @@ def test_tracked_hackathon_missing_from_store_keeps_todos(store):
 
 
 def test_user_isolation(store):
-    Tracker(store.db, "github:1").track("devpost:gamma")
-    Tracker(store.db, "github:2").track("hack2skill:h1")
+    Tracker(store.db, Scope.user("github:1")).track("devpost:gamma")
+    Tracker(store.db, Scope.user("github:2")).track("hack2skill:h1")
     a = tracked_events(store, "github:1", NOW)
     b = tracked_events(store, "github:2", NOW)
     assert {e.uid.split("/")[0] for e in a} == {"devpost:gamma"}

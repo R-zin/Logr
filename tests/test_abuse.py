@@ -8,6 +8,7 @@ import httpx
 
 from logr import notify, userdata
 from logr.models import Hackathon, Source
+from logr.scopes import Scope
 from logr.store import Store
 from logr.tracking import Tracker
 
@@ -38,7 +39,7 @@ def test_reveals_bug_an_imported_webhook_can_point_anywhere(tmp_path, monkeypatc
     # point at an internal address made the server send requests there (SSRF).
     src = Store(tmp_path / "a.db")
     src.upsert_many([soon()])
-    Tracker(src.db, "github:7").track("devpost:a")
+    Tracker(src.db, Scope.user("github:7")).track("devpost:a")
     data = userdata.export_user(src.db, "github:7")
     data["tables"]["preferences"] = [{"key": "notify_discord_webhook", "updated_at": "2027-01-01T00:00:00Z",
                                       "value": "http://169.254.169.254/latest/meta-data/x"}]
@@ -58,7 +59,7 @@ def test_a_bad_destination_already_in_the_database_is_never_used(tmp_path, monke
     from logr.searches import Preferences
     s = Store(tmp_path / "a.db")
     s.upsert_many([soon()])
-    Tracker(s.db, "github:7").track("devpost:a")
+    Tracker(s.db, Scope.user("github:7")).track("devpost:a")
     s.db.execute("INSERT INTO preferences (user_id, key, value, updated_at) VALUES (?,?,?,?)",
                  ("github:7", "notify_discord_webhook", "http://10.0.0.5/hook", "2027-01-01T00:00:00Z"))
     s.db.commit()
@@ -394,7 +395,7 @@ class Sink:
 def _tracked_user(s, user_id, email, n=1):
     from logr.searches import Preferences
     s.upsert_many([soon(str(i)) for i in range(n)])
-    tr = Tracker(s.db, user_id)
+    tr = Tracker(s.db, Scope.user(user_id))
     for i in range(n):
         tr.track(f"devpost:{i}")
     Preferences(s.db, user_id).set("notify_email", email)
@@ -497,7 +498,7 @@ def test_daily_cap_counts_deliveries_not_suppressed_stages(tmp_path, monkeypatch
     s.upsert_many([Hackathon(source=Source.DEVPOST, source_id=str(i), title=f"H {i}", url=f"https://{i}.example",
                              registration_closes_at=NOW + timedelta(days=3)) for i in range(5)])
     for i in range(5):
-        Tracker(s.db).track(f"devpost:{i}")
+        Tracker(s.db, Scope.user("local")).track(f"devpost:{i}")
     Preferences(s.db).set("notify_email", "me@example.com")
     ob = notify.Outbox(s.db)
     for i in range(10):  # stages skipped because they were tracked late: not messages
@@ -556,7 +557,7 @@ def _oauth_user(tmp_path, monkeypatch):
                  " VALUES ('github:7','github','ada','Ada','2026-01-01')")
     s.db.commit()
     token = accounts.start_session(s.db, "github:7", "test")
-    Tracker(s.db, "github:7").track("devpost:a")
+    Tracker(s.db, Scope.user("github:7")).track("devpost:a")
     s.close()
     app = create_app(db, auth=AuthConfig.from_env(
         {"LOGR_AUTH": "oauth", "LOGR_SESSION_SECRET": "s" * 40, "LOGR_GITHUB_CLIENT_ID": "i",
@@ -630,7 +631,7 @@ def test_reveals_bug_a_disabled_account_still_gets_reminders(tmp_path):
     s.db.execute("INSERT INTO users (id, provider, login, name, created_at)"
                  " VALUES ('github:7','github','ada','Ada','2026-01-01')")
     s.db.commit()
-    Tracker(s.db, "github:7").track("devpost:a")
+    Tracker(s.db, Scope.user("github:7")).track("devpost:a")
     Preferences(s.db, "github:7").set("notify_discord_webhook", "https://discord.com/api/webhooks/12345/" + "a" * 30)
     accounts.set_disabled(s.db, "github:7", True)
     sink = Sink()
@@ -651,7 +652,7 @@ def test_a_disabled_admin_gets_nothing_either(tmp_path):
     s.db.execute("INSERT INTO users (id, provider, login, name, created_at)"
                  " VALUES ('github:42','github','root','Root','2026-01-01')")
     s.db.commit()
-    Tracker(s.db, "github:42").track("devpost:a")
+    Tracker(s.db, Scope.user("github:42")).track("devpost:a")
     Preferences(s.db, "github:42").set("notify_discord_webhook", "https://discord.com/api/webhooks/12345/" + "a" * 30)
     accounts.set_disabled(s.db, "github:42", True)
     sink = Sink()

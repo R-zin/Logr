@@ -15,6 +15,7 @@ from logr import accounts, emailconfirm, notify, scheduler
 from logr.api import create_app, ratelimit
 from logr.auth import AuthConfig
 from logr.models import Hackathon, Source
+from logr.scopes import Scope
 from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import Tracker
@@ -99,7 +100,7 @@ def test_reveals_bug_daily_cap_misreads_a_delivery_in_the_same_second_as_the_win
     monkeypatch.setattr(notify, "DAILY_CAP", 1)
     s = Store(tmp_path / "c.db")
     s.upsert_many([soon()])
-    Tracker(s.db).track("devpost:a")  # local mode's user: no confirmation needed
+    Tracker(s.db, Scope.user("local")).track("devpost:a")  # local mode's user: no confirmation needed
     sent_at = NOW - timedelta(days=1) + timedelta(milliseconds=500)  # 23 h 59 min 59.5 s ago
     notify.Outbox(s.db).mark_sent("local", "earlier", "discord", sent_at)
     rec = Recorder()
@@ -144,7 +145,7 @@ def test_reveals_bug_a_hard_bounce_writes_the_users_email_address_to_the_log(tmp
     db = tmp_path / "b.db"
     s = Store(db)
     s.upsert_many([soon()])
-    Tracker(s.db, "github:7").track("devpost:a")
+    Tracker(s.db, Scope.user("github:7")).track("devpost:a")
     Preferences(s.db, "github:7").set("notify_email", "gone.person@example.com")
     emailconfirm.confirm(s.db, emailconfirm.start(s.db, "github:7", "gone.person@example.com"))
     s.close()

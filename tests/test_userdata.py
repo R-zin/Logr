@@ -14,6 +14,7 @@ from logr.auth import AuthConfig, OAuthProvider, User
 from logr.ics import FeedTokens
 from logr.models import Hackathon, Source
 from logr.notify import Outbox
+from logr.scopes import Scope
 from logr.searches import Filter, Preferences, SavedSearches
 from logr.store import Store
 from logr.tracking import Status, Tracker
@@ -31,7 +32,7 @@ def _clean_env(monkeypatch):
 def fill(db, user_id):
     """Tracking with history, team and todos; a saved search; prefs; plus state
     that isn't exported (feed token, notification bookkeeping)."""
-    tr = Tracker(db, user_id)
+    tr = Tracker(db, Scope.user(user_id))
     tr.track("devfolio:a")
     tr.set_status("devfolio:a", Status.REGISTERED, note="paid")
     tr.add_member("devfolio:a", "Asha")
@@ -67,11 +68,14 @@ def run(db, *argv):
 
 
 def user_rows(db, user_id):
+    """Every row of the user's: ``USER_TABLES`` by user_id, their own board's
+    ``SCOPE_TABLES`` rows by scope_id (Phase 9)."""
     out = {}
-    for t in migrations.USER_TABLES:
-        cols = [c for c in (r[1] for r in db.execute(f"PRAGMA table_info({t})")) if c not in ("id", "user_id")]
-        out[t] = [tuple(r) for r in db.execute(f"SELECT {', '.join(cols)} FROM {t} WHERE user_id=? ORDER BY rowid",
-                                                 (user_id,))]
+    for t in (*migrations.USER_TABLES, *migrations.SCOPE_TABLES):
+        key, value = ("scope_id", Scope.user(user_id).key) if t in migrations.SCOPE_TABLES else ("user_id", user_id)
+        cols = [c for c in (r[1] for r in db.execute(f"PRAGMA table_info({t})")) if c not in ("id", key)]
+        out[t] = [tuple(r) for r in db.execute(f"SELECT {', '.join(cols)} FROM {t} WHERE {key}=? ORDER BY rowid",
+                                                 (value,))]
     return out
 
 
@@ -103,11 +107,11 @@ def test_backup_includes_commits_still_in_the_wal(db_path, tmp_path):
     # Copying logr.db while the server runs would miss commits not yet
     # checkpointed from logr.db-wal; VACUUM INTO reads them.
     writer = Store(db_path)  # stays open, so nothing is checkpointed on close
-    Tracker(writer.db).set_status("devpost:b", Status.SUBMITTED)
+    Tracker(writer.db, Scope.user("local")).set_status("devpost:b", Status.SUBMITTED)
     assert (tmp_path / "logr.db-wal").stat().st_size > 0
     dest = userdata.backup(writer.db, tmp_path / "b.db")
     copy = sqlite3.connect(dest)
-    assert copy.execute("SELECT status FROM tracked WHERE user_id='local' AND uid='devpost:b'").fetchone() == (
+    assert copy.execute("SELECT status FROM tracked WHERE scope_id='u:local' AND uid='devpost:b'").fetchone() == (
         "submitted",)
     writer.close()
 
@@ -118,19 +122,108 @@ def test_backup_includes_commits_still_in_the_wal(db_path, tmp_path):
 def test_export_import_round_trip_into_another_database(db_path, tmp_path):
     src = Store(db_path)
     data = userdata.export_user(src.db, "local")
-    assert data["format"] == "logr-export" and data["version"] == 1 and data["user_id"] == "local"
+    assert data["format"] == "logr-export" and data["version"] == 2 and data["user_id"] == "local"
     assert set(data["tables"]) == set(userdata.EXPORT_TABLES)
     assert [r["new_status"] for r in data["tables"]["tracked_status_history"]] == ["interested", "registered",
                                                                                   "interested"]
+    assert [r["text"] for r in data["tables"]["tracked_notes"]] == ["kickoff call"]
     dst = Store(tmp_path / "other.db")
     counts = userdata.import_user(dst.db, json.loads(json.dumps(data)), "github:9")
     assert counts == {"tracked": 2, "tracked_status_history": 3, "tracked_team": 2, "tracked_checklist": 2,
-                      "saved_searches": 1, "preferences": 1, "not_interested": 0, "hackathons": 0}
+                      "tracked_notes": 1, "saved_searches": 1, "preferences": 1, "not_interested": 0, "hackathons": 0}
     again = userdata.export_user(dst.db, "github:9")
     assert again["tables"] == data["tables"]
-    t = Tracker(dst.db, "github:9").get("devfolio:a")
+    t = Tracker(dst.db, Scope.user("github:9")).get("devfolio:a")
     assert t.status is Status.REGISTERED and t.team == ["Asha", "Ravi"]
     assert [c.text for c in t.checklist] == ["deck", "video"] and "kickoff call" in t.notes
+    assert [n.author_id for n in t.note_entries] == ["github:9"]  # the importer wrote their own notes
+
+
+# A file as Phase 8's Logr exported it (format version 1): notes were one text.
+PHASE8_EXPORT = {
+    "format": "logr-export", "version": 1, "schema_version": 6, "exported_at": "2026-12-03T10:00:00Z",
+    "user_id": "github:5", "user": None,
+    "tables": {
+        "tracked": [{"uid": "devfolio:a", "status": "registered", "added_at": "2026-11-01T10:00:00Z",
+                     "updated_at": "2026-11-09T08:00:00Z", "repo_url": "https://github.com/me/a",
+                     "notes": "intro without a date\n[2026-11-02 09:05 UTC] team call\nagenda: idea\n"
+                              "[2026-11-03 18:00 UTC] paid"}],
+        "tracked_status_history": [{"uid": "devfolio:a", "old_status": None, "new_status": "registered",
+                                    "changed_at": "2026-11-01T10:00:00Z", "note": None}],
+        "tracked_team": [{"uid": "devfolio:a", "name": "Asha", "name_key": "asha"}],
+        "tracked_checklist": [{"uid": "devfolio:a", "text": "deck", "done": 0, "due_at": None}],
+        "saved_searches": [{"name": "ai", "filter": "{}", "updated_at": "2026-11-01T10:00:00Z"}],
+        "preferences": [], "not_interested": [],
+    },
+    "hackathons": [], "suggestions": [],
+}
+
+
+def test_a_phase8_export_still_imports(db_path, tmp_path):
+    dst = Store(tmp_path / "other.db")
+    counts = userdata.import_user(dst.db, json.loads(json.dumps(PHASE8_EXPORT)), "github:9")
+    assert counts["tracked"] == 1 and counts["tracked_notes"] == 3
+    t = Tracker(dst.db, Scope.user("github:9")).get("devfolio:a")
+    assert t is not None and t.repo_url == "https://github.com/me/a" and t.team == ["Asha"]
+    assert [(n.text, n.created_at.isoformat(), n.author_id) for n in t.note_entries] == [
+        ("intro without a date", "2026-11-09T08:00:00+00:00", "github:9"),  # the row's updated_at
+        ("team call\nagenda: idea", "2026-11-02T09:05:00+00:00", "github:9"),
+        ("paid", "2026-11-03T18:00:00+00:00", "github:9")]
+    assert [tuple(r) for r in dst.db.execute("SELECT alert FROM saved_searches")] == [("off",)]
+    assert userdata.export_user(dst.db, "github:9")["version"] == 2
+
+
+@pytest.mark.parametrize("mutate,error", [
+    (lambda d: d["tables"]["tracked"][0].update(demo_url="https://demo.example"), "unknown column"),
+    (lambda d: d["tables"].update(tracked_notes=[]), "unknown table"),
+])
+def test_a_phase8_export_cannot_carry_phase9_fields(tmp_path, mutate, error):
+    data = json.loads(json.dumps(PHASE8_EXPORT))
+    mutate(data)
+    with pytest.raises(userdata.BadExport, match=error):
+        userdata.import_user(Store(tmp_path / "o.db").db, data, "github:9")
+
+
+@pytest.mark.parametrize("mutate,error", [
+    (lambda d: d["tables"]["tracked"][0].update(demo_url="javascript:alert(1)"), "demo_url"),
+    (lambda d: d["tables"]["tracked"][0].update(deck_url=7), "deck_url: must be a link"),
+    (lambda d: d["tables"]["tracked"][0].update(payout_status="soon"), "payout_status"),
+    (lambda d: d["tables"]["tracked"][0].update(placement="x" * 300), "placement"),
+    (lambda d: d["tables"]["tracked"][0].update(archived_at="yesterday"), "archived_at"),
+    (lambda d: d["tables"]["tracked_notes"][0].update(created_at="2026-13-01"), "created_at"),
+    (lambda d: d["tables"]["tracked_notes"][0].update(text=" "), "needs a uid and text"),
+    (lambda d: d["tables"]["tracked_notes"][0].update(author_id="github:1"), "unknown column"),
+    (lambda d: d["tables"]["tracked_notes"].extend([{**d["tables"]["tracked_notes"][0], "text": "x" * 2000}] * 30),
+     "over 50000"),
+    (lambda d: d["tables"]["saved_searches"][0].update(alert="hourly"), "alert"),
+    (lambda d: d["tables"]["saved_searches"][0].update(alert_sent_at="2026-01-01T00:00:00Z"), "unknown column"),
+    (lambda d: d["tables"]["tracked_checklist"][0].update(assignee_id="github:1"), "unknown column"),
+    (lambda d: d["tables"]["tracked"][0].update(scope_id="w:1"), "unknown column"),
+])
+def test_phase9_fields_of_an_export_are_checked(db_path, tmp_path, mutate, error):
+    data = userdata.export_user(Store(db_path).db, "local")
+    mutate(data)
+    dst = Store(tmp_path / "other.db")
+    with pytest.raises(userdata.BadExport, match=error):
+        userdata.import_user(dst.db, data, "local")
+    assert all(not rows for rows in user_rows(dst.db, "local").values())
+
+
+def test_phase9_fields_round_trip(db_path, tmp_path):
+    s = Store(db_path)
+    with s.db:
+        s.db.execute("UPDATE tracked SET demo_url='https://demo.example/a', placement='2nd', payout_status='pending',"
+                     " results_at='2026-12-01T00:00:00+00:00' WHERE scope_id='u:local' AND uid='devfolio:a'")
+        s.db.execute("UPDATE saved_searches SET alert='daily', alert_sent_at='2026-12-01T00:00:00Z'"
+                     " WHERE user_id='local'")
+    data = userdata.export_user(s.db, "local")
+    dst = Store(tmp_path / "other.db")
+    userdata.import_user(dst.db, json.loads(json.dumps(data)), "github:9")
+    assert [tuple(r) for r in dst.db.execute(
+        "SELECT demo_url, placement, payout_status, results_at FROM tracked WHERE uid='devfolio:a'")] == [
+        ("https://demo.example/a", "2nd", "pending", "2026-12-01T00:00:00Z")]
+    # the alert setting is the user's; when the last digest went is this server's bookkeeping
+    assert [tuple(r) for r in dst.db.execute("SELECT alert, alert_sent_at FROM saved_searches")] == [("daily", None)]
 
 
 def test_export_leaves_out_credentials_and_notification_state(db_path):
@@ -148,18 +241,18 @@ def test_import_refuses_a_user_with_data_unless_replace(db_path, tmp_path, capsy
     assert run(db_path, "import", str(out)) == 2
     assert "already has data" in capsys.readouterr().err
     s = Store(db_path)
-    Tracker(s.db).track("devpost:extra")
+    Tracker(s.db, Scope.user("local")).track("devpost:extra")
     s.close()
     assert run(db_path, "import", str(out), "--replace") == 0
     assert "Imported into local: 2 tracked" in capsys.readouterr().out
     s = Store(db_path)
-    assert [t.uid for t in Tracker(s.db).all()] == ["devfolio:a", "devpost:b"]
+    assert [t.uid for t in Tracker(s.db, Scope.user("local")).all()] == ["devfolio:a", "devpost:b"]
     assert user_rows(s.db, "github:2")["tracked"]  # the other user is untouched
 
 
 @pytest.mark.parametrize("mutate,error", [
     (lambda d: d.update(format="something"), "not a Logr export"),
-    (lambda d: d.update(version=2), "isn't supported"),
+    (lambda d: d.update(version=3), "isn't supported"),
     (lambda d: d["tables"].update(users=[]), "unknown table"),
     (lambda d: d["tables"]["tracked"][0].update(is_admin=1), "unknown column"),
     (lambda d: d["tables"]["tracked"][0].update(status="winning"), "unknown status"),
@@ -190,10 +283,16 @@ def test_every_table_with_user_data_is_covered():
     # would leave its rows behind.
     db = sqlite3.connect(":memory:")
     migrations.migrate(db)
-    with_user = {t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-                 if "user_id" in {r[1] for r in db.execute(f"PRAGMA table_info({t})")}}
+    cols = {t: {r[1] for r in db.execute(f"PRAGMA table_info({t})")}
+            for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    with_user = {t for t, c in cols.items() if "user_id" in c}
     assert with_user == set(migrations.USER_TABLES)
-    assert set(userdata.EXPORT_TABLES) <= with_user
+    # Phase 9: tracking is keyed by scope; a user's own board is deleted with them
+    assert {t for t, c in cols.items() if "scope_id" in c} - with_user == set(migrations.SCOPE_TABLES)
+    assert set(userdata.EXPORT_TABLES) <= with_user | set(migrations.SCOPE_TABLES)
+    # and every other column naming a user in a workspace's rows is scrubbed
+    for table, col, _ in migrations.USER_REFS:
+        assert col in cols[table], (table, col)
 
 
 def test_delete_user_removes_every_row_and_nobody_elses(db_path):

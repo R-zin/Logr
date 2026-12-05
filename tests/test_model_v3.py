@@ -35,6 +35,7 @@ from logr.models import (
     Source,
     owner_key,
 )
+from logr.scopes import Scope
 from logr.sources import CONNECTORS, DEFAULT_OFF
 from logr.store import Store, enabled_sources, source_enabled
 
@@ -205,7 +206,7 @@ def test_a_v5_database_gets_the_columns_filled_from_its_records(tmp_path, monkey
     db.commit()
     monkeypatch.undo()
     v = db.execute("SELECT version FROM catalog_version").fetchone()[0]
-    assert migrations.migrate(db) == [6]
+    assert migrations.migrate(db) == [6, 7]
     assert db.execute("SELECT owner, kind, country_code FROM hackathons").fetchone() == (None, "case_study", "GB")
     assert db.execute("SELECT version FROM catalog_version").fetchone()[0] == v
     with db:
@@ -262,8 +263,8 @@ def test_reminders_and_the_calendar_never_read_someone_elses_listing(tmp_path):
     s = Store(tmp_path / "a.db")
     s.upsert_many([mine("m2", "github:2"), mine("m1", "local")])
     # a tracked row naming another user's listing (e.g. from an imported file)
-    Tracker(s.db, "local").track("manual:m2", Status.INTERESTED)
-    Tracker(s.db, "local").track("manual:m1", Status.INTERESTED)
+    Tracker(s.db, Scope.user("local")).track("manual:m2", Status.INTERESTED)
+    Tracker(s.db, Scope.user("local")).track("manual:m1", Status.INTERESTED)
     assert s.get_for("manual:m2", "local") is None and s.get_for("manual:m2", None) is None
     assert s.get_for("manual:m1", "local").title == "Mine m1"
     text = " ".join(f"{e}" for e in tracked_events(s, "local", datetime.now(UTC)))

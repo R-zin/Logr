@@ -21,6 +21,7 @@ from logr import store as store_mod
 from logr.api import create_app
 from logr.auth import AuthConfig, OAuthProvider
 from logr.models import Eligibility, Hackathon, Kind, Level, Links, Mode, Money, Place, Source, owner_key
+from logr.scopes import Scope
 from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import Tracker
@@ -455,6 +456,6 @@ def test_cli_new_since_last_visit(db, capsys, monkeypatch):
 
 
 def test_cli_tracked_invite_only_still_in_mine(db, capsys):
-    Tracker(sqlite3.connect(db)).track(INVITE)
+    Tracker(sqlite3.connect(db), Scope.user("local")).track(INVITE)
     _, out, _ = run(db, "mine", capsys=capsys)
     assert "Velvet Invite Summit" in out

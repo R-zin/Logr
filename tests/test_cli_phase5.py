@@ -6,6 +6,7 @@ import pytest
 
 from logr import cli, locks, notify
 from logr.models import Hackathon, Source
+from logr.scopes import Scope
 from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import Tracker
@@ -29,7 +30,7 @@ def db(tmp_path):
         Hackathon(source=Source.DEVFOLIO, source_id="ai", title="AI Sprint", url="https://ai.example",
                   registration_closes_at=NOW + timedelta(days=2), submission_deadline=NOW + timedelta(days=9)),
     ])
-    Tracker(s.db).track("devfolio:ai")
+    Tracker(s.db, Scope.user("local")).track("devfolio:ai")
     s.close()
     return path
 

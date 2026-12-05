@@ -5,8 +5,9 @@ CONTRACT (Phase 3). Signatures and semantics here are fixed; other modules
 (cli.py) are written against them.
 
 Storage lives in the same SQLite file as the listings (pass ``Store.db``). Every
-table has a ``user_id`` column, always ``"local"`` for now, so Phase 4 can add
-real accounts without a data migration.
+row belongs to a scope (``logr.scopes``, Phase 9): one user's own board or a
+shared workspace, in a ``scope_id`` column. A ``Tracker`` works on one scope;
+who may use which scope is decided before, by ``scopes.scope_for``.
 
 A tracked hackathon is referenced by its listing ``uid`` (e.g. ``unstop:1794479``).
 Tracking survives the listing being delisted or closing.
@@ -14,6 +15,7 @@ Tracking survives the listing being delisted or closing.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -22,9 +24,9 @@ from enum import StrEnum
 
 from logr import limits, migrations
 from logr.models import Deadline, Hackathon, RoundKind, to_utc, utcnow
+from logr.scopes import Scope
 
 LOCAL_USER = "local"
-
 
 
 def _iso(dt: datetime) -> str:
@@ -91,40 +93,91 @@ class StatusChange:
 
 
 @dataclass
+class Note:
+    """One entry of a tracked hackathon's notes (Phase 9: they were one text)."""
+
+    id: int  # unique within the database
+    text: str  # may span lines
+    created_at: datetime  # tz-aware UTC
+    author_id: str  # who wrote it; migrations.USER_GONE once their account is deleted
+    edited_at: datetime | None = None
+
+
+def render_notes(notes: Sequence[Note]) -> str:
+    """The notes as the one text ``Tracked.notes`` has always been: a
+    ``[YYYY-MM-DD HH:MM UTC] text`` line per entry (``migrations.split_legacy_notes``
+    reads it back)."""
+    return "\n".join(f"[{n.created_at:%Y-%m-%d %H:%M} UTC] {n.text}" for n in notes)
+
+
+@dataclass
 class Tracked:
     uid: str
     status: Status
     added_at: datetime  # tz-aware UTC
     updated_at: datetime  # tz-aware UTC; bumped by every mutation below
-    notes: str = ""  # free text; append_note adds timestamped lines
     repo_url: str | None = None
     team: list[str] = field(default_factory=list)  # in insertion order, no duplicates (case-insensitive)
     checklist: list[ChecklistItem] = field(default_factory=list)  # in insertion order
+    note_entries: list[Note] = field(default_factory=list)  # oldest first
+
+    @property
+    def notes(self) -> str:
+        """All notes as one text (what the API's ``notes`` field shows)."""
+        return render_notes(self.note_entries)
 
     @property
     def is_active(self) -> bool:
         return self.status not in TERMINAL
 
 
-class Tracker:
-    """All mutating methods raise ``KeyError(uid)`` when ``uid`` isn't tracked
-    (except ``track``) and return the updated ``Tracked``. Writes are committed
-    immediately."""
+# One tracked row, with its notes as JSON (one statement for both: the tracked
+# list has a statement budget, docs/PLAN.md §6).
+_ROW = ("SELECT uid, status, added_at, updated_at, repo_url,"
+        " (SELECT json_group_array(json_array(n.id, n.text, n.created_at, n.author_id, n.edited_at))"
+        "  FROM tracked_notes n WHERE n.scope_id = tracked.scope_id AND n.uid = tracked.uid)"
+        " FROM tracked")
 
-    def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER, *, migrate: bool = True) -> None:
-        """Tables come from ``logr.migrations`` (applied here if the database is
-        behind). ``migrate=False`` when the caller's ``Store`` has just migrated
-        this connection: the API does, to keep within its statement budget."""
-        self.user_id = user_id
+
+def _notes_of(blob: str | None) -> list[Note]:
+    items = sorted(json.loads(blob or "[]"), key=lambda x: x[0])
+    return [Note(id=int(i), text=text, created_at=_dt(at), author_id=author, edited_at=_dt_opt(edited))
+            for i, text, at, author, edited in items]
+
+
+class Tracker:
+    """One scope's tracked hackathons. All mutating methods raise
+    ``KeyError(uid)`` when ``uid`` isn't tracked (except ``track``) and return
+    the updated ``Tracked``. Writes are committed immediately."""
+
+    def __init__(self, db: sqlite3.Connection, scope: Scope, *, actor_id: str | None = None,
+                 migrate: bool = True) -> None:
+        """``scope``: whose board (authorize first: ``scopes.scope_for``).
+        ``actor_id``: who is acting, recorded as a note's author; it defaults to
+        the user of a personal scope, and a workspace scope needs it for writes
+        that record one. Tables come from ``logr.migrations`` (applied here if
+        the database is behind). ``migrate=False`` when the caller's ``Store``
+        has just migrated this connection: the API does, to keep within its
+        statement budget."""
+        if not isinstance(scope, Scope):
+            raise TypeError(f"Tracker needs a Scope, not {type(scope).__name__} (Scope.user(user_id))")
+        self.scope = scope
+        self.scope_id = scope.key
+        self.actor_id = actor_id if actor_id is not None or scope.is_workspace else scope.user_id
         self.db = db
         if migrate:
             migrations.migrate(db)
 
+    def _actor(self) -> str:
+        if self.actor_id is None:
+            raise ValueError(f"no actor: a Tracker on {self.scope_id} needs actor_id to record who did this")
+        return self.actor_id
+
     # --- internals ---------------------------------------------------------
 
     def _exists(self, uid: str) -> bool:
-        return self.db.execute("SELECT 1 FROM tracked WHERE user_id=? AND uid=?",
-                               (self.user_id, uid)).fetchone() is not None
+        return self.db.execute("SELECT 1 FROM tracked WHERE scope_id=? AND uid=?",
+                               (self.scope_id, uid)).fetchone() is not None
 
     def _require(self, uid: str) -> None:
         if not self._exists(uid):
@@ -132,8 +185,8 @@ class Tracker:
 
     def _touch(self, uid: str) -> None:
         """Bump ``updated_at``. Call inside the mutation's transaction."""
-        self.db.execute("UPDATE tracked SET updated_at=? WHERE user_id=? AND uid=?",
-                        (_iso(utcnow()), self.user_id, uid))
+        self.db.execute("UPDATE tracked SET updated_at=? WHERE scope_id=? AND uid=?",
+                        (_iso(utcnow()), self.scope_id, uid))
 
     def _get_or_raise(self, uid: str) -> Tracked:
         t = self.get(uid)
@@ -143,8 +196,8 @@ class Tracker:
 
     def _require_item(self, uid: str, item_id: int) -> None:
         self._require(uid)
-        row = self.db.execute("SELECT 1 FROM tracked_checklist WHERE user_id=? AND uid=? AND id=?",
-                              (self.user_id, uid, item_id)).fetchone()
+        row = self.db.execute("SELECT 1 FROM tracked_checklist WHERE scope_id=? AND uid=? AND id=?",
+                              (self.scope_id, uid, item_id)).fetchone()
         if row is None:
             raise KeyError(item_id)
 
@@ -154,34 +207,33 @@ class Tracker:
         entry (old=None)."""
         status = Status(status)
         if not self._exists(uid):
-            n = self.db.execute("SELECT COUNT(*) FROM tracked WHERE user_id=?", (self.user_id,)).fetchone()[0]
+            n = self.db.execute("SELECT COUNT(*) FROM tracked WHERE scope_id=?", (self.scope_id,)).fetchone()[0]
             limits.check_count(n, limits.TRACKED_MAX, "tracked hackathons (untrack some first)")
             now = _iso(utcnow())
             with self.db:
                 # ON CONFLICT: another request may have tracked it since the check
                 cur = self.db.execute(
-                    "INSERT INTO tracked (user_id, uid, status, added_at, updated_at, notes, repo_url)"
-                    " VALUES (?,?,?,?,?,'',NULL) ON CONFLICT DO NOTHING",
-                    (self.user_id, uid, status.value, now, now))
+                    "INSERT INTO tracked (scope_id, uid, status, added_at, updated_at)"
+                    " VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
+                    (self.scope_id, uid, status.value, now, now))
                 if cur.rowcount == 1:
                     self.db.execute(
-                        "INSERT INTO tracked_status_history (user_id, uid, old_status, new_status, changed_at, note)"
+                        "INSERT INTO tracked_status_history (scope_id, uid, old_status, new_status, changed_at, note)"
                         " VALUES (?,?,NULL,?,?,NULL)",
-                        (self.user_id, uid, status.value, now))
+                        (self.scope_id, uid, status.value, now))
         return self._get_or_raise(uid)
 
     def untrack(self, uid: str) -> bool:
         """Delete the tracking record and everything attached. False if it wasn't tracked."""
         with self.db:
-            cur = self.db.execute("DELETE FROM tracked WHERE user_id=? AND uid=?", (self.user_id, uid))
-            for table in ("tracked_status_history", "tracked_team", "tracked_checklist"):
-                self.db.execute(f"DELETE FROM {table} WHERE user_id=? AND uid=?", (self.user_id, uid))
+            cur = self.db.execute("DELETE FROM tracked WHERE scope_id=? AND uid=?", (self.scope_id, uid))
+            for table in ("tracked_status_history", "tracked_team", "tracked_checklist", "tracked_notes",
+                          "tracked_mutes"):
+                self.db.execute(f"DELETE FROM {table} WHERE scope_id=? AND uid=?", (self.scope_id, uid))
         return cur.rowcount > 0
 
     def get(self, uid: str) -> Tracked | None:
-        row = self.db.execute(
-            "SELECT uid, status, added_at, updated_at, notes, repo_url FROM tracked WHERE user_id=? AND uid=?",
-            (self.user_id, uid)).fetchone()
+        row = self.db.execute(f"{_ROW} WHERE scope_id=? AND uid=?", (self.scope_id, uid)).fetchone()
         return self._build(row) if row is not None else None
 
     def _build(self, row: sqlite3.Row | tuple) -> Tracked:
@@ -205,22 +257,23 @@ class Tracker:
                 checklist[uid].append(ChecklistItem(id=int(i), text=text, done=bool(done), due_at=_dt_opt(due)))
         out = []
         for row in rows:
-            uid, status, added_at, updated_at, notes, repo_url = tuple(row)
+            uid, status, added_at, updated_at, repo_url, notes = tuple(row)
             out.append(Tracked(uid=uid, status=Status(status), added_at=_dt(added_at), updated_at=_dt(updated_at),
-                               notes=notes or "", repo_url=repo_url, team=team[uid], checklist=checklist[uid]))
+                               repo_url=repo_url, team=team[uid], checklist=checklist[uid],
+                               note_entries=_notes_of(notes)))
         return out
 
     def _uids_clause(self, uids: list[str]) -> tuple[str, list[str]]:
-        """``user_id=? AND uid IN (...)`` for a few uids; just ``user_id=?`` (and
+        """``scope_id=? AND uid IN (...)`` for a few uids; just ``scope_id=?`` (and
         filter in Python) for many, which stays under SQLite's variable limit."""
         if len(uids) <= 50:
-            return f"user_id=? AND uid IN ({','.join('?' * len(uids))})", [self.user_id, *uids]
-        return "user_id=?", [self.user_id]
+            return f"scope_id=? AND uid IN ({','.join('?' * len(uids))})", [self.scope_id, *uids]
+        return "scope_id=?", [self.scope_id]
 
     def all(self, statuses: Iterable[Status] | None = None) -> list[Tracked]:
         """Every tracked hackathon (optionally only these statuses), oldest added first."""
-        sql = "SELECT uid, status, added_at, updated_at, notes, repo_url FROM tracked WHERE user_id=?"
-        args: list[str] = [self.user_id]
+        sql = f"{_ROW} WHERE scope_id=?"
+        args: list[str] = [self.scope_id]
         if statuses is not None:
             wanted = sorted({Status(s).value for s in statuses})
             if not wanted:
@@ -242,17 +295,17 @@ class Tracker:
             return cur
         now = _iso(utcnow())
         with self.db:
-            self.db.execute("UPDATE tracked SET status=?, updated_at=? WHERE user_id=? AND uid=?",
-                            (status.value, now, self.user_id, uid))
+            self.db.execute("UPDATE tracked SET status=?, updated_at=? WHERE scope_id=? AND uid=?",
+                            (status.value, now, self.scope_id, uid))
             self.db.execute(
-                "INSERT INTO tracked_status_history (user_id, uid, old_status, new_status, changed_at, note)"
+                "INSERT INTO tracked_status_history (scope_id, uid, old_status, new_status, changed_at, note)"
                 " VALUES (?,?,?,?,?,?)",
-                (self.user_id, uid, cur.status.value, status.value, now, note))
+                (self.scope_id, uid, cur.status.value, status.value, now, note))
             # keep the latest limits.HISTORY_MAX: flipping a status back and forth can't fill the disk
             self.db.execute(
-                "DELETE FROM tracked_status_history WHERE user_id=? AND uid=? AND id NOT IN"
-                " (SELECT id FROM tracked_status_history WHERE user_id=? AND uid=? ORDER BY id DESC LIMIT ?)",
-                (self.user_id, uid, self.user_id, uid, limits.HISTORY_MAX))
+                "DELETE FROM tracked_status_history WHERE scope_id=? AND uid=? AND id NOT IN"
+                " (SELECT id FROM tracked_status_history WHERE scope_id=? AND uid=? ORDER BY id DESC LIMIT ?)",
+                (self.scope_id, uid, self.scope_id, uid, limits.HISTORY_MAX))
         return self._get_or_raise(uid)
 
     def history(self, uid: str) -> list[StatusChange]:
@@ -274,18 +327,21 @@ class Tracker:
         return out
 
     def append_note(self, uid: str, text: str, now: datetime | None = None) -> Tracked:
-        """Append a line ``"[YYYY-MM-DD HH:MM UTC] text"`` to notes (newline-separated)."""
-        self._require(uid)
-        limits.check_text("a note", text.strip(), limits.NOTE_CHARS)
-        when = _aware_utc(now, "now") if now is not None else utcnow()
-        line = f"[{when:%Y-%m-%d %H:%M} UTC] {text.strip()}"
-        row = self.db.execute("SELECT notes FROM tracked WHERE user_id=? AND uid=?", (self.user_id, uid)).fetchone()
-        existing = row[0] or ""
-        notes = f"{existing}\n{line}" if existing else line
-        if len(notes) > limits.NOTES_TOTAL:
+        """Add a note by the actor, dated ``now``. ``Tracked.notes`` shows it as a
+        line ``"[YYYY-MM-DD HH:MM UTC] text"`` after the others."""
+        cur = self.get(uid)
+        if cur is None:
+            raise KeyError(uid)
+        author = self._actor()
+        text = text.strip()
+        limits.check_text("a note", text, limits.NOTE_CHARS)
+        when = _aware_utc(now, "now") or utcnow()
+        new = Note(id=0, text=text, created_at=when, author_id=author)
+        if len(render_notes([*cur.note_entries, new])) > limits.NOTES_TOTAL:
             raise limits.LimitReached(f"this hackathon's notes are full ({limits.NOTES_TOTAL} characters)")
         with self.db:
-            self.db.execute("UPDATE tracked SET notes=? WHERE user_id=? AND uid=?", (notes, self.user_id, uid))
+            self.db.execute("INSERT INTO tracked_notes (scope_id, uid, author_id, text, created_at) VALUES (?,?,?,?,?)",
+                            (self.scope_id, uid, author, text, _iso(when)))
             self._touch(uid)
         return self._get_or_raise(uid)
 
@@ -294,7 +350,7 @@ class Tracker:
         url = (url or "").strip() or None
         limits.check_text("the repo URL", url or "", limits.URL_CHARS)
         with self.db:
-            self.db.execute("UPDATE tracked SET repo_url=? WHERE user_id=? AND uid=?", (url, self.user_id, uid))
+            self.db.execute("UPDATE tracked SET repo_url=? WHERE scope_id=? AND uid=?", (url, self.scope_id, uid))
             self._touch(uid)
         return self._get_or_raise(uid)
 
@@ -306,13 +362,13 @@ class Tracker:
             raise ValueError("team member name is empty")
         limits.check_text("a teammate's name", name, limits.NAME_CHARS)
         self._require(uid)
-        known = {r[0] for r in self.db.execute("SELECT name_key FROM tracked_team WHERE user_id=? AND uid=?",
-                                               (self.user_id, uid))}
+        known = {r[0] for r in self.db.execute("SELECT name_key FROM tracked_team WHERE scope_id=? AND uid=?",
+                                               (self.scope_id, uid))}
         if name.casefold() not in known:
             limits.check_count(len(known), limits.TEAM_MAX, "teammates per hackathon")
         with self.db:
-            cur = self.db.execute("INSERT INTO tracked_team (user_id, uid, name, name_key) VALUES (?,?,?,?)"
-                                  " ON CONFLICT DO NOTHING", (self.user_id, uid, name, name.casefold()))
+            cur = self.db.execute("INSERT INTO tracked_team (scope_id, uid, name, name_key) VALUES (?,?,?,?)"
+                                  " ON CONFLICT DO NOTHING", (self.scope_id, uid, name, name.casefold()))
             if cur.rowcount == 1:
                 self._touch(uid)
         return self._get_or_raise(uid)
@@ -322,8 +378,8 @@ class Tracker:
         self._require(uid)
         key = (name or "").strip().casefold()
         with self.db:
-            cur = self.db.execute("DELETE FROM tracked_team WHERE user_id=? AND uid=? AND name_key=?",
-                                  (self.user_id, uid, key))
+            cur = self.db.execute("DELETE FROM tracked_team WHERE scope_id=? AND uid=? AND name_key=?",
+                                  (self.scope_id, uid, key))
             if cur.rowcount == 0:
                 raise ValueError(f"{name!r} is not on the team")
             self._touch(uid)
@@ -337,13 +393,13 @@ class Tracker:
         limits.check_text("a to-do", text, limits.TODO_CHARS)
         due = _aware_utc(due_at, "due_at")
         self._require(uid)
-        n = self.db.execute("SELECT COUNT(*) FROM tracked_checklist WHERE user_id=? AND uid=?",
-                            (self.user_id, uid)).fetchone()[0]
+        n = self.db.execute("SELECT COUNT(*) FROM tracked_checklist WHERE scope_id=? AND uid=?",
+                            (self.scope_id, uid)).fetchone()[0]
         limits.check_count(n, limits.TODOS_MAX, "to-dos per hackathon")
         with self.db:
             cur = self.db.execute(
-                "INSERT INTO tracked_checklist (user_id, uid, text, done, due_at) VALUES (?,?,?,0,?)",
-                (self.user_id, uid, text, _iso_opt(due)))
+                "INSERT INTO tracked_checklist (scope_id, uid, text, done, due_at) VALUES (?,?,?,0,?)",
+                (self.scope_id, uid, text, _iso_opt(due)))
             self._touch(uid)
         assert cur.lastrowid is not None
         return ChecklistItem(id=cur.lastrowid, text=text, done=False, due_at=due)
@@ -352,8 +408,8 @@ class Tracker:
         """Raises KeyError if the item doesn't belong to ``uid``."""
         self._require_item(uid, item_id)
         with self.db:
-            self.db.execute("UPDATE tracked_checklist SET done=? WHERE user_id=? AND uid=? AND id=?",
-                            (int(bool(done)), self.user_id, uid, item_id))
+            self.db.execute("UPDATE tracked_checklist SET done=? WHERE scope_id=? AND uid=? AND id=?",
+                            (int(bool(done)), self.scope_id, uid, item_id))
             self._touch(uid)
         return self._get_or_raise(uid)
 
@@ -361,8 +417,8 @@ class Tracker:
         """Raises KeyError if the item doesn't belong to ``uid``."""
         self._require_item(uid, item_id)
         with self.db:
-            self.db.execute("DELETE FROM tracked_checklist WHERE user_id=? AND uid=? AND id=?",
-                            (self.user_id, uid, item_id))
+            self.db.execute("DELETE FROM tracked_checklist WHERE scope_id=? AND uid=? AND id=?",
+                            (self.scope_id, uid, item_id))
             self._touch(uid)
         return self._get_or_raise(uid)
 

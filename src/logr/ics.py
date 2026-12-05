@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from logr import migrations
 from logr.dedupe import best_records
 from logr.models import Deadline, Hackathon
+from logr.scopes import scopes_of
 from logr.store import Store
 from logr.tracking import ATTENDING, TERMINAL, Tracked, Tracker, upcoming
 
@@ -184,7 +185,14 @@ def tracked_events(store: Store, user_id: str, now: datetime,
     ``best`` (uid -> best record) saves merging the catalog again when the
     caller has it already (the web server's listings cache)."""
     since = now - LOOKBACK
-    tracked = [t for t in Tracker(store.db, user_id).all() if t.status not in TERMINAL]
+    # Their own board, then each workspace they're in (Phase 9); a hackathon on
+    # two of them is shown once, as their own board has it.
+    migrations.migrate(store.db)
+    mine: dict[str, Tracked] = {}
+    for scope in scopes_of(store.db, user_id):
+        for t in Tracker(store.db, scope, migrate=False).all():
+            mine.setdefault(t.uid, t)
+    tracked = [t for t in mine.values() if t.status not in TERMINAL]
     if not tracked:
         return []
     if best is None:

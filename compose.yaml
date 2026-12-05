@@ -46,6 +46,7 @@ x-logr-env: &logr-env
   LOGR_GRIEVANCE_EMAIL: ${LOGR_GRIEVANCE_EMAIL:-}
   LOGR_SOURCES: ${LOGR_SOURCES:-}
   LOGR_API_DOCS: ${LOGR_API_DOCS:-}
+  LOGR_WORKSPACES: ${LOGR_WORKSPACES:-}
 
 x-litestream-env: &litestream-env
   LOGR_DB: /data/logr.db

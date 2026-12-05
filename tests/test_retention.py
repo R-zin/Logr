@@ -7,6 +7,7 @@ import pytest
 from logr import notify, retention
 from logr.models import Hackathon, Source
 from logr.notify import Outbox, collect, run_pass
+from logr.scopes import Scope
 from logr.store import Store
 from logr.tracking import Tracker
 
@@ -67,7 +68,7 @@ def test_health_alert_of_a_sources_latest_run_is_kept(store):
 def test_pruned_reminders_are_not_sent_again(store, monkeypatch):
     # End to end: a reminder sent long ago, its key pruned, another pass: nothing.
     store.upsert_many([hk("a", registration_closes_at=NOW - timedelta(days=95, hours=-20))])
-    Tracker(store.db).track("devpost:a")
+    Tracker(store.db, Scope.user("local")).track("devpost:a")
     sent = []
 
     class Ch:
@@ -91,7 +92,7 @@ def test_delisted_listings_lose_their_cache_then_go_unless_tracked(store):
         store.db.execute("INSERT INTO date_changes (uid, field, old_value, new_value, changed_at) VALUES (?,?,?,?,?)",
                          (uid, "starts_at", None, "2027-01-01", iso(NOW - timedelta(days=400))))
     store.db.commit()
-    Tracker(store.db, "someone").track("devpost:tracked")
+    Tracker(store.db, Scope.user("someone")).track("devpost:tracked")
     delist(store, "devpost:old", NOW - timedelta(days=366))
     delist(store, "devpost:tracked", NOW - timedelta(days=500))
     delist(store, "devpost:month", NOW - timedelta(days=31))

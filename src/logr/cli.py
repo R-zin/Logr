@@ -44,11 +44,13 @@ from logr import (
     migrations,
     notify,
     retention,
+    scopes,
     userdata,
 )
 from logr.dedupe import Listing, group
 from logr.models import Hackathon, Kind, Links, Mode, Prize, Source, in_zone, owner_key, to_utc, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
+from logr.scopes import Scope
 from logr.searches import (
     LOCAL_USER,
     OPEN_TO,
@@ -179,7 +181,7 @@ class Ctx:
 
     @cached_property
     def tracker(self) -> Tracker:
-        return Tracker(self.store.db)
+        return Tracker(self.store.db, Scope.user(LOCAL_USER))
 
     @cached_property
     def searches(self) -> SavedSearches:
@@ -626,8 +628,10 @@ def _is_loopback(host: str) -> bool:
 
 
 def _check_log_format() -> None:
+    """Settings a long-running command reads later: refuse a bad one at start."""
     try:
         logging_config.log_format()
+        scopes.workspaces_enabled()  # LOGR_WORKSPACES
     except ValueError as exc:
         raise CliError(str(exc), 2) from None
 

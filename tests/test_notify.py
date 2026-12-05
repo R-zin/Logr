@@ -27,6 +27,7 @@ from logr.notify import (
     suppressed_keys,
     validate_pref,
 )
+from logr.scopes import Scope
 from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import Status, Tracker
@@ -97,7 +98,7 @@ class FakeChannel:
 
 
 def user(store, uid=UID, *, user_id="local", status=Status.INTERESTED, **prefs):
-    tr = Tracker(store.db, user_id)
+    tr = Tracker(store.db, Scope.user(user_id))
     tr.track(uid, status)
     p = Preferences(store.db, user_id)
     for k, v in prefs.items():

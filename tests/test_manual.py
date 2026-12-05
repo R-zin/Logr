@@ -21,6 +21,7 @@ from logr.api import create_app
 from logr.auth import AuthConfig, OAuthProvider, User
 from logr.models import Hackathon, Mode, Source, owner_key
 from logr.notify import NotifierConfig
+from logr.scopes import Scope
 from logr.store import Store
 from logr.tracking import Status, Tracker
 
@@ -121,7 +122,7 @@ def test_only_the_owner_sees_tracks_edits_or_deletes_it(client, db_path):
     assert client.put(f"/api/hackathons/{uid}", json=fields(title="x"), headers=CSRF).status_code == 401
     assert client.post("/api/hackathons", json=fields(), headers=CSRF).status_code == 401
     assert Store(db_path).get(uid).model_dump(exclude={"fetched_at"}) == before
-    assert Tracker(Store(db_path).db, BOB).all() == []
+    assert Tracker(Store(db_path).db, Scope.user(BOB)).all() == []
 
     detail = client.get(f"/api/hackathons/{uid}", headers=as_("alice")).json()
     assert detail["owned"] is True and detail["title"] == "Garage Hack"
@@ -282,8 +283,8 @@ def test_editing_its_dates_alerts_nobody_but_the_owner(tmp_path):
                   url="https://private.example.org/", registration_closes_at=SOON, owner=owner_key(ALICE))
     s.upsert_many([h])
     for user in (ALICE, BOB):
-        Tracker(s.db, user).track(h.uid, Status.INTERESTED)
-        s.db.execute("UPDATE tracked SET added_at=? WHERE user_id=?", (iso(first), user))
+        Tracker(s.db, Scope.user(user)).track(h.uid, Status.INTERESTED)
+        s.db.execute("UPDATE tracked SET added_at=? WHERE scope_id=?", (iso(first), Scope.user(user).key))
     s.db.commit()
     s.upsert_many([h.model_copy(update={"registration_closes_at": SOON + timedelta(days=2)})])
     alice = notify.collect(s, ALICE, NOW + timedelta(minutes=1), since=first)
@@ -351,4 +352,4 @@ def test_the_cli_never_shows_or_changes_someone_elses(cli_db, capsys):
     err = capsys.readouterr()
     assert "Someone else's" not in err.out + err.err
     assert Store(cli_db).get(other).title == "Someone else's"
-    assert Tracker(Store(cli_db).db).all() == []
+    assert Tracker(Store(cli_db).db, Scope.user("local")).all() == []

@@ -30,6 +30,7 @@ THEME_CHARS = 50
 TEAM_SIZE_MAX = 100
 # Rows keyed by a listing's uid: removed with the listing.
 UID_TABLES = ("date_changes", "enrichments", "tracked_status_history", "tracked_team", "tracked_checklist",
+              "tracked_notes", "tracked_mutes",
               "tracked", "not_interested")
 
 

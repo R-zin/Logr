@@ -15,13 +15,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from logr.models import DATE_FIELDS, Hackathon
+from logr.scopes import Scope
 from logr.sources.devfolio import DevfolioConnector
 from logr.sources.devpost import DevpostConnector, dates_patch, parse_dates_page
 from logr.sources.hack2skill import Hack2skillConnector
 from logr.sources.luma import LumaConnector
 from logr.sources.unstop import UnstopConnector, parse_rounds, rounds_patch
 from logr.store import Store
-from logr.tracking import Status, Tracker
+from logr.tracking import LOCAL_USER, Status, Tracker
 
 FIX = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
 ANCHOR = datetime(2026, 11, 24, tzinfo=UTC)  # when the fixtures were recorded
@@ -60,7 +61,7 @@ def main(path: str) -> None:
 
     store = Store(path)
     store.upsert_many(items)
-    Tracker(store.db).track(items[0].uid, Status.REGISTERED)
+    Tracker(store.db, Scope.user(LOCAL_USER)).track(items[0].uid, Status.REGISTERED)
     store.close()
     print(f"seeded {len(items)} hackathons into {path} (tracking {items[0].uid})")
 

@@ -555,6 +555,27 @@ Status of Phase 8: built by four agents in parallel on the 8.1 contract, then me
 - A Stats page.
 - PWA: a manifest and a service worker for reading "My hackathons" offline.
 
+**Phase 9 contract** (built first; the four agents build on it and add no migration step):
+- **Migration step 7** holds all of Phase 9's schema.
+  - The tracking tables (`tracked`, `tracked_status_history`, `tracked_team`, `tracked_checklist`) are keyed by `scope_id` instead of `user_id`: `u:<user_id>` or `w:<workspace_id>`, the same form as `hackathons.owner`. Existing rows became `u:<their user_id>`; ids and order are kept.
+  - Notes are rows: `tracked_notes(id, scope_id, uid, author_id, text, created_at, edited_at)`. The old `tracked.notes` text was split into one row per `[YYYY-MM-DD HH:MM UTC]` entry (a note with line breaks stays one entry), and the column is gone. `Tracked.notes` still renders the same text, so the API is unchanged.
+  - New columns, all NULL until set: `tracked.demo_url, deck_url, submission_url, placement, prize_won, payout_status ('pending'|'paid'), results_at, archived_at, deleted_at`; `tracked_checklist.assignee_id`; `saved_searches.alert` (`off` by default, or `instant`, `daily`, `weekly`) and `alert_sent_at`.
+  - New tables: `workspaces`, `workspace_members` (role `owner`, `editor` or `viewer`), `workspace_invites` (only the token's hash; `max_uses` NULL means unlimited), `workspace_events`, and `tracked_mutes(user_id, scope_id, uid)`.
+- **`logr.scopes`**:
+  - `Scope.user(id)`, `Scope.workspace(id)` and `Scope.parse(key)`, with `.key` giving the `scope_id`.
+  - `Role` is ordered viewer < editor < owner.
+  - `scope_for(db, user_id, workspace_id, need)` is the one authorization check. `None` means the user's own board. For a workspace, a non-member (or workspaces turned off) gets `NotFound`, answered with 404; a member below `need` gets `Forbidden` (403).
+  - Also `members_of`, `workspaces_of`, `scopes_of` (own board first, then workspaces) and `recipients(scope)` (who hears about a scope).
+  - `workspaces_enabled()` reads `LOGR_WORKSPACES`. `logr serve` and `logr daemon` refuse a bad value.
+- **Tracker**: `Tracker(db, scope, *, actor_id=None, migrate=True)`. The actor defaults to a personal scope's user. A workspace tracker needs an actor to write notes, which record their author.
+- **Reminders and the calendar feed** go over `scopes_of(user)`. Every member collects a workspace's reminders; a hackathon on two of a user's boards gives one message and one set of events. Agent (a) adds mutes and quiet hours on top.
+- **Export** is format version 2 (notes as rows, the new columns). Import still reads version 1. Only the user's own board is exported.
+- **Account deletion**:
+  - removes memberships and mutes;
+  - sets the user's notes in workspaces to author `(deleted)` and unassigns their to-dos;
+  - deletes a workspace left with no members (`userdata.delete_workspace`);
+  - makes someone owner of a workspace left without one: the remaining member with the highest role who joined first.
+
 **Agents:**
 - (a) digests, controls and channels;
 - (b) workspaces: back end and authorization;

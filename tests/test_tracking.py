@@ -5,6 +5,7 @@ import pytest
 
 from logr import tracking
 from logr.models import Deadline, Hackathon, Round, Source
+from logr.scopes import Scope
 from logr.store import Store
 from logr.tracking import (
     LOCAL_USER,
@@ -51,7 +52,7 @@ def store(tmp_path):
 
 @pytest.fixture
 def tr(store, clock):
-    return Tracker(store.db)
+    return Tracker(store.db, Scope.user("local"))
 
 
 def hk(**kw):
@@ -466,7 +467,7 @@ def test_upcoming_with_tracker_todos(tr, listing):
 def test_persists_across_reopen(tmp_path, clock):
     path = tmp_path / "logr.db"
     s = Store(path)
-    tr = Tracker(s.db)
+    tr = Tracker(s.db, Scope.user("local"))
     tr.track(UID)
     tr.set_status(UID, Status.REGISTERED, note="n1")
     tr.append_note(UID, "hello", now=NOW)
@@ -477,16 +478,16 @@ def test_persists_across_reopen(tmp_path, clock):
     s.close()
 
     s2 = Store(path)
-    tr2 = Tracker(s2.db)  # CREATE TABLE IF NOT EXISTS on an existing db
+    tr2 = Tracker(s2.db, Scope.user("local"))  # CREATE TABLE IF NOT EXISTS on an existing db
     assert tr2.get(UID) == before
     assert tr2.history(UID) == hist
-    assert [r[0] for r in s2.db.execute("SELECT user_id FROM tracked")] == [LOCAL_USER]
+    assert [r[0] for r in s2.db.execute("SELECT scope_id FROM tracked")] == [Scope.user(LOCAL_USER).key]
     s2.close()
 
 
 def test_works_without_row_factory(tmp_path, clock):
     db = sqlite3.connect(str(tmp_path / "plain.db"))  # tuples, not sqlite3.Row
-    tr = Tracker(db)
+    tr = Tracker(db, Scope.user("local"))
     tr.track(UID)
     tr.add_member(UID, "Asha")
     tr.add_todo(UID, "x")
@@ -539,8 +540,8 @@ class _Racing:
 def test_reveals_bug_double_track_raises(tmp_path, clock):
     path = tmp_path / "race.db"
     a, b = Store(path), Store(path)
-    second = Tracker(b.db)
-    first = Tracker(_Racing(a.db, "INSERT INTO tracked (", lambda: second.track(UID)))
+    second = Tracker(b.db, Scope.user("local"))
+    first = Tracker(_Racing(a.db, "INSERT INTO tracked (", lambda: second.track(UID)), Scope.user("local"))
     t = first.track(UID)  # used to raise sqlite3.IntegrityError (HTTP 500)
     assert t.status is Status.INTERESTED
     hist = a.db.execute("SELECT old_status, new_status FROM tracked_status_history WHERE uid=?", (UID,)).fetchall()
@@ -550,9 +551,10 @@ def test_reveals_bug_double_track_raises(tmp_path, clock):
 def test_reveals_bug_double_add_member_raises(tmp_path, clock):
     path = tmp_path / "race.db"
     a, b = Store(path), Store(path)
-    Tracker(a.db).track(UID)
-    second = Tracker(b.db)
-    first = Tracker(_Racing(a.db, "INSERT INTO tracked_team", lambda: second.add_member(UID, "Asha")))
+    Tracker(a.db, Scope.user("local")).track(UID)
+    second = Tracker(b.db, Scope.user("local"))
+    first = Tracker(_Racing(a.db, "INSERT INTO tracked_team", lambda: second.add_member(UID, "Asha")),
+                    Scope.user("local"))
     t = first.add_member(UID, "asha ")  # used to raise sqlite3.IntegrityError (HTTP 500)
     assert t.team == ["Asha"]
 
