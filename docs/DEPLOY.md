@@ -470,3 +470,13 @@ Logr sends its security headers itself (listed under "Security headers" in
     pages whose scripts aren't in the manifest. The browser blocks them, the
     dashboard stays blank, and the log says "rebuild the dashboard with `npm
     run build`".
+- **The installable app needs HTTPS (Phase 9.5).**
+  - Browsers run the service worker (`/sw.js`, which makes My hackathons
+    readable offline) and offer "Install" only over HTTPS, or on localhost.
+    Over plain http the dashboard works as before, without them.
+  - `npm run build` writes `web/out/sw.js` with the list of the build's files;
+    deploy it with the rest of `web/out`. Proxies must pass `/sw.js` through
+    with Logr's own headers: don't cache it (Logr sends `Cache-Control:
+    no-cache`) or add a CSP of their own.
+  - Check a deployment with `node scripts/pwa-check.mjs https://your.domain`
+    (in `web/`): the manifest, the icons, the worker and the CSPs.

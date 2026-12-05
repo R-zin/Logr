@@ -612,3 +612,57 @@ export const contributions = {
   reject: (id: number, reason: string) => request<AdminSuggestion>("POST", `/admin/suggestions/${id}/reject`, { body: { reason } }),
   takeDown: (uid: string, reason: string) => request<void>("POST", `/admin/hackathons/${enc(uid)}/take-down`, { body: { reason } }),
 };
+
+// --- stats (Phase 9.5) ---------------------------------------------------------
+
+export interface StatsMonth {
+  /** "YYYY-MM" in the timezone the stats were counted in */
+  month: string;
+  entered: number;
+  submitted: number;
+  finished: number;
+}
+
+export interface StatsPlacement {
+  uid: string;
+  /** null when the listing is gone, or isn't one you may see */
+  title: string | null;
+  status: string;
+  placement: string | null;
+  prize_won: string | null;
+  payout_status: "pending" | "paid" | null;
+  results_at: string | null;
+}
+
+export interface StatsOut {
+  scope: "user" | "workspace";
+  workspace_id: number | null;
+  tz: string;
+  total: number;
+  /** Every status in pipeline order (zeros too), then any other stored. */
+  by_status: { status: string; count: number }[];
+  entered: number;
+  submitted: number;
+  finished: number;
+  /** submitted / entered; null when nothing was entered */
+  submission_rate: number | null;
+  wins: number;
+  /** oldest first, ending with this month */
+  months: StatsMonth[];
+  /** wins and recorded outcomes, latest results first */
+  placements: StatsPlacement[];
+  prizes: {
+    totals: { currency: string; amount: number }[];
+    approx_usd: number | null;
+    unparsed: number;
+    pending: number;
+    paid: number;
+  };
+  sources: { name: string; count: number }[];
+  themes: { name: string; count: number }[];
+}
+
+export const stats = {
+  get: (q: { workspace_id?: number | null; months?: number; tz?: string }) =>
+    request<StatsOut>("GET", "/stats", { query: q }),
+};

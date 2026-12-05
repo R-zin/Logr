@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { IconChevronDown, IconChevronRight } from "@/components/icons";
+import { OfflineBanner } from "@/components/Offline";
 import {
   Approx,
   EmptyState,
@@ -19,6 +20,7 @@ import {
 } from "@/components/ui";
 import { api, ApiError, PIPELINE, STATUSES, TERMINAL, type Status, type TrackedOut } from "@/lib/api";
 import { STATUS_LABEL } from "@/lib/labels";
+import { loadTracked } from "@/lib/offline";
 import { useNow, useSession } from "@/lib/session";
 import { formatShort, relative, urgency } from "@/lib/time";
 
@@ -235,6 +237,7 @@ function Board() {
   const { tz } = useSession();
   const now = useNow();
   const [items, setItems] = useState<TrackedOut[] | null>(null);
+  const [savedAt, setSavedAt] = useState<string | null>(null); // Phase 9.5: the offline copy's time
   const [error, setError] = useState<unknown>(null);
   const [moveError, setMoveError] = useState<unknown>(null);
   const [finishedOpen, setFinishedOpen] = useState(false);
@@ -249,7 +252,9 @@ function Board() {
   const load = useCallback(async () => {
     setError(null);
     try {
-      setItems(await api.tracked());
+      const got = await loadTracked();
+      setItems(got.items);
+      setSavedAt(got.savedAt);
     } catch (e) {
       setError(e);
     }
@@ -328,6 +333,7 @@ function Board() {
       <p className="sr-only" aria-live="polite">
         {announce}
       </p>
+      {savedAt && <OfflineBanner savedAt={savedAt} tz={tz} onRetry={load} />}
 
       {items === null ? (
         <>
@@ -459,7 +465,7 @@ export default function Page() {
   useDocTitle("My hackathons");
   return (
     <Suspense fallback={null}>
-      <RequireUser what="track hackathons">
+      <RequireUser what="track hackathons" offline>
         <Board />
       </RequireUser>
     </Suspense>

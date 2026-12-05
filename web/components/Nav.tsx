@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { clearOfflineData } from "@/lib/offline";
 import { useSession } from "@/lib/session";
 import { IconMenu, IconX } from "./icons";
 import { SignInButtons, cx } from "./ui";
@@ -12,6 +13,7 @@ const LINKS = [
   { href: "/", label: "Discover" },
   { href: "/mine/", label: "My hackathons" },
   { href: "/calendar/", label: "Calendar" },
+  { href: "/stats/", label: "Stats" }, // Phase 9.5
   { href: "/searches/", label: "Saved searches" },
   { href: "/settings/", label: "Settings" },
 ];
@@ -98,6 +100,7 @@ function UserMenu() {
               try {
                 await api.logout();
               } finally {
+                await clearOfflineData(); // the offline copy of your list goes with the session
                 window.location.href = "/";
               }
             }}

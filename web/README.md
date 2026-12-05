@@ -44,6 +44,8 @@ PORT=4000 MOCK_TZ=Asia/Kolkata npm run mock   # other port, preset tz preference
 | `npm run build` | Static export to `out/` |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run mock` | Mock API and static server (needs a build) |
+| `npm run test:sw` | The service worker's tests (`node:test`, no browser) |
+| `node scripts/pwa-check.mjs URL` | Checks a running server against the install criteria: manifest, icons, `/sw.js`, CSPs, HTTPS |
 
 ## Layout
 
@@ -55,9 +57,15 @@ app/                 one folder per page (all client components; data is fetched
   calendar/          Month grid (agenda list on narrow screens)
   searches/          Saved searches
   settings/          Preferences and sync status
+  stats/             Stats: your record by month, status, wins and prizes, sources and themes (GET /api/stats)
 components/          Nav, FilterBar, HackathonRow, TrackingPanel, TrackButton, ui primitives, inline SVG icons
 lib/api.ts           Typed API client: types mirror docs/API.md, CSRF header on non-GET, ApiError(status, detail)
 lib/time.ts          Intl-only date formatting, relative times, tz ↔ UTC conversion
+lib/offline.ts       The offline copy of My hackathons as pages see it; cleared on sign-out
+sw/sw.js             The service worker (Phase 9.5): `npm run build` adds the build's file list (scripts/sw-build.mjs) and writes out/sw.js.
+                     It keeps the dashboard's files and the signed-in user's GET /api/tracked answers, keyed by a hash of the
+                     user id from /api/me, and serves them only when the network fails, only to that user; nothing else from /api.
+public/              manifest.webmanifest and the icons (drawn by scripts/make_icons.py at the repository root)
 lib/session.tsx      /api/me + prefs context; display timezone = `tz` pref or the browser's zone
 ```
 

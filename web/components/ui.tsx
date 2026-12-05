@@ -173,8 +173,20 @@ export function SignInPrompt({ what }: { what: string }) {
 }
 
 /** Wraps pages that need a user: shows a skeleton while /api/me loads and a
- * sign-in prompt when nobody is signed in (or a request came back 401). */
-export function RequireUser({ what, children, unauthorized }: { what: string; children: ReactNode; unauthorized?: boolean }) {
+ * sign-in prompt when nobody is signed in (or a request came back 401).
+ * `offline`: when the server can't be reached at all, show the page anyway,
+ * for one that can read its data from the offline copy (Phase 9.5). */
+export function RequireUser({
+  what,
+  children,
+  unauthorized,
+  offline,
+}: {
+  what: string;
+  children: ReactNode;
+  unauthorized?: boolean;
+  offline?: boolean;
+}) {
   const { me, loading, meError } = useSession();
   if (loading)
     return (
@@ -183,7 +195,7 @@ export function RequireUser({ what, children, unauthorized }: { what: string; ch
         <Skeleton className="h-32 w-full" />
       </div>
     );
-  if (meError && !me) return <ErrorState error={meError} />;
+  if (meError && !me) return offline && meError.status === 0 ? <>{children}</> : <ErrorState error={meError} />;
   if (!me?.user || unauthorized) return <SignInPrompt what={what} />;
   return <>{children}</>;
 }

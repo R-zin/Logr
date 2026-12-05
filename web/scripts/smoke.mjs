@@ -77,6 +77,7 @@ await check("discover: sorts, filters, not interested", "/?no_prefs=1", async ()
 });
 await check("my hackathons", "/mine/", (t) => /Pipeline|not tracking|Track/i.test(t));
 await check("calendar", "/calendar/", (t) => /Mon|Tue/.test(t));
+await check("stats", "/stats/", (t) => /Stats/.test(t) && (/Month by month/.test(t) || /Nothing to count yet/.test(t))); // Phase 9.5
 await check("saved searches", "/searches/", (t) => t.length > 0);
 await check("settings", "/settings/", (t) => /sync|timezone/i.test(t) && /Download your data/.test(t) && /Are you a student\?/.test(t));
 await check("admin", "/admin/", (t) => /Admin/.test(t) && /Sync/.test(t));

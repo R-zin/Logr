@@ -110,6 +110,33 @@ def test_cookies_and_browser_storage(privacy):
     assert "localStorage" not in session_js and "no analytics" in privacy.lower()
 
 
+def test_the_offline_copy_is_described(privacy):
+    # Phase 9.5: the installable app's service worker keeps a copy of the
+    # tracked list in the browser. The page says what it holds, that it stays
+    # there, when it goes, and how to clear it; and that is all the API data kept.
+    sw = (WEB / "sw" / "sw.js").read_text()
+    assert set(re.findall(r'"(/api/[\w.-][\w./-]*)"', sw)) == {"/api/me", "/api/tracked"}  # endpoints it names
+    assert "logr-tracked-" in sw and "logr-tracked-" in (WEB / "lib" / "offline.ts").read_text()
+    for words in ("<strong>The offline copy.</strong>",
+                  "a copy of your “My hackathons” list",
+                  "the hackathons you track, with your notes, teammates and to-dos, as it last loaded",
+                  "It stays in this browser and is never sent anywhere",
+                  "It is deleted when you sign out, sign out everywhere or delete your account",
+                  "when someone else signs in on this browser",
+                  "Nothing else from your account is kept this way",
+                  "clear this site's data in your browser's settings"):
+        assert words in privacy, words
+    # every way a session ends in the dashboard deletes it before leaving the page
+    ends = {"components/Nav.tsx": ["api.logout()"],
+            "components/AccountSettings.tsx": ["api.logoutEverywhere()", "api.deleteAccount()"]}
+    for path, calls in ends.items():
+        src = (WEB / path).read_text()
+        for call in calls:
+            assert src.count(call) == 1, (path, call)
+            after = src.split(call, 1)[1].split("window.location.href", 1)[0]
+            assert "await clearOfflineData();" in after, f"{path}: {call} must clear the offline copy"
+
+
 def test_numbers_the_page_quotes_match_the_code(privacy):
     assert f"user-agent text (first {accounts._UA_MAX} characters)" in privacy
     assert f"updated at most every {int(accounts.SEEN_EVERY.total_seconds() // 60)} minutes" in privacy

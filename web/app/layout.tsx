@@ -3,12 +3,16 @@ import type { ReactNode } from "react";
 import { Footer } from "@/components/Footer";
 import { LoginNotice } from "@/components/LoginNotice";
 import { Nav } from "@/components/Nav";
+import { ServiceWorkerRegistration } from "@/components/Offline";
 import { SessionProvider } from "@/lib/session";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: { default: "Logr", template: "%s · Logr" },
   description: "Find hackathons across Devpost, Devfolio, Unstop, Hack2skill and Luma, and never miss a deadline.",
+  // Phase 9.5: the installable app (public/manifest.webmanifest, scripts/make_icons.py)
+  manifest: "/manifest.webmanifest",
+  icons: { icon: "/icons/icon-192.png", apple: "/icons/apple-touch-icon.png" },
 };
 
 export const viewport: Viewport = {
@@ -35,6 +39,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           </main>
         </SessionProvider>
         <Footer />
+        <ServiceWorkerRegistration />
       </body>
     </html>
   );

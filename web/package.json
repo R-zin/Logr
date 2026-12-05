@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build && node scripts/csp-manifest.mjs",
+    "build": "next build && node scripts/csp-manifest.mjs && node scripts/sw-build.mjs",
+    "test:sw": "node --test scripts/sw.test.mjs",
     "typecheck": "tsc --noEmit",
     "mock": "node scripts/mock-api.mjs",
     "smoke": "node scripts/smoke.mjs",
