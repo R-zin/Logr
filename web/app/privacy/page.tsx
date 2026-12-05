@@ -53,7 +53,9 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>Reminders and digests are opt-in.</strong> Logr sends you nothing until you add a destination
-            (email, Telegram or Discord) yourself, and email goes only to an address you have confirmed.
+            (email, Telegram, Discord, ntfy or a webhook) yourself, and email goes only to an address you have
+            confirmed. Every email has a link that stops that kind of email in one click, without signing in; the link
+            holds an encrypted code, not your account id.
           </li>
           <li>No adverts, no analytics, no tracking cookies. Your data is not sold or shared for marketing.</li>
           <li>
@@ -95,10 +97,12 @@ export default function PrivacyPage() {
             &quot;(deleted)&quot;; and a workspace left with no members is deleted with everything in it.
           </li>
           <li>
-            <strong>Saved searches and preferences.</strong> Your saved filters, timezone, default search, Luma places,
-            when to be reminded, and the reminder destinations you add: an email address, a Telegram chat id, a Discord
-            webhook address (a secret: Logr shows it masked and never logs it). Kept until you change or remove them, or
-            delete your account.
+            <strong>Saved searches and preferences.</strong> Your saved filters (and whether each sends you alerts of
+            new matches, and when it last did), timezone, default search, Luma places, when to be reminded, your quiet
+            hours, which channels get which messages, and the reminder destinations you add: an email address, a
+            Telegram chat id, a Discord webhook address, a ntfy topic address and a webhook address with the format it
+            gets (the three addresses are secrets: Logr shows them masked and never logs them). Kept until you change
+            or remove them, or delete your account.
           </li>
           <li>
             <strong>Your profile, if you fill it in.</strong> It holds whether you are a student, your country, your age
@@ -137,7 +141,8 @@ export default function PrivacyPage() {
             <strong>Reminder records.</strong> Which reminders and alerts went to which of your channels and when, so
             nothing is sent twice (kept <Period k="sent_log_days" />); when your last reminder check ran; and, if a
             channel failed to deliver a &quot;deadline moved&quot; alert, its text, so it can be retried (kept at most{" "}
-            <Period k="retry_days" />). Deleted with your account.
+            <Period k="retry_days" />). The same holds a saved-search digest until it is delivered, and a message
+            held during your quiet hours until they end. Deleted with your account.
           </li>
           <li>
             <strong>Invites.</strong> If you joined with an invite link, the invite record notes which account used it
@@ -200,6 +205,15 @@ export default function PrivacyPage() {
             message.
           </li>
           <li>
+            <strong>ntfy</strong>, if you add a ntfy topic: notifications are published to that topic on the ntfy server
+            you chose (ntfy.sh or your own), which receives the message. Anyone who knows the topic name can read
+            it, so pick one that is hard to guess.
+          </li>
+          <li>
+            <strong>Your webhook</strong>, if you add one: each notification is sent to that address, and whoever runs
+            it receives the message (its subject, text and links, and the hackathon&apos;s id in Logr).
+          </li>
+          <li>
             <strong>Hosting and backups:</strong> the server and its backups hold the database.{" "}
             <ForOperator>name your hosting and backup providers and the country the data is in</ForOperator>
           </li>
@@ -215,7 +229,7 @@ export default function PrivacyPage() {
         </ul>
         <p>
           Nobody else. Data is not sold or rented. The operator may disclose data where the law requires it. GitHub,
-          Google, Telegram and Discord handle data in other countries, including the United States.
+          Google, Telegram, Discord and ntfy.sh handle data in other countries, including the United States.
         </p>
       </Section>
 

@@ -629,6 +629,14 @@ PREF_KEYS: dict[str, str] = {
     "notify_telegram_chat": "Telegram chat id for reminders (message the bot first; numeric id or @channel)",
     "notify_discord_webhook": "Discord webhook URL for reminders (secret: shown masked)",
     "remind_offsets": "when to remind before each deadline, e.g. 7d,1d,3h (default)",
+    # Phase 9.3 — validated by logr.notify.validate_pref
+    "quiet_hours": "hours with no notifications, in your timezone, e.g. 22:00-07:00 "
+                   "(a reminder that would come after its deadline is sent anyway)",
+    "notify_routes": "which channels get which messages, e.g. reminder=email,telegram;digest=email "
+                     "(kinds: reminder, moved, digest, account; unset: every channel gets everything)",
+    "notify_ntfy": "ntfy topic address for notifications, e.g. https://ntfy.sh/your-topic (secret: shown masked)",
+    "notify_webhook": "webhook URL that gets a JSON POST for each notification (secret: shown masked)",
+    "notify_webhook_format": "what the webhook gets: json (default) or slack (Slack-compatible {\"text\": ...})",
     # Phase 8.2-8.3 — validated by logr.discovery.validate_pref. The profile only
     # adds "may not be eligible" badges; it never hides a listing.
     "profile_student": "are you a student? yes or no (only for \"may not be eligible\" badges)",
@@ -640,7 +648,7 @@ PREF_KEYS: dict[str, str] = {
 }
 
 # Pref values that are secrets: display layers show them masked.
-SECRET_PREF_KEYS: frozenset[str] = frozenset({"notify_discord_webhook"})
+SECRET_PREF_KEYS: frozenset[str] = frozenset({"notify_discord_webhook", "notify_ntfy", "notify_webhook"})
 
 
 class Preferences:

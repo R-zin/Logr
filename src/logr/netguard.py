@@ -220,6 +220,12 @@ class Reply:
 _monotonic = time.monotonic  # replaced in tests
 
 
+def _new_transport() -> httpx.BaseTransport:
+    """A transport for one request: no proxy (``HTTPTransport`` reads no
+    environment), no retries. Replaced in tests, which never reach the network."""
+    return httpx.HTTPTransport(retries=0)
+
+
 def post(url: str, *, content: bytes, headers: Mapping[str, str] | None = None, allow_http: bool = False,
          timeout: float = TIMEOUT, max_bytes: int = MAX_RESPONSE, transport: httpx.BaseTransport | None = None,
          resolver: Resolver | None = None) -> Reply:
@@ -240,7 +246,7 @@ def post(url: str, *, content: bytes, headers: Mapping[str, str] | None = None, 
     # A fresh transport per request: a pooled connection made for one name must
     # never carry a request for another name on the same address.
     own = transport is None
-    tr = transport if transport is not None else httpx.HTTPTransport(retries=0)
+    tr = transport if transport is not None else _new_transport()
     try:
         try:
             response = tr.handle_request(request)

@@ -71,6 +71,12 @@ PREFS = {
     "profile_age": "your age",
     "skills": "the skills you list",
     "discover_seen_at": "when you last looked at Discover",
+    # Phase 9.3: controls and two more channels
+    "quiet_hours": "your quiet hours",
+    "notify_routes": "which channels get which messages",
+    "notify_ntfy": "a ntfy topic address",
+    "notify_webhook": "a webhook address with the format it gets",
+    "notify_webhook_format": "the format it gets",
 }
 
 
@@ -97,7 +103,7 @@ def test_sign_in_providers_and_the_permissions_asked_for(privacy):
 
 def test_every_outside_service_is_named(privacy):
     section = privacy.split('<Section id="third-parties"', 1)[1].split("<Section ", 1)[0]
-    for service in ("GitHub or Google", "The operator's email provider", "Telegram", "Discord",
+    for service in ("GitHub or Google", "The operator's email provider", "Telegram", "Discord", "ntfy", "Your webhook",
                     "Hosting and backups:", "An AI (LLM) provider: not used today."):
         assert f"<strong>{service}</strong>" in section, service
 
@@ -146,6 +152,13 @@ def test_hidden_listings_are_in_the_download(privacy):
 def test_reminders_are_opt_in_is_stated(privacy):
     assert "Reminders and digests are opt-in." in privacy
     assert "Logr sends you nothing until you add a destination" in privacy
+
+
+def test_one_click_unsubscribe_and_saved_search_alerts_are_described(privacy):
+    # Phase 9.1 and 9.3
+    assert "the link holds an encrypted code, not your account id" in privacy
+    assert "whether each sends you alerts of new matches, and when it last did" in privacy
+    assert "The same holds a saved-search digest until it is delivered" in privacy
 
 
 @pytest.mark.parametrize("page", ["privacy", "terms", "contact"])
