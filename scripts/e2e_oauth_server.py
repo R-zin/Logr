@@ -7,6 +7,7 @@ The fake authorize page approves at once as the user named by the browser's
 `fake_who` cookie ("admin", an admin, or "ada"); the token and profile calls
 are answered in-process. Email goes to an in-memory outbox that
 /api/fake-smtp/last shows. Nothing leaves the machine."""
+import os
 import sys
 from urllib.parse import parse_qs
 
@@ -56,6 +57,7 @@ class FakeSMTP:
 
 notify.smtplib.SMTP = FakeSMTP  # type: ignore[misc]
 db, static, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+os.environ.setdefault("LOGR_WORKSPACES", "on")  # Phase 9.2: the two-user workspace steps
 cfg = AuthConfig.from_env({"LOGR_AUTH": "oauth", "LOGR_SESSION_SECRET": "x" * 40, "LOGR_GITHUB_CLIENT_ID": "id",
                            "LOGR_GITHUB_CLIENT_SECRET": "s", "LOGR_ADMINS": "github:42",
                            "LOGR_BASE_URL": f"http://127.0.0.1:{port}"})

@@ -111,6 +111,54 @@ Two modes, chosen by `LOGR_AUTH`:
 
 Any of these on a uid that isn't tracked returns 404.
 
+**A workspace's board (Phase 9.2).** Every route above, and `GET /api/hackathons`,
+`GET /api/hackathons/{uid}` and `GET /api/calendar`, take an optional
+`?workspace_id=`: they then act on that workspace's board instead of your own
+(reading needs any role; anything else an editor or the owner). It's checked
+before the body is read: signed out, 401; not a member (or no such workspace, or
+workspaces off), 404 `{"detail": "no such workspace"}`, the same for all three;
+a viewer's write, 403. On a workspace's board, `TrackedOut` has
+`"workspace_id": int` (null on your own) and `"note_entries": [{"id", "text",
+"created_at", "edited_at", "author_id"}]`, and each to-do an `"assignee_id"`.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `POST /api/tracked/{uid}/todos` | `{"text", "due_at"?, "assignee_id"?}` | as above; the assignee must be a member (400 otherwise) |
+| `PUT /api/tracked/{uid}/todos/{id}/assignee` | `{"assignee_id": str\|null}` | `TrackedOut`; null: for everyone. A to-do reminder goes to its assignee, or to every member if it has none. |
+
+## Shared workspaces (Phase 9.2)
+On by default with `LOGR_AUTH=oauth` (`LOGR_WORKSPACES`). A workspace you can't
+see is 404 `{"detail": "no such workspace"}` on every route, whatever the
+reason; a role too low for the route is 403. `WorkspaceOut` is `{"id", "name",
+"role" (yours), "members", "created_at"}`; `MemberOut` is a public profile,
+`{"user_id", "role", "joined_at", "login", "name", "avatar_url"}`, never an
+email address (`login` is null for Google accounts).
+
+| Method & path | Role | Body | Response |
+|---|---|---|---|
+| `GET /api/workspaces` | — | — | `{"enabled": bool, "workspaces": [WorkspaceOut]}` (200 with `enabled: false` when they're off) |
+| `POST /api/workspaces` | — | `{"name"}` | 201 `WorkspaceOut` (you're its owner); 400 at `LOGR_WORKSPACES_PER_USER`; 404 when off |
+| `GET /api/workspaces/{id}` | viewer | — | `WorkspaceOut` |
+| `PATCH /api/workspaces/{id}` | owner | `{"name"}` | `WorkspaceOut` |
+| `DELETE /api/workspaces/{id}` | owner | — | 204: with everything on its board |
+| `GET /api/workspaces/{id}/members` | viewer | — | `{"members": [MemberOut]}` (owner, editors, viewers) |
+| `PATCH /api/workspaces/{id}/members/{user_id}` | owner | `{"role": "editor"\|"viewer"}` | `MemberOut` |
+| `DELETE /api/workspaces/{id}/members/{user_id}` | owner | — | 204; they lose access at once, and their to-dos there are unassigned |
+| `POST /api/workspaces/{id}/leave` | viewer | — | 204; 409 for the owner, who transfers ownership first |
+| `POST /api/workspaces/{id}/transfer` | owner | `{"user_id"}` | `WorkspaceOut` (you're an editor now) |
+| `GET /api/workspaces/{id}/invites` | owner | — | `{"invites": [{"id", "role", "created_by", "created_at", "expires_at", "max_uses", "uses", "email", "status": "open"\|"used"\|"expired"\|"revoked"}]}` (never tokens) |
+| `POST /api/workspaces/{id}/invites` | owner | `{"role"?: "editor", "max_uses"?: 1 (null: anyone with the link), "email"?}` | 201 `{"invite", "token", "url": "…/join/#TOKEN", "emailed"}`: the token is shown once (only its hash is kept); the link works for 7 days. With `email`: the server must send email and you must have a confirmed address (400 otherwise); at most 10 an hour (429). |
+| `DELETE /api/workspaces/{id}/invites/{invite_id}` | owner | — | 204 |
+| `POST /api/workspaces/{id}/move` | editor | `{"uid"}` | `TrackedOut`: from your own board onto the workspace's, with its status history, team, to-dos and notes, in one transaction; 404 if it isn't on your board, 409 if the workspace tracks it already |
+| `GET /api/workspaces/{id}/events?uid=&limit=50&before=` | viewer | — | `{"events": [{"id", "uid", "actor_id", "kind", "detail", "at"}]}`, newest first. Kinds: `tracked`, `untracked`, `moved_in`, `status` (detail `old>new`), `note`, `todo_done` (detail: its text), `joined`, `left`, `removed`, `role`, `owner` (detail: the member concerned) |
+| `GET /api/invites/{token}` | signed in | — | `{"workspace_id", "workspace_name", "role", "invited_by", "expires_at", "member"}` |
+| `POST /api/invites/{token}/accept` | signed in | — | `WorkspaceOut`; 404 `this invite link is unknown, used up, expired or revoked`. Invite tokens in paths are redacted from logs. |
+
+A listing you added by hand becomes visible to a workspace's members while
+their board has it (moved there); nobody can put it on another board. The
+`feed_workspaces` preference (`yes`/`no`, default yes) says whether your
+calendar feed includes your workspaces' boards.
+
 ## Saved searches and preferences (signed in)
 | Method & path | Body | Response |
 |---|---|---|

@@ -6,6 +6,7 @@ import { STATUS_LABEL, statusLabel } from "@/lib/labels";
 import { endOfDayIso, formatDateTime, formatShort, relative, urgency } from "@/lib/time";
 import { IconPlus, IconTrash, IconX } from "./icons";
 import { Approx, InlineError, SectionTitle, StatusChip, cx } from "./ui";
+import { BoardActivity, MoveToWorkspace, TodoAssignee, WorkspaceNotes } from "./Workspaces";
 
 type Mutate = (fn: () => Promise<TrackedOut>) => Promise<boolean>;
 
@@ -71,14 +72,14 @@ export function TrackingPanel({
     await fn();
   };
 
-  const notes = parseNotes(t.notes || "");
+  const notes = t.workspace_id ? [] : parseNotes(t.notes || ""); // a workspace's: WorkspaceNotes, with authors
   const open = t.checklist.filter((c) => !c.done).length;
 
   return (
     <div className="card overflow-hidden" aria-busy={busy}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-sunken/60 px-5 py-4">
         <div>
-          <h2 className="text-sm font-semibold">Your tracking</h2>
+          <h2 className="text-sm font-semibold">{t.workspace_id ? "The workspace's tracking" : "Your tracking"}</h2>
           <p className="text-xs text-muted">Tracked since {formatShort(t.added_at, tz, now)}</p>
         </div>
         <button
@@ -99,6 +100,7 @@ export function TrackingPanel({
         >
           Untrack
         </button>
+        <MoveToWorkspace uid={t.uid} title={t.hackathon?.title ?? t.uid} onMoved={onUntracked} />
       </div>
 
       {err ? (
@@ -176,6 +178,7 @@ export function TrackingPanel({
                   />
                   <label htmlFor={`todo-${c.id}`} className="min-w-0 flex-1 cursor-pointer text-sm">
                     <span className={cx("block break-words", c.done && "text-faint line-through")}>{c.text}</span>
+                    <TodoAssignee t={t} item={c} onChange={onChange} />
                     {c.due_at && (
                       <span
                         className={cx(
@@ -305,6 +308,7 @@ export function TrackingPanel({
       </Block>
 
       <Block title="Notes">
+        <WorkspaceNotes t={t} tz={tz} />
         {notes.length > 0 && (
           <ol className="mb-3 space-y-2.5">
             {notes.map((n, i) => (
@@ -368,6 +372,7 @@ export function TrackingPanel({
           ))}
         </ol>
       </Block>
+      {t.workspace_id ? <BoardActivity uid={t.uid} tz={tz} /> : null}
     </div>
   );
 }

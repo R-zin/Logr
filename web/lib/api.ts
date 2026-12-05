@@ -213,6 +213,8 @@ export interface ChecklistItem {
   text: string;
   done: boolean;
   due_at: string | null;
+  /** Phase 9.2: the member it's for, on a workspace's board. */
+  assignee_id?: string | null;
 }
 
 export interface StatusChange {
@@ -234,6 +236,10 @@ export interface TrackedOut {
   next_action: Deadline | null;
   history: StatusChange[];
   hackathon: ListingOut | null;
+  /** Phase 9.2: the workspace whose board this is (null: your own). */
+  workspace_id?: number | null;
+  /** Phase 9.2: the notes one by one, with who wrote each. */
+  note_entries?: NoteEntry[];
 }
 
 export interface HackathonDetail extends ListingOut {
@@ -293,7 +299,9 @@ export type PrefKey =
   | "profile_country"
   | "profile_age"
   | "skills"
-  | "discover_seen_at";
+  | "discover_seen_at"
+  // Phase 9.2: "no" leaves your workspaces out of your calendar feed
+  | "feed_workspaces";
 /** GET /api/prefs. Secret keys (the Discord webhook) come back masked. */
 export type Prefs = Record<string, { value: string | null; description: string }>;
 
@@ -451,7 +459,7 @@ export async function request<T>(method: string, path: string, opts: { query?: Q
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   let res: Response;
   try {
-    res = await fetch(`/api${path}${buildQuery(opts.query)}`, {
+    res = await fetch(`/api${path}${buildQuery(withWorkspace(method, path, opts.query))}`, {
       method,
       headers,
       credentials: "same-origin",
@@ -612,3 +620,165 @@ export const contributions = {
   reject: (id: number, reason: string) => request<AdminSuggestion>("POST", `/admin/suggestions/${id}/reject`, { body: { reason } }),
   takeDown: (uid: string, reason: string) => request<void>("POST", `/admin/hackathons/${enc(uid)}/take-down`, { body: { reason } }),
 };
+
+// --- shared workspaces (Phase 9.2) --------------------------------------------
+
+/** Session storage key of the board the dashboard shows (a workspace id). */
+export const WORKSPACE_KEY = "logr_ws";
+
+/** The workspace picked in the switcher, or null for your own board. */
+export function currentWorkspaceId(): number | null {
+  try {
+    const v = Number(sessionStorage.getItem(WORKSPACE_KEY));
+    return Number.isInteger(v) && v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCurrentWorkspaceId(id: number | null) {
+  try {
+    if (id) sessionStorage.setItem(WORKSPACE_KEY, String(id));
+    else sessionStorage.removeItem(WORKSPACE_KEY);
+  } catch {
+    /* private mode: the choice lasts this page */
+  }
+}
+
+/** Tracking requests, and reading listings and the calendar, go to the
+ * picked workspace's board (`?workspace_id=`); everything else is per user. */
+function withWorkspace(method: string, path: string, query?: Query): Query | undefined {
+  const id = currentWorkspaceId();
+  if (!id || (query && "workspace_id" in query)) return query;
+  const read = method === "GET" && (path === "/hackathons" || path.startsWith("/hackathons/") || path === "/calendar");
+  if (!read && !path.startsWith("/tracked")) return query;
+  return { ...query, workspace_id: id };
+}
+
+export type WorkspaceRole = "owner" | "editor" | "viewer";
+export type MemberRole = "editor" | "viewer";
+
+export interface NoteEntry {
+  id: number;
+  text: string;
+  created_at: string;
+  edited_at: string | null;
+  /** null on your own board (they're all yours) */
+  author_id: string | null;
+}
+
+export interface Workspace {
+  id: number;
+  name: string;
+  /** Yours */
+  role: WorkspaceRole;
+  members: number;
+  created_at: string;
+}
+
+export interface Workspaces {
+  /** false: this server has workspaces off */
+  enabled: boolean;
+  workspaces: Workspace[];
+}
+
+/** A member's public profile: never an email address. */
+export interface Member {
+  user_id: string;
+  role: WorkspaceRole;
+  joined_at: string;
+  /** A GitHub user name; null for Google accounts. */
+  login: string | null;
+  name: string | null;
+  avatar_url: string | null;
+}
+
+export type WsInviteStatus = "open" | "used" | "expired" | "revoked";
+
+export interface WsInvite {
+  id: number;
+  role: MemberRole;
+  created_by: string;
+  created_at: string;
+  expires_at: string | null;
+  /** null: anyone with the link */
+  max_uses: number | null;
+  uses: number;
+  /** The address an email invite went to, until it's used, revoked or expired. */
+  email: string | null;
+  status: WsInviteStatus;
+}
+
+export interface WsInviteCreated {
+  invite: WsInvite;
+  /** Shown once: the server keeps only its hash. */
+  token: string;
+  url: string;
+  emailed: boolean;
+}
+
+export interface InvitePreview {
+  workspace_id: number;
+  workspace_name: string;
+  role: MemberRole;
+  invited_by: string;
+  expires_at: string | null;
+  /** You're in it already. */
+  member: boolean;
+}
+
+export type WsEventKind =
+  | "tracked"
+  | "untracked"
+  | "status"
+  | "note"
+  | "todo_done"
+  | "joined"
+  | "left"
+  | "removed"
+  | "role"
+  | "owner"
+  | "moved_in"
+  | string;
+
+export interface WsEvent {
+  id: number;
+  uid: string | null;
+  actor_id: string;
+  kind: WsEventKind;
+  detail: string | null;
+  at: string;
+}
+
+const wsPath = (id: number) => `/workspaces/${id}`;
+const noScope = { workspace_id: undefined };
+
+export const workspacesApi = {
+  list: () => request<Workspaces>("GET", "/workspaces"),
+  create: (name: string) => request<Workspace>("POST", "/workspaces", { body: { name } }),
+  get: (id: number) => request<Workspace>("GET", wsPath(id)),
+  rename: (id: number, name: string) => request<Workspace>("PATCH", wsPath(id), { body: { name } }),
+  remove: (id: number) => request<void>("DELETE", wsPath(id)),
+  members: (id: number) => request<{ members: Member[] }>("GET", `${wsPath(id)}/members`),
+  setRole: (id: number, userId: string, role: MemberRole) =>
+    request<Member>("PATCH", `${wsPath(id)}/members/${enc(userId)}`, { body: { role } }),
+  removeMember: (id: number, userId: string) => request<void>("DELETE", `${wsPath(id)}/members/${enc(userId)}`),
+  leave: (id: number) => request<void>("POST", `${wsPath(id)}/leave`),
+  transfer: (id: number, userId: string) => request<Workspace>("POST", `${wsPath(id)}/transfer`, { body: { user_id: userId } }),
+  invites: (id: number) => request<{ invites: WsInvite[] }>("GET", `${wsPath(id)}/invites`),
+  invite: (id: number, body: { role: MemberRole; max_uses: number | null; email?: string }) =>
+    request<WsInviteCreated>("POST", `${wsPath(id)}/invites`, { body }),
+  revokeInvite: (id: number, inviteId: number) => request<void>("DELETE", `${wsPath(id)}/invites/${inviteId}`),
+  /** From your own board onto the workspace's, with its notes, to-dos and history. */
+  move: (id: number, uid: string) => request<TrackedOut>("POST", `${wsPath(id)}/move`, { body: { uid } }),
+  events: (id: number, q: { uid?: string; limit?: number; before?: number } = {}) =>
+    request<{ events: WsEvent[] }>("GET", `${wsPath(id)}/events`, { query: q }),
+  preview: (token: string) => request<InvitePreview>("GET", `/invites/${enc(token)}`),
+  accept: (token: string) => request<Workspace>("POST", `/invites/${enc(token)}/accept`),
+  /** Assign a to-do on the current board (null: nobody). */
+  assign: (uid: string, itemId: number, assigneeId: string | null) =>
+    request<TrackedOut>("PUT", `/tracked/${enc(uid)}/todos/${itemId}/assignee`, { body: { assignee_id: assigneeId } }),
+  /** Your own board, whichever workspace is picked. */
+  myBoard: () => request<TrackedOut[]>("GET", "/tracked", { query: noScope }),
+};
+

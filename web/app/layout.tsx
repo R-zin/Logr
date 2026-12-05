@@ -4,6 +4,7 @@ import { Footer } from "@/components/Footer";
 import { LoginNotice } from "@/components/LoginNotice";
 import { Nav } from "@/components/Nav";
 import { SessionProvider } from "@/lib/session";
+import { WorkspaceProvider } from "@/lib/workspace";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -28,11 +29,14 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           Skip to content
         </a>
         <SessionProvider>
-          <Nav />
-          <main id="main" className="mx-auto w-full max-w-7xl px-4 pb-24 pt-6 sm:px-6 sm:pt-10">
-            <LoginNotice />
-            {children}
-          </main>
+          {/* Phase 9.2: which board (yours or a workspace's) the pages show */}
+          <WorkspaceProvider>
+            <Nav />
+            <main id="main" className="mx-auto w-full max-w-7xl px-4 pb-24 pt-6 sm:px-6 sm:pt-10">
+              <LoginNotice />
+              {children}
+            </main>
+          </WorkspaceProvider>
         </SessionProvider>
         <Footer />
       </body>

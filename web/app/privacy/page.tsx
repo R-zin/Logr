@@ -245,6 +245,11 @@ export default function PrivacyPage() {
             If you open an invite link, the invite code is kept in your browser&apos;s session storage until you sign in
             or close the tab.
           </li>
+          <li>
+            If you open a workspace invite link, its code is kept in your browser&apos;s session storage until you join
+            or close the tab; it is in the part of the address after <code>#</code>, which browsers don&apos;t send to
+            the server. Which board you picked (yours or a workspace&apos;s) is kept there too, until you close the tab.
+          </li>
         </ul>
         <p>
           There are no analytics, advertising or third-party cookies. These cookies are strictly necessary for signing

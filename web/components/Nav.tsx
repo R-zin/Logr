@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { IconMenu, IconX } from "./icons";
 import { SignInButtons, cx } from "./ui";
+import { WorkspaceSwitcher } from "./Workspaces";
 
 const LINKS = [
   { href: "/", label: "Discover" },
@@ -143,6 +144,7 @@ function NavInner() {
           })}
         </ul>
         <div className="ml-auto flex items-center gap-2">
+          <WorkspaceSwitcher />
           <Suspense fallback={null}>
             <UserMenu />
           </Suspense>

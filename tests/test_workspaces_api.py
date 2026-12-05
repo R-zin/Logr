@@ -409,7 +409,7 @@ def test_a_listing_added_by_hand_is_shared_with_the_workspace_only(world):
 # --- performance and logs ------------------------------------------------------------------------------
 
 
-def test_a_workspace_board_with_50_tracked_stays_within_its_statement_budget(world, monkeypatch):
+def test_a_workspace_board_with_50_tracked_runs_at_most_10_statements(world, monkeypatch):
     c = world
     wid = make_team(c, bob="editor")
     s = Store(c["_db"])
@@ -433,8 +433,8 @@ def test_a_workspace_board_with_50_tracked_stays_within_its_statement_budget(wor
     monkeypatch.setattr(sqlite3, "connect", connect)
     board = ok(c["bob"].get("/api/tracked", params=ws(wid)))
     assert len(board) == 50 and all(t["note_entries"][0]["author_id"] == USERS["bob"] for t in board)
-    # the personal budget (10) plus one: the membership check
-    assert len(log) <= 11, "\n".join(log)
+    # the personal budget (10) holds: the membership check is one statement, the tracker's own schema check none
+    assert len(log) <= 10, "\n".join(log)
     assert sum("FROM workspace_members" in q for q in log) == 1
 
 

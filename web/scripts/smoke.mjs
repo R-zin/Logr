@@ -107,6 +107,9 @@ const legal = async (t, words) => {
 await check("privacy policy", "/privacy/", (t) => legal(t, /What Logr stores about you[\s\S]*logr_session[\s\S]*opt-in/));
 await check("terms of use", "/terms/", (t) => legal(t, /Always check the deadline/));
 await check("contact and takedown", "/contact/", (t) => legal(t, /If you run a site Logr lists hackathons from/));
+// Phase 9.2: shared workspaces are off in local mode, and say so; a join link without its token
+await check("workspaces", "/workspace/", (t) => /Workspaces are off on this server/.test(t));
+await check("join a workspace", "/join/", (t) => /This invite link doesn't work/.test(t));
 const first = await (await fetch(B + "/api/hackathons?limit=1&no_prefs=1")).json();
 if (first.items?.length) {
   await check("detail", "/hackathon/?uid=" + encodeURIComponent(first.items[0].uid), (t) => t.includes(first.items[0].title));
