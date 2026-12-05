@@ -57,9 +57,8 @@ async function setUser(hash) {
   for (const name of await caches.keys()) {
     if (name.startsWith(DATA_PREFIX) && name !== keep) await caches.delete(name);
   }
-  const meta = await caches.open(META);
-  if (hash) await meta.put(USER_KEY, new Response(hash));
-  else await meta.delete(USER_KEY);
+  if (hash) await (await caches.open(META)).put(USER_KEY, new Response(hash));
+  else await caches.delete(META); // signed out: no record of who it was, not even an empty one
 }
 
 async function onMe(request) {

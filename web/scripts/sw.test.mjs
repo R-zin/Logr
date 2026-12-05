@@ -213,6 +213,11 @@ test("signing out deletes every copy", async () => {
   server(w, null); // /api/me now says nobody is signed in
   await w.dispatch("/api/me");
   assert.deepEqual(await dataCaches(w), []);
+  // nothing of the user's is left, not even an empty record of who it was
+  // (the browser test checks every logr-tracked-/logr-meta- cache is gone)
+  assert.deepEqual((await w.caches.keys()).filter((k) => k.startsWith("logr-meta-")), []);
+  await w.dispatch("/api/me"); // and a page loaded signed out doesn't make one
+  assert.deepEqual((await w.caches.keys()).filter((k) => k.startsWith("logr-meta-")), []);
   offline(w);
   assert.equal((await w.dispatch("/api/tracked")).response, "network error");
 });
