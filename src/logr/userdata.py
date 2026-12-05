@@ -13,7 +13,8 @@ Rows are the table's columns minus whose they are (``user_id``, ``scope_id``,
 a note's ``author_id``, a to-do's ``assignee_id``: the importer's), the
 autoincrement ``id`` and bookkeeping (``_NOT_EXPORTED``); row order is kept, so
 history, checklists and notes import in order. Only the user's own board is
-exported, not the workspaces they're in. Not exported: the calendar-feed token
+exported, not the workspaces they're in (``workspaces`` lists the user's
+memberships, with what they muted there, to read). Not exported: the calendar-feed token
 (a credential; import issues none, the user makes a new one) and notification
 bookkeeping (``notify_*``: state, not the user's data).
 
@@ -133,11 +134,18 @@ def export_user(db: sqlite3.Connection, user_id: str) -> dict[str, Any]:
 
 
 def _memberships(db: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:
-    """The workspaces the user is in (Phase 9.2), for them to read; not
-    imported: a membership comes from an invite on that server."""
-    return [{"name": name, "role": role, "joined_at": at} for name, role, at in db.execute(
-        "SELECT w.name, m.role, m.joined_at FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id"
-        " WHERE m.user_id = ? ORDER BY m.joined_at, w.id", (user_id,))]
+    """The workspaces the user is in (Phase 9.2), with the hackathons they muted
+    on each board (9.3: a mute is theirs, not the workspace's), for them to
+    read; not imported: a membership comes from an invite on that server."""
+    muted: dict[str, list[str]] = {}
+    for scope_id, uid in db.execute("SELECT scope_id, uid FROM tracked_mutes WHERE user_id = ? AND scope_id != ?"
+                                    " ORDER BY scope_id, uid", (user_id, Scope.user(user_id).key)):
+        muted.setdefault(scope_id, []).append(uid)
+    return [{"name": name, "role": role, "joined_at": at, "muted": muted.get(Scope.workspace(wid).key, [])}
+            for wid, name, role, at in db.execute(
+                "SELECT w.id, w.name, m.role, m.joined_at FROM workspace_members m"
+                " JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = ? ORDER BY m.joined_at, w.id",
+                (user_id,))]
 
 
 def _own_listings(db: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:

@@ -488,3 +488,24 @@ test("Stats, the portfolio and your mute are the picked board's too (Phase 9.5 a
     assert.deepEqual(asked.slice(-2), ["/api/tracked/devpost%3Ax/mute?workspace_id=5", "/api/tracked/devpost%3Ax/mute"]);
   });
 });
+
+test("the copies of workspace boards you're no longer in go when your workspaces load", async () => {
+  const storage = new FakeCacheStorage({ fetch: async () => { throw new TypeError("offline"); } });
+  const kept = await storage.open("logr-tracked-v1-abc");
+  for (const q of ["", "?workspace_id=5", "?workspace_id=6", "?archived=true&workspace_id=6"]) {
+    await kept.put(`${ORIGIN}/api/tracked${q}`, json([{ uid: "devpost:x" }]));
+  }
+  const shell = await storage.open("logr-shell-v2");
+  await shell.put(`${ORIGIN}/mine/?workspace_id=6`, new Response("the page"));
+  const saved = globalThis.caches;
+  globalThis.caches = storage;
+  try {
+    const { forgetOtherBoards } = await pageLib();
+    await forgetOtherBoards([5]); // removed from 6
+  } finally {
+    if (saved === undefined) delete globalThis.caches;
+    else globalThis.caches = saved;
+  }
+  assert.deepEqual((await kept.keys()).map((r) => r.url), [`${ORIGIN}/api/tracked`, `${ORIGIN}/api/tracked?workspace_id=5`]);
+  assert.equal((await shell.keys()).length, 1, "the dashboard's own files stay");
+});

@@ -22,6 +22,27 @@ export async function clearOfflineData(): Promise<void> {
   }
 }
 
+/** Delete the kept copies of workspace boards other than `ids` (your
+ *  workspaces, as the server just listed them). The worker deletes a board's
+ *  copy when the server refuses that board, but once you have left a
+ *  workspace, were removed or it was deleted, the dashboard stops asking for
+ *  it (lib/api.ts falls back to your own board): its copy goes here instead. */
+export async function forgetOtherBoards(ids: number[]): Promise<void> {
+  if (typeof caches === "undefined") return;
+  try {
+    for (const name of await caches.keys()) {
+      if (!name.startsWith("logr-tracked-")) continue;
+      const cache = await caches.open(name);
+      for (const req of await cache.keys()) {
+        const ws = Number(new URL(req.url).searchParams.get("workspace_id"));
+        if (ws && !ids.includes(ws)) await cache.delete(req);
+      }
+    }
+  } catch {
+    /* storage unavailable (private mode): nothing was kept */
+  }
+}
+
 /** GET /api/tracked, saying whether the answer is the offline copy: `savedAt`
  *  is when that copy was saved, null for a live answer. The board is the one
  *  picked in the switcher, as for every other tracking request (Phase 9.2):

@@ -233,3 +233,21 @@ def test_the_footer_links_all_three_and_sign_in_mentions_them():
 def test_workspaces_are_described(privacy):
     for words in WORKSPACE_WORDS:
         assert words in privacy, words
+
+
+def test_the_four_parts_of_phase_9_together_are_described(privacy):
+    # A workspace's trash and archive (9.2 with 9.4), mutes per board in the
+    # download (9.3), the offline copy per board (9.5): what the merged code does.
+    from logr import userdata
+    from logr.workspaces import EventKind
+    assert {"restored", "deleted", "archived"} <= set(EventKind.__args__)
+    assert "muted" in userdata._memberships.__doc__
+    offline_ts = (WEB / "lib" / "offline.ts").read_text()
+    assert "withWorkspace" in offline_ts and "forgetOtherBoards" in (WEB / "lib" / "workspace.tsx").read_text()
+    for words in ("On a workspace's board, stopping moves it to the workspace's trash, which its members see and "
+                  "its editors can restore or empty",
+                  "moved a hackathon to the trash, restored, archived or deleted it",
+                  "your data download lists your workspaces and what you muted on each",
+                  "and of each workspace board you open on it (with what its members added)",
+                  "the copy of a workspace's board goes once you are no longer in that workspace"):
+        assert words in privacy, words

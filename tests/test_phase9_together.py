@@ -325,3 +325,83 @@ def test_emptying_a_workspaces_trash_clears_every_members_mute_of_it(store):
     assert gone.trash == 1
     assert not store.db.execute("SELECT 1 FROM tracked_mutes WHERE scope_id = ?", (scope.key,)).fetchall()
     assert not store.db.execute("SELECT 1 FROM tracked WHERE scope_id = ?", (scope.key,)).fetchall()
+
+
+# --- your data: download, deletion and the clean-up, across the four parts ---------------------------
+
+
+def test_the_download_has_your_mutes_on_workspace_boards_and_deletion_leaves_nothing_of_yours(store):
+    from logr import userdata
+    from logr.searches import Filter, SavedSearches
+
+    wid = team(store.db, bob="editor")
+    scope = Scope.workspace(wid)
+    board = Tracker(store.db, scope, actor_id=BOB)
+    board.track(UID)
+    board.track(SOLO)
+    board.append_note(UID, "bob's idea")
+    board.add_todo(UID, "bob's slides", assignee_id=BOB)
+    set_muted(store.db, BOB, scope, SOLO, True)  # 9.3 on 9.2's board
+    mine = Tracker(store.db, Scope.user(BOB))
+    mine.track(PAST, Status.WON)
+    mine.update(PAST, {"placement": "1st", "payout_status": "pending"})  # 9.4
+    mine.archive(PAST)
+    mine.track(UID)
+    mine.untrack(UID)  # 9.4: in his own trash
+    set_muted(store.db, BOB, Scope.user(BOB), PAST, True)
+    SavedSearches(store.db, BOB).save("ai", Filter(themes=["AI"]), alert="daily", now=T0)  # 9.1
+    Preferences(store.db, BOB).set("quiet_hours", "22:00-07:00")  # 9.3
+    Preferences(store.db, BOB).set("feed_workspaces", "no")  # 9.2
+
+    out = userdata.export_user(store.db, BOB)
+    assert out["workspaces"] == [{"name": "Team", "role": "editor", "joined_at": "2026-11-01T12:00:00Z",
+                                  "muted": [SOLO]}]
+    tracked = {t["uid"]: t for t in out["tables"]["tracked"]}
+    assert set(tracked) == {PAST, UID}  # his own board only, the trash too
+    assert tracked[UID]["deleted_at"] and tracked[PAST]["archived_at"] and tracked[PAST]["placement"] == "1st"
+    assert [m["uid"] for m in out["tables"]["tracked_mutes"]] == [PAST]
+    assert {p["key"] for p in out["tables"]["preferences"]} >= {"quiet_hours", "feed_workspaces"}
+    # importing brings back his own board (trash and archive as they were), not the workspace
+    got = userdata.import_user(store.db, out, CAROL)
+    assert got["tracked"] == 2 and got["tracked_mutes"] == 1
+    theirs = Tracker(store.db, Scope.user(CAROL))
+    assert [t.uid for t in theirs.trash()] == [UID] and [t.uid for t in theirs.all(include_archived=True)] == [PAST]
+    assert notify.is_muted(store.db, CAROL, Scope.user(CAROL), PAST)
+    assert not notify.is_muted(store.db, CAROL, scope, SOLO)  # a membership comes from an invite
+
+    userdata.delete_user(store.db, BOB)
+    for table, col in (("tracked_mutes", "user_id"), ("workspace_members", "user_id"), ("preferences", "user_id"),
+                       ("tracked_notes", "author_id"), ("tracked_checklist", "assignee_id"),
+                       ("workspace_events", "actor_id"), ("workspace_events", "detail")):
+        assert not store.db.execute(f"SELECT 1 FROM {table} WHERE {col} = ?", (BOB,)).fetchall(), (table, col)
+    left = Tracker(store.db, scope).get(UID)
+    assert left is not None and [n.author_id for n in left.note_entries] == ["(deleted)"]
+    assert [i.assignee_id for i in left.checklist] == [None]  # everyone's now
+
+
+def test_one_clean_up_runs_every_parts_pruning(store):
+    from logr.notify import Outbox
+
+    wid = team(store.db, bob="editor")
+    board = Tracker(store.db, Scope.workspace(wid), actor_id=BOB)
+    board.track(PAST, Status.WON)  # still on the board
+    board.track(UID)
+    board.untrack(UID)  # in the workspace's trash since T0
+    workspaces.create_invite(store.db, ALICE, wid, role=Role.VIEWER, email="carol@example.com")  # expires T0+7d
+    old = T0 - timedelta(days=retention.SENT_DAYS + 1)
+    outbox = Outbox(store.db)
+    for user in (ALICE, BOB):
+        for key in (f"payout:{PAST}", f"payout:{UID}", f"reminder:{UID}:x"):
+            outbox.mark_sent(user, key, "telegram", old)
+
+    def keys() -> set[tuple[str, str]]:
+        return {(u, k) for u, k in store.db.execute("SELECT user_id, key FROM notify_sent")}
+
+    first = retention.prune(store.db, T0 + timedelta(days=1))
+    assert (first.trash, first.invite_emails, first.notify_sent) == (0, 0, 2)  # only the old reminders go
+    second = retention.prune(store.db, T0 + timedelta(days=retention.TRASH_DAYS + 1))
+    assert (second.trash, second.invite_emails) == (1, 1)
+    assert store.db.execute("SELECT COUNT(*) FROM workspace_invites WHERE email IS NOT NULL").fetchone()[0] == 0
+    third = retention.prune(store.db, T0 + timedelta(days=retention.TRASH_DAYS + 2))
+    assert third.notify_sent == 2  # emptied from the trash: nothing left to guard
+    assert keys() == {(ALICE, f"payout:{PAST}"), (BOB, f"payout:{PAST}")}  # a board still tracks it

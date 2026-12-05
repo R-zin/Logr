@@ -7,6 +7,7 @@
 
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { currentWorkspaceId, setCurrentWorkspaceId, workspacesApi, type Member, type Workspace } from "./api";
+import { forgetOtherBoards } from "./offline";
 import { useSession } from "./session";
 
 interface WorkspaceValue {
@@ -47,6 +48,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const r = await workspacesApi.list();
       setEnabled(r.enabled);
       setList(r.workspaces);
+      void forgetOtherBoards(r.workspaces.map((w) => w.id)); // Phase 9.5: no offline copy of a board you left
       const id = currentWorkspaceId();
       if (id && !r.workspaces.some((w) => w.id === id)) select(null); // removed, left or deleted
       else setCurrentId(id);

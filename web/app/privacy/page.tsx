@@ -90,8 +90,9 @@ export default function PrivacyPage() {
             you delete your account or stop tracking that hackathon: stopping moves it to the trash, where you can restore
             it for <Period k="trash_days" />; after that it is deleted with its notes, team and to-dos at the next
             clean-up. Archiving a hackathon only takes it out of your lists, reminders and calendar feed; nothing is
-            deleted. Only add teammates&apos; names they are happy for you to keep; only you can see them, or on a
-            workspace&apos;s board its members.
+            deleted. On a workspace&apos;s board, stopping moves it to the workspace&apos;s trash, which its members
+            see and its editors can restore or empty. Only add teammates&apos; names they are happy for you to keep; only
+            you can see them, or on a workspace&apos;s board its members.
           </li>
           <li>
             <strong>Workspaces you join.</strong> If you are a member of a shared workspace: your membership and role,
@@ -100,8 +101,9 @@ export default function PrivacyPage() {
             only your display name and picture). What you add to a workspace&apos;s hackathons (status, notes with you as
             their author, teammates&apos; names, to-dos and whom each is assigned to) belongs to the workspace, and its
             other members see it; so does a hackathon you added by hand once it is on the workspace&apos;s board. The
-            workspace keeps an activity log of who changed a status, added a note or completed a to-do, and who joined,
-            left or was removed, for as long as the workspace exists. An invite keeps a fingerprint (hash) of its link,
+            workspace keeps an activity log of who changed a status, added a note or completed a to-do, moved a hackathon
+            to the trash, restored, archived or deleted it, and who joined, left or was removed, for as long as the
+            workspace exists; your data download lists your workspaces and what you muted on each. An invite keeps a fingerprint (hash) of its link,
             never the link itself; an invite sent by email keeps the address it went to until it is used or revoked, or
             until the clean-up after it expires, and the email shows the inviter&apos;s display name, never their
             address. Your calendar feed includes your workspaces&apos; hackathons unless you turn that off in Settings.
@@ -272,9 +274,10 @@ export default function PrivacyPage() {
             <strong>The offline copy.</strong> Where your browser allows it, the dashboard installs a service worker, so
             it opens without a connection and you can install it as an app. It keeps the dashboard&apos;s own files and,
             once you are signed in, a copy of your &ldquo;My hackathons&rdquo; list (the hackathons you track, with your
-            notes, teammates and to-dos, as it last loaded) in this browser&apos;s storage, to show when you are offline.
-            It stays in this browser and is never sent anywhere; it is replaced each time your list loads, and only ever
-            shown to the account it belongs to. It is deleted when you sign out, sign out everywhere or delete your
+            notes, teammates and to-dos, as it last loaded), and of each workspace board you open on it (with what its
+            members added), in this browser&apos;s storage, to show when you are offline. It stays in this browser and
+            is never sent anywhere; it is replaced each time your list loads, and only ever shown to the account it
+            belongs to; the copy of a workspace&apos;s board goes once you are no longer in that workspace. It is deleted when you sign out, sign out everywhere or delete your
             account here, and also when someone else signs in on this browser or the server says your session has ended.
             Nothing else from your account is kept this way. To remove it yourself at any time, sign out, or clear this
             site&apos;s data in your browser&apos;s settings.

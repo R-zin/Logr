@@ -602,7 +602,8 @@ def test_deleting_an_account_scrubs_it_from_the_activity_log(store):
 def test_an_export_lists_your_memberships_for_you_to_read(store):
     wid = team(store.db, bob="viewer")
     out = userdata.export_user(store.db, BOB)
-    assert out["workspaces"] == [{"name": "Team", "role": "viewer", "joined_at": "2026-11-01T12:00:00Z"}]
+    assert out["workspaces"] == [{"name": "Team", "role": "viewer", "joined_at": "2026-11-01T12:00:00Z",
+                                  "muted": []}]
     assert wid  # and importing ignores it: memberships come from invites
     assert userdata.import_user(store.db, out, "github:77")["tracked"] == 0
 
