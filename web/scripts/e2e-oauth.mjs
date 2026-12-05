@@ -214,6 +214,116 @@ await admin.getByRole("button", { name: "Sign out everywhere" }).click();
 await admin.waitForURL(B + "/");
 expect((await admin.evaluate(() => fetch("/api/me").then((r) => r.json()))).user === null, "sign out everywhere");
 
+// ===== Phase 9.5 (p9d): the installable app, "My hackathons" offline, Stats ==========
+// One browser profile that Ada and then the admin sign in on. Network errors are
+// expected while it's offline, so this part keeps its own list of problems.
+{
+  const { checkInstallable } = await import("./pwa-check.mjs");
+  const installable = await checkInstallable(B);
+  expect(installable.length === 0, `installable: ${installable.join("; ") || "manifest, icons, /sw.js, CSPs"}`);
+
+  // The admin lets Ada back in (step 5 disabled her).
+  const boss = await as("admin", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15");
+  await boss.goto(B + "/?no_prefs=1");
+  await signIn(boss);
+  const enabled = await boss.evaluate(() => fetch("/api/admin/users/github%3A7/enable", { method: "POST", headers: { "X-Requested-With": "logr" } }).then((r) => r.status));
+  expect(enabled === 200, "the admin enables Ada again");
+
+  const ctx = await browser.newContext({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36" });
+  await ctx.addCookies([{ name: "fake_who", value: "ada", url: B }]);
+  await ctx.route((url) => !url.href.startsWith(B), (route) => { problems.push("external request: " + route.request().url()); route.abort(); });
+  let offlineNow = false;
+  const setOffline = async (on) => { offlineNow = on; await ctx.setOffline(on); };
+  const pwa = await ctx.newPage();
+  pwa.setDefaultTimeout(10_000);
+  pwa.on("console", (m) => m.type() === "error" && !offlineNow && problems.push(`pwa: console: ${m.text()}`));
+  pwa.on("response", (r) => r.url().includes("/api/") && r.status() >= 500 && problems.push(`pwa: HTTP ${r.status()} ${r.url()}`));
+  pwa.on("dialog", (d) => d.accept());
+  const caches = () => pwa.evaluate(() => caches.keys());
+  const userCaches = async () => (await caches()).filter((k) => k.startsWith("logr-tracked-") || k.startsWith("logr-meta-"));
+  const track = (uid) => pwa.evaluate((u) => fetch("/api/tracked", { method: "POST", headers: { "X-Requested-With": "logr", "Content-Type": "application/json" }, body: JSON.stringify({ uid: u, status: "registered" }) }).then((r) => r.status), uid);
+  const kept = (title) => pwa.waitForFunction(async () => {
+    for (const name of await caches.keys()) {
+      if (!name.startsWith("logr-tracked-v1-")) continue;
+      const r = await (await caches.open(name)).match("/api/tracked");
+      if (r) return await r.text();
+    }
+    return false;
+  }, null, { polling: 250, timeout: 10_000 }).then((h) => h.jsonValue()).then((t) => t.includes(title), () => false);
+
+  await pwa.goto(B + "/?no_prefs=1");
+  await signIn(pwa);
+  const manifestHref = await pwa.locator('link[rel="manifest"]').getAttribute("href");
+  const manifest = await getJson(pwa, manifestHref);
+  expect(manifestHref === "/manifest.webmanifest" && manifest.display === "standalone" && manifest.start_url === "/mine/", "the page links the manifest");
+  const reg = await pwa.evaluate(() => navigator.serviceWorker.ready.then((r) => ({ scope: r.scope, script: r.active?.scriptURL })));
+  expect(reg.scope === B + "/" && reg.script === B + "/sw.js", `the service worker is registered and active (${reg.script})`);
+  expect(ctx.serviceWorkers().some((w) => w.url() === B + "/sw.js"), "Chromium runs it");
+  const [mineH, theirsH] = (await getJson(pwa, "/api/hackathons?limit=2&no_prefs=1")).items;
+  expect((await track(mineH.uid)) === 201, `Ada tracks ${mineH.title}`);
+
+  // Online: the list loads through the worker, which keeps Ada's copy.
+  await pwa.goto(B + "/mine/");
+  await pwa.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await until(pwa, new RegExp(mineH.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  expect(await kept(mineH.title), "the worker kept Ada's list");
+  expect(!/Offline/.test(await main(pwa)), "online: no offline banner");
+
+  // Offline: My hackathons opens and shows the kept list, saying so.
+  await setOffline(true);
+  await pwa.reload();
+  await until(pwa, /Offline — last updated/);
+  let text = await main(pwa);
+  expect(/Offline — last updated/.test(text) && text.includes(mineH.title), "offline: My hackathons shows Ada's list with the offline banner");
+  expect(await pwa.evaluate(() => navigator.onLine === false), "the browser really is offline");
+  await setOffline(false);
+
+  // Stats, online, in the nav.
+  await pwa.goto(B + "/mine/");
+  await pwa.getByRole("link", { name: "Stats" }).first().click();
+  await until(pwa, /Month by month/);
+  text = await main(pwa);
+  expect(/Stats/.test(text) && /Month by month/.test(text) && /Sources you enter most/.test(text), "the Stats page shows Ada's record");
+  const tables = await pwa.locator("main table caption").allInnerTexts();
+  expect(tables.some((c) => /each month/.test(c)), "its chart is a table with a caption");
+
+  // The admin signs in on the same browser without Ada signing out: her copy goes.
+  await ctx.addCookies([{ name: "fake_who", value: "admin", url: B }]);
+  await pwa.goto(B + "/api/auth/github/login?next=%2Fmine%2F");
+  await pwa.waitForURL(B + "/mine/");
+  await pwa.waitForLoadState("networkidle");
+  expect((await getJson(pwa, "/api/me")).user?.id === "github:42", "the admin is signed in on Ada's browser");
+  expect((await track(theirsH.uid)) === 201, `the admin tracks ${theirsH.title}`);
+  await pwa.reload();
+  await until(pwa, new RegExp(theirsH.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  expect(await kept(theirsH.title), "the worker kept the admin's list");
+  const copies = await userCaches();
+  expect(copies.filter((k) => k.startsWith("logr-tracked-")).length === 1, `one user's copy only (${copies.join(", ")})`);
+  await setOffline(true);
+  await pwa.reload();
+  await until(pwa, /Offline — last updated/);
+  text = await main(pwa);
+  expect(text.includes(theirsH.title) && !text.includes(mineH.title), "offline: the admin sees his list, never Ada's");
+  await setOffline(false);
+
+  // Signing out deletes the copy at once; offline there's nothing to show.
+  await pwa.goto(B + "/mine/");
+  await pwa.waitForLoadState("networkidle");
+  await pwa.getByRole("button", { name: /Account menu/ }).click();
+  await pwa.getByRole("menuitem", { name: "Sign out" }).click();
+  await pwa.waitForURL(B + "/");
+  expect((await userCaches()).length === 0, "signing out deleted the offline copy");
+  expect((await caches()).some((k) => k.startsWith("logr-shell-")), "the dashboard's own files stay");
+  await setOffline(true);
+  await pwa.goto(B + "/mine/").catch(() => {});
+  await pwa.waitForLoadState("domcontentloaded");
+  await until(pwa, /Can't reach|no copy/);
+  text = await main(pwa);
+  expect(!text.includes(theirsH.title) && !text.includes(mineH.title) && /no copy of your list/.test(text), "offline after signing out: no list, the page says why");
+  await setOffline(false);
+  await ctx.close();
+}
+
 await browser.close();
 if (problems.length) { console.log("problems:\n  " + [...new Set(problems)].join("\n  ")); process.exitCode = 1; }
 console.log(process.exitCode ? "FAILED" : "all good");

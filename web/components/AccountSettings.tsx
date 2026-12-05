@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, type SessionInfo } from "@/lib/api";
+import { clearOfflineData } from "@/lib/offline";
 import { useNow, useSession } from "@/lib/session";
 import { formatShort, relative } from "@/lib/time";
 import { InlineError, PageSection, Skeleton } from "./ui";
@@ -68,6 +69,7 @@ function Sessions() {
     setBusy("all");
     try {
       await api.logoutEverywhere();
+      await clearOfflineData();
       window.location.href = "/";
     } catch (e) {
       setError(e);
@@ -124,6 +126,7 @@ function DeleteAccount({ login }: { login: string }) {
     setError(null);
     try {
       await api.deleteAccount();
+      await clearOfflineData();
       window.location.href = "/";
     } catch (e) {
       setError(e);

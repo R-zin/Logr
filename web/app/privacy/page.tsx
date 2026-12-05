@@ -234,6 +234,17 @@ export default function PrivacyPage() {
             If you open an invite link, the invite code is kept in your browser&apos;s session storage until you sign in
             or close the tab.
           </li>
+          <li>
+            <strong>The offline copy.</strong> Where your browser allows it, the dashboard installs a service worker, so
+            it opens without a connection and you can install it as an app. It keeps the dashboard&apos;s own files and,
+            once you are signed in, a copy of your &ldquo;My hackathons&rdquo; list (the hackathons you track, with your
+            notes, teammates and to-dos, as it last loaded) in this browser&apos;s storage, to show when you are offline.
+            It stays in this browser and is never sent anywhere; it is replaced each time your list loads, and only ever
+            shown to the account it belongs to. It is deleted when you sign out, sign out everywhere or delete your
+            account here, and also when someone else signs in on this browser or the server says your session has ended.
+            Nothing else from your account is kept this way. To remove it yourself at any time, sign out, or clear this
+            site&apos;s data in your browser&apos;s settings.
+          </li>
         </ul>
         <p>
           There are no analytics, advertising or third-party cookies. These cookies are strictly necessary for signing

@@ -111,6 +111,27 @@ Two modes, chosen by `LOGR_AUTH`:
 
 Any of these on a uid that isn't tracked returns 404.
 
+## Stats (Phase 9.5)
+`GET /api/stats?workspace_id=&months=12&tz=` (signed in): the record behind the Stats page and `logr stats`. Without `workspace_id` it counts your own board; with it, that workspace's board (any member; anyone else, or `LOGR_WORKSPACES=off`, gets 404). `months` is 1-60; `tz` defaults to your timezone preference, then UTC (an unknown zone is 400). Trashed rows aren't counted.
+
+```json
+{"scope": "user"|"workspace", "workspace_id": int|null, "tz": str, "total": int,
+ "by_status": [{"status", "count"}], "entered": int, "submitted": int, "finished": int,
+ "submission_rate": float|null, "wins": int,
+ "months": [{"month": "2026-11", "entered", "submitted", "finished"}],
+ "placements": [{"uid", "title"|null, "status", "placement"|null, "prize_won"|null,
+                 "payout_status": "pending"|"paid"|null, "results_at": "…Z"|null}],
+ "prizes": {"totals": [{"currency", "amount"}], "approx_usd": float|null, "unparsed": int,
+            "pending": int, "paid": int},
+ "sources": [{"name", "count"}], "themes": [{"name", "count"}]}
+```
+- **Entered** is registered or further (applied, registered, team formed, submitted, shortlisted, accepted, waitlisted, rejected, won, lost); **submitted** is submitted, shortlisted, won or lost; **finished** is won, lost, withdrawn or rejected. A withdrawn hackathon counts as entered or submitted if its history went through those statuses.
+- **Months** (oldest first, `months` of them ending this month in `tz`) date each hackathon by its first status change into that group, or its last update if the history doesn't say.
+- **Placements** are hackathons won or with a placement or prize recorded, newest results first. `title` is null when the listing is gone, or is a manual listing someone else owns.
+- **Prizes** add up `prize_won` by currency where it parses as an amount ("$1,500", "₹25,000"), with an approximate USD total; `unparsed` counts the rest ("Swag pack").
+- **Sources and themes** are those of the hackathons entered, top 10.
+- **Cost:** 7 SQL statements whatever the board's size (at most 8 for a workspace), tested in `tests/test_stats.py`.
+
 ## Saved searches and preferences (signed in)
 | Method & path | Body | Response |
 |---|---|---|
@@ -297,6 +318,7 @@ Every response carries these headers (`logr.api.security`): the API, the calenda
   - **Page not in the manifest:** that page allows no inline script either, with its own warning.
   - **Untrusted entries:** an entry that isn't a plain `sha256-…` hash is ignored.
   - **Inline styles:** a `<style>` element or a `style=""` attribute in a page is allowed by its hash too (attributes need `'unsafe-hashes'`), and the build prints a warning. A class is better: the dashboard has none today.
+- **The service worker (Phase 9.5):** dashboard pages also have `worker-src 'self'; manifest-src 'self'`, so they can load `/sw.js` and `/manifest.webmanifest` from this origin only. `/sw.js` itself is served with `default-src 'none'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` (a worker runs under its own script's policy and needs to fetch from this origin) and `Cache-Control: no-cache`, so browsers see a new build's worker at once. It keeps the dashboard's files and, for the signed-in user only, their `GET /api/tracked` answers, to show My hackathons offline (marked `X-Logr-Saved-At`); no other API answer is kept. See `web/sw/sw.js` and `web/README.md`.
 - **`/api/docs`:** Swagger UI's script and styles come from `https://cdn.jsdelivr.net`, plus that page's own inline script by hash. The page is served only in local mode, or when `LOGR_API_DOCS=on`.
 - **The smoke test:** `web/scripts/smoke.mjs` fails if a page arrives without its policy, or if the browser blocks anything on it.
 

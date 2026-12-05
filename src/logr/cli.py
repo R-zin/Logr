@@ -45,6 +45,7 @@ from logr import (
     notify,
     retention,
     scopes,
+    stats,
     userdata,
 )
 from logr.dedupe import Listing, group
@@ -1039,6 +1040,49 @@ def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
     return 0
 
 
+def _amount(x: float) -> str:
+    return f"{x:,.0f}" if x == int(x) else f"{x:,.2f}"
+
+
+def cmd_stats(args: argparse.Namespace, ctx: Ctx) -> int:
+    """The Stats page in the terminal (``logr.stats``): your own board."""
+    tz = ctx.tz
+    s = stats.compute(ctx.store.db, Scope.user(LOCAL_USER), viewer_id=LOCAL_USER, tz=tz, tz_name=ctx.tz_label,
+                      months=args.months)
+    if args.json:
+        print(s.model_dump_json(indent=2))
+        return 0
+    if not s.total:
+        print("Nothing tracked yet. Find a hackathon with `logr list -v`, then `logr track UID`.")
+        return 0
+    counts = ", ".join(f"{c.count} {c.status}" for c in s.by_status if c.count)
+    print(f"{s.total} tracked: {counts}")
+    rate = f"{s.submission_rate:.0%} ({s.submitted} of {s.entered})" if s.submission_rate is not None else "—"
+    print(f"Entered {s.entered} · submitted {s.submitted} · finished {s.finished} · submission rate {rate}")
+    print(f"\n{'MONTH':<8} {'ENTERED':>8} {'SUBMITTED':>10} {'FINISHED':>9}")
+    for m in s.months:
+        print(f"{m.month:<8} {m.entered:>8} {m.submitted:>10} {m.finished:>9}")
+    if s.placements:
+        print(f"\nWins and placements ({s.wins} won)")
+        for p in s.placements:
+            prize = f"  {p.prize_won}" if p.prize_won else ""
+            payout = f" · payout {p.payout_status}" if p.payout_status else ""
+            print(f"  {_clip(p.placement or p.status, 14):<14} {_clip(p.title or p.uid, 50)}{prize}{payout}")
+    if s.prizes.totals:
+        money = "; ".join(f"{t.currency} {_amount(t.amount)}" for t in s.prizes.totals)
+        about = (f" (about USD {_amount(round(s.prizes.approx_usd))})"
+                 if s.prizes.approx_usd is not None and [t.currency for t in s.prizes.totals] != ["USD"] else "")
+        print(f"Prize money: {money}{about}")
+    if s.prizes.unparsed:
+        print(f"Prizes without an amount: {s.prizes.unparsed}")
+    if s.sources:
+        print("\nSources you enter most: " + ", ".join(f"{c.name} {c.count}" for c in s.sources))
+    if s.themes:
+        print("Themes you enter most: " + ", ".join(f"{c.name} {c.count}" for c in s.themes))
+    print(f"\nMonths in {ctx.tz_label}.")
+    return 0
+
+
 def _tracker_call(fn, *a, **kw):
     """Run a Tracker mutation, turning its KeyError/ValueError into a CLI error."""
     try:
@@ -1308,6 +1352,13 @@ def _positive_int(s: str) -> int:
     return n
 
 
+def _months_arg(s: str) -> int:
+    n = _positive_int(s)
+    if n > stats.MONTHS_MAX:
+        raise argparse.ArgumentTypeError(f"at most {stats.MONTHS_MAX}")
+    return n
+
+
 def _positive_float(s: str) -> float:
     try:
         n = float(s)
@@ -1508,6 +1559,13 @@ def build_parser() -> argparse.ArgumentParser:
     mi.add_argument("--status", action="append", choices=status_choices, help="only these statuses (repeatable)")
     mi.add_argument("--all", "-a", action="store_true", help="include won/lost/withdrawn")
     mi.set_defaults(fn=cmd_mine)
+
+    sa = sub.add_parser("stats", help="your record: entered, submitted and finished per month; wins and prizes")
+    sa.add_argument("--months", type=_months_arg, default=stats.MONTHS_DEFAULT, metavar="N",
+                    help=f"months to show, ending with this one (default {stats.MONTHS_DEFAULT}, "
+                         f"at most {stats.MONTHS_MAX})")
+    sa.add_argument("--json", action="store_true", help="print what GET /api/stats returns")
+    sa.set_defaults(fn=cmd_stats)
 
     no = sub.add_parser("note", help="append a timestamped note")
     no.add_argument("uid")
