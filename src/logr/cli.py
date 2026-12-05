@@ -34,6 +34,7 @@ from pydantic import ValidationError
 
 from logr import (
     accounts,
+    alerts,
     discovery,
     error_reporting,
     ics,
@@ -52,6 +53,7 @@ from logr.models import Hackathon, Kind, Links, Mode, Prize, Source, in_zone, ow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
 from logr.scopes import Scope
 from logr.searches import (
+    ALERTS,
     LOCAL_USER,
     OPEN_TO,
     PREF_KEYS,
@@ -1175,10 +1177,27 @@ def cmd_search_save(args: argparse.Namespace, ctx: Ctx) -> int:
     if f.is_empty():
         raise CliError("nothing to save; give at least one filter (e.g. -m online, --theme ai, -w 14)", 2)
     try:
-        ctx.searches.save(args.name, f)
+        ctx.searches.save(args.name, f, alert=args.alert)
     except ValueError as exc:
         raise CliError(str(exc), 2) from None
-    print(f"Saved search '{_norm_name(args.name)}': {f.describe()}")
+    alert = ctx.searches.alerts().get(_norm_name(args.name), "off")
+    print(f"Saved search '{_norm_name(args.name)}': {f.describe()}"
+          + (f" (alert: {alert})" if alert != "off" else ""))
+    return 0
+
+
+def cmd_search_alert(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Phase 9.1: digests of new matches for a saved search."""
+    name = _norm_name(args.name)
+    if not ctx.searches.set_alert(name, args.level):
+        raise CliError(f"no saved search {name!r}")
+    if args.level == "off":
+        print(f"Alerts for '{name}' are off.")
+    else:
+        when = {"instant": "after each sync that finds new matches",
+                "daily": f"once a day at {alerts.DIGEST_HOUR:02d}:00 your time",
+                "weekly": f"on Mondays at {alerts.DIGEST_HOUR:02d}:00 your time"}[args.level]
+        print(f"New matches for '{name}' will come as a digest {when}, to your notification channels.")
     return 0
 
 
@@ -1188,9 +1207,12 @@ def cmd_search_ls(args: argparse.Namespace, ctx: Ctx) -> int:
         print("No saved searches. Create one with `logr search save NAME [filters]`.")
         return 0
     default = ctx.prefs.get("default_search")
+    alert_of = ctx.searches.alerts()
     width = max(len(n) for n, _ in rows)
     for name, f in rows:
         mark = "  (default)" if default and _norm_name(default) == name else ""
+        alert = alert_of.get(name, "off")
+        mark += f"  [alert: {alert}]" if alert != "off" else ""
         print(f"  {name:<{width}}  {f.describe()}{mark}")
     return 0
 
@@ -1236,7 +1258,38 @@ def cmd_not_interested(args: argparse.Namespace, ctx: Ctx) -> int:
     return 0
 
 
-NOTIFY_PREF_KEYS = frozenset({"notify_email", "notify_telegram_chat", "notify_discord_webhook", "remind_offsets"})
+NOTIFY_PREF_KEYS = notify.VALIDATED_PREF_KEYS
+
+
+def cmd_mute(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Phase 9.3: no reminders, moved alerts or calendar alarms about one
+    tracked hackathon (--undo to hear about it again; no UID: list them)."""
+    db, scope = ctx.store.db, Scope.user(LOCAL_USER)
+    if args.uid is None:
+        if args.undo:
+            raise CliError("which hackathon? `logr mute --undo UID`", 2)
+        rows = sorted(uid for sid, uid in notify.mutes_of(db, LOCAL_USER) if sid == scope.key)
+        if not rows:
+            print("Nothing muted. Mute a tracked hackathon with `logr mute UID`.")
+            return 0
+        for uid in rows:
+            h = ctx.store.get_for(uid, LOCAL_USER)
+            print(f"  {uid:<40} {h.title if h else '(no longer listed)'}")
+        return 0
+    if args.undo:
+        if not notify.set_muted(db, LOCAL_USER, scope, args.uid, False):
+            raise CliError(f"{args.uid} is not muted")
+        print(f"Reminders about {args.uid} are back on.")
+        return 0
+    if Tracker(db, scope, migrate=False).get(args.uid) is None:
+        raise CliError(f"not tracking {args.uid}")
+    try:
+        notify.set_muted(db, LOCAL_USER, scope, args.uid, True)
+    except limits.LimitReached as exc:
+        raise CliError(str(exc)) from None
+    print(f"Muted {args.uid}: no reminders, moved alerts or calendar alarms about it. "
+          f"Undo with `logr mute --undo {args.uid}`.")
+    return 0
 
 
 def _display_pref(key: str, value: str) -> str:
@@ -1406,6 +1459,11 @@ def build_parser() -> argparse.ArgumentParser:
     ni.add_argument("--undo", action="store_true", help="show it in your lists again")
     ni.set_defaults(fn=cmd_not_interested)
 
+    mu = sub.add_parser("mute", help="no reminders about a tracked hackathon (--undo; no UID: list them)")
+    mu.add_argument("uid", nargs="?", help="a tracked hackathon's uid; none: list muted ones")
+    mu.add_argument("--undo", action="store_true", help="get reminders about it again")
+    mu.set_defaults(fn=cmd_mute)
+
     sh = sub.add_parser("show", help="details, timeline, date changes and your tracking for one hackathon")
     sh.add_argument("uid", help="e.g. devfolio:931ca9149c46417bb0526ce1eb44b920")
     sh.set_defaults(fn=cmd_show)
@@ -1554,12 +1612,18 @@ def build_parser() -> argparse.ArgumentParser:
     rm.set_defaults(fn=cmd_remove)
 
     # saved searches
-    se = sub.add_parser("search", help="saved searches: save, ls, rm")
+    se = sub.add_parser("search", help="saved searches: save, ls, rm, alert")
     ses = se.add_subparsers(dest="search_cmd", required=True)
     sv = ses.add_parser("save", help="save filters under a name (same flags as list)")
     sv.add_argument("name")
     _add_filter_args(sv, src_choices)
+    sv.add_argument("--alert", choices=ALERTS, default=None,
+                    help="send new matches as a digest: after each sync, daily or weekly (default: as it was; off)")
     sv.set_defaults(fn=cmd_search_save)
+    sa = ses.add_parser("alert", help="digests of new matches for a saved search: off, instant, daily, weekly")
+    sa.add_argument("name")
+    sa.add_argument("level", choices=ALERTS)
+    sa.set_defaults(fn=cmd_search_alert)
     ses.add_parser("ls", help="list saved searches").set_defaults(fn=cmd_search_ls)
     sr = ses.add_parser("rm", help="delete a saved search")
     sr.add_argument("name")

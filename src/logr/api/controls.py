@@ -94,7 +94,7 @@ def unsubscribe_email(request: Request, store: StoreDep, token: TokenQ) -> Unsub
     exists = user_id == "local" or store.db.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone()
     if exists:  # a deleted account has nothing left to change
         notify.unsubscribe_email(store.db, user_id, kind)
-    return UnsubscribeOut(kind=kind, done=True)
+    return UnsubscribeOut(kind=kind, done=True)  # type: ignore[arg-type]  # one of unsubscribe.KINDS
 
 
 @router.get("/unsubscribe", response_class=RedirectResponse, status_code=303)
