@@ -58,8 +58,10 @@ def track(body: TrackIn, view: UserViewDep, response: Response) -> TrackedOut:
     existing = view.tracker.get(body.uid)
     if h is None or not view.visible(h):  # someone else's, or a source turned off that you don't track
         raise not_found(f"no hackathon {body.uid!r}")
-    if existing is None and h.owner is not None and not view.owns(h):
-        # one added by hand that a workspace shares with you: only its owner puts it on another board
+    if existing is None and h.owner is not None and not view.owns(h) and \
+            (view.scope is None or h.owner != view.scope.key):
+        # one added by hand that a workspace shares with you: only its owner puts it on another board (a
+        # workspace's own goes back on its board only: restored from its trash)
         raise not_found(f"no hackathon {body.uid!r}")
     if existing is not None:
         response.status_code = 200

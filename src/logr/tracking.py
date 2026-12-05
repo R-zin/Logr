@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-from logr import limits, migrations, scopes
+from logr import limits, manual, migrations, scopes
 from logr.manual import check_url
 from logr.models import SHORT_TEXT, Deadline, Hackathon, RoundKind, to_utc, utcnow
 from logr.scopes import Forbidden, Scope
@@ -194,10 +194,14 @@ def _notes_of(blob: str | None) -> list[Note]:
 def delete_rows(db: sqlite3.Connection, scope_id: str, uid: str) -> int:
     """Delete one tracked hackathon of one scope and everything attached, in the
     caller's transaction (``Tracker.purge``, ``retention.prune``). Returns 1 if
-    the tracked row was there."""
+    the tracked row was there. A listing added by hand that this workspace
+    owns goes with it (``logr.manual``: it was the workspace's alone)."""
     n = db.execute("DELETE FROM tracked WHERE scope_id=? AND uid=?", (scope_id, uid)).rowcount
     for table in ("tracked_status_history", "tracked_team", "tracked_checklist", "tracked_notes", "tracked_mutes"):
         db.execute(f"DELETE FROM {table} WHERE scope_id=? AND uid=?", (scope_id, uid))
+    if n and scope_id.startswith("w:") and db.execute(
+            "SELECT 1 FROM hackathons WHERE uid=? AND owner=?", (uid, scope_id)).fetchone() is not None:
+        manual.purge(db, [uid])
     return n
 
 
@@ -330,6 +334,7 @@ class Tracker:
                         " VALUES (?,?,NULL,?,?,NULL)",
                         (self.scope_id, uid, status.value, now))
                     self._log(uid, "tracked")
+                    manual.adopt(self.db, uid, self.scope)  # one added by hand is the workspace's from now on
         return self._get_or_raise(uid)
 
     def untrack(self, uid: str) -> bool:

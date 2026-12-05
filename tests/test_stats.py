@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from logr import accounts, cli, stats, tracking
+from logr import accounts, cli, manual, stats, tracking
 from logr.api import create_app
 from logr.auth import AuthConfig, OAuthProvider
 from logr.models import Hackathon, Source
@@ -301,6 +301,11 @@ def test_a_listing_someone_else_added_by_hand_shows_no_title_or_themes(world, mo
     mine = hk(Source.MANUAL, "carols", "Carols Private Hack", ["Carolstheme"], owner=f"u:{CAROL}")
     s.upsert_many([mine])
     Tracker(s.db, Scope.workspace(wid), actor_id=CAROL).track(mine.uid, Status.WON)
+    # Phase 9 review: tracking it there made it the workspace's (logr.manual); one still Carol's (a board
+    # from before that rule) is what this is about
+    assert s.get(mine.uid).owner == Scope.workspace(wid).key
+    with s.db:
+        manual.hand_to(s.db, mine.uid, f"u:{CAROL}")
     s.close()
     alice = clients[ALICE].get("/api/stats", params={"workspace_id": wid, "tz": "UTC"}).json()
     assert [(p["uid"], p["title"]) for p in alice["placements"]] == [(mine.uid, None)]

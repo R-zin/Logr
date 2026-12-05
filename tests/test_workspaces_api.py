@@ -400,10 +400,12 @@ def test_a_listing_added_by_hand_is_shared_with_the_workspace_only(world):
         (own, "Garage Hack", False)]
     assert ok(c["bob"].get(f"/api/hackathons/{own}"))["title"] == "Garage Hack"
     assert ok(c["bob"].get(f"/api/hackathons/{own}", params=ws(wid)))["tracking"]["uid"] == own
-    # he can't put it on another board (not even his own), edit it, or find it in Discover
+    # he can't put it on another board (not even his own) or find it in Discover; since the move it is the
+    # workspace's (Phase 9 review, logr.manual), so he edits it as an editor, but only its owner deletes it
     assert c["bob"].post("/api/tracked", headers=H, json={"uid": own}).status_code == 404
-    assert c["bob"].put(f"/api/hackathons/{own}", headers=H, json={
-        "title": "Mine now", "url": "https://garage.example.org/"}).status_code == 404
+    assert ok(c["bob"].put(f"/api/hackathons/{own}", headers=H, json={
+        "title": "Garage Hack", "url": "https://garage.example.org/"}))["owned"] is False
+    assert c["bob"].delete(f"/api/hackathons/{own}", headers=H).status_code == 403
     assert own not in {i["uid"] for i in ok(c["bob"].get("/api/hackathons"))["items"]}
     # nobody else sees it
     for who in ("carol", "anon"):

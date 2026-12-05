@@ -560,7 +560,8 @@ def test_a_listing_added_by_hand_is_seen_by_the_workspace_that_tracks_it_and_nob
     assert store.get_for(uid, BOB) is not None and store.get_for(uid, ALICE) is not None
     assert store.get_for(uid, CAROL) is None and store.get_for(uid, None) is None
     assert [h.uid for h in store.shared_listings(BOB)] == [uid] and store.shared_listings(CAROL) == []
-    assert store.shared_listings(ALICE) == []  # her own, not shared with her
+    # Phase 9 review: on the workspace's board it is the workspace's (logr.manual), so Alice sees it as a member
+    assert store.get(uid).owner == Scope.workspace(wid).key and [h.uid for h in store.shared_listings(ALICE)] == [uid]
     # Carol (in a workspace of her own) tracking it on her own board doesn't make it hers to see
     workspaces.create(store.db, CAROL, "Carol's")
     Tracker(store.db, Scope.user(CAROL)).track(uid)

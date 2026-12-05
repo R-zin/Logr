@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from logr import limits, migrations, userdata
+from logr import limits, manual, migrations, userdata
 from logr.accounts import token_hash
 from logr.scopes import Membership, NotFound, Role, Scope, role_of, scope_for, workspaces_enabled, workspaces_of
 from logr.tracking import Tracked, Tracker
@@ -258,9 +258,9 @@ def find(db: sqlite3.Connection, user_id: str, name: str) -> Membership:
 
 
 def rename(db: sqlite3.Connection, user_id: str, workspace_id: int, name: str) -> Workspace:
-    scope_for(db, user_id, workspace_id, Role.OWNER)
     name = _check_name(name)
-    with db:
+    with _tx(db):
+        scope_for(db, user_id, workspace_id, Role.OWNER)  # in the write's transaction, like every owner action
         db.execute("UPDATE workspaces SET name = ? WHERE id = ?", (name, workspace_id))
     return _workspace(db, user_id, workspace_id)
 
@@ -268,8 +268,8 @@ def rename(db: sqlite3.Connection, user_id: str, workspace_id: int, name: str) -
 def delete(db: sqlite3.Connection, user_id: str, workspace_id: int) -> None:
     """Delete the workspace with everything in it (its tracking, members,
     invites and activity). Owner only."""
-    scope_for(db, user_id, workspace_id, Role.OWNER)
     with _tx(db):
+        scope_for(db, user_id, workspace_id, Role.OWNER)
         userdata.delete_workspace(db, workspace_id)
 
 
@@ -315,14 +315,14 @@ def _require_member(db: sqlite3.Connection, workspace_id: int, user_id: str) -> 
 def set_role(db: sqlite3.Connection, user_id: str, workspace_id: int, target: str, role: Role | str) -> Member:
     """Make a member an editor or a viewer. Owner only; ownership moves with
     ``transfer``."""
-    scope_for(db, user_id, workspace_id, Role.OWNER)
     role = Role(role)
-    if role is Role.OWNER:
-        raise ValueError("to make someone the owner, transfer ownership to them")
-    if target == user_id:
-        raise Conflict("you're the owner: transfer ownership to another member first")
-    _require_member(db, workspace_id, target)
-    with db:
+    with _tx(db):
+        scope_for(db, user_id, workspace_id, Role.OWNER)
+        if role is Role.OWNER:
+            raise ValueError("to make someone the owner, transfer ownership to them")
+        if target == user_id:
+            raise Conflict("you're the owner: transfer ownership to another member first")
+        _require_member(db, workspace_id, target)
         db.execute("UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND user_id = ?",
                    (role.value, workspace_id, target))
         _log_event(db, workspace_id, user_id, "role", detail=target)
@@ -341,10 +341,10 @@ def _drop(db: sqlite3.Connection, workspace_id: int, user_id: str) -> None:
 
 def remove_member(db: sqlite3.Connection, user_id: str, workspace_id: int, target: str) -> None:
     """Owner only. They lose access at once (membership is read on every request)."""
-    scope_for(db, user_id, workspace_id, Role.OWNER)
-    if target == user_id:
-        raise Conflict("you can't remove yourself: leave instead (an owner hands ownership on first)")
     with _tx(db):
+        scope_for(db, user_id, workspace_id, Role.OWNER)
+        if target == user_id:
+            raise Conflict("you can't remove yourself: leave instead (an owner hands ownership on first)")
         _require_member(db, workspace_id, target)
         _drop(db, workspace_id, target)
         _log_event(db, workspace_id, user_id, "removed", detail=target)
@@ -363,10 +363,10 @@ def leave(db: sqlite3.Connection, user_id: str, workspace_id: int) -> None:
 
 def transfer(db: sqlite3.Connection, user_id: str, workspace_id: int, target: str) -> None:
     """Make another member the owner; the old owner stays on as an editor."""
-    scope_for(db, user_id, workspace_id, Role.OWNER)
-    if target == user_id:
-        raise Conflict("you already own this workspace")
     with _tx(db):
+        scope_for(db, user_id, workspace_id, Role.OWNER)
+        if target == user_id:
+            raise Conflict("you already own this workspace")
         _require_member(db, workspace_id, target)
         db.execute("UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND user_id = ?",
                    (Role.OWNER.value, workspace_id, target))
@@ -407,6 +407,7 @@ def create_invite(db: sqlite3.Connection, user_id: str, workspace_id: int, *, ro
     token = secrets.token_urlsafe(_TOKEN_BYTES)
     now = utcnow()
     with _tx(db):
+        scope_for(db, user_id, workspace_id, Role.OWNER)  # again, in the write's transaction
         open_ = sum(1 for i in _invites(db, workspace_id) if i.status(now) == "open")
         limits.check_count(open_, limits.WORKSPACE_OPEN_INVITES, "open invites per workspace (revoke some first)")
         iid = db.execute(
@@ -431,8 +432,8 @@ def invites(db: sqlite3.Connection, user_id: str, workspace_id: int) -> list[Inv
 
 def revoke_invite(db: sqlite3.Connection, user_id: str, workspace_id: int, invite_id: int) -> None:
     """The link stops working at once; an email address it held is forgotten."""
-    scope_for(db, user_id, workspace_id, Role.OWNER)
-    with db:
+    with _tx(db):
+        scope_for(db, user_id, workspace_id, Role.OWNER)
         found = db.execute("SELECT 1 FROM workspace_invites WHERE id = ? AND workspace_id = ?",
                            (invite_id, workspace_id)).fetchone()
         if found is None:
@@ -523,9 +524,9 @@ def move(db: sqlite3.Connection, user_id: str, uid: str, workspace_id: int) -> T
     (one in their trash is not on their board: Phase 9.4); Conflict if the
     workspace already does, or has it in its trash (restore that one: moving
     another in would hide it)."""
-    scope = scope_for(db, user_id, workspace_id, Role.EDITOR)
     mine = Scope.user(user_id).key
     with _tx(db):
+        scope = scope_for(db, user_id, workspace_id, Role.EDITOR)
         if db.execute("SELECT 1 FROM tracked WHERE scope_id = ? AND uid = ? AND deleted_at IS NULL",
                       (mine, uid)).fetchone() is None:
             raise KeyError(uid)
@@ -541,6 +542,7 @@ def move(db: sqlite3.Connection, user_id: str, uid: str, workspace_id: int) -> T
             db.execute(f"UPDATE {table} SET scope_id = ? WHERE scope_id = ? AND uid = ?", (scope.key, mine, uid))
         db.execute("UPDATE tracked_mutes SET scope_id = ? WHERE user_id = ? AND scope_id = ? AND uid = ?",
                    (scope.key, user_id, mine, uid))
+        manual.adopt(db, uid, scope)  # one added by hand is the workspace's from now on
         _log_event(db, workspace_id, user_id, "moved_in", uid)
     t = Tracker(db, scope, actor_id=user_id, migrate=False).get(uid)
     assert t is not None

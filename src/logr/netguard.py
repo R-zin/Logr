@@ -20,7 +20,12 @@ through ``post``, which:
   changes between the check and the connection (DNS rebinding) can't slip past;
 - follows no redirect (a 3xx is refused), uses no proxy, sends no cookie;
 - gives up after ``TIMEOUT`` seconds in all and reads at most ``MAX_RESPONSE``
-  bytes of the answer.
+  bytes of the answer. "In all" is a hard deadline on the whole request: the
+  name lookup (``getaddrinfo`` has no timeout of its own), connecting, the TLS
+  handshake, the status line and headers (a server can send them a byte at a
+  time, each read getting a fresh read timeout) and the body. The request runs
+  in a worker thread the caller stops waiting for at the deadline; its
+  transport is closed then, so the worker ends at its next read.
 
 Errors never include the URL's path or query: for a webhook they are the secret.
 
@@ -31,6 +36,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -230,10 +236,45 @@ def post(url: str, *, content: bytes, headers: Mapping[str, str] | None = None, 
          timeout: float = TIMEOUT, max_bytes: int = MAX_RESPONSE, transport: httpx.BaseTransport | None = None,
          resolver: Resolver | None = None) -> Reply:
     """POST ``content`` to ``url`` under the rules in the module docstring.
-    Raises ``Refused`` (not allowed, including a redirect) or ``NetError``.
+    Raises ``Refused`` (not allowed, including a redirect) or ``NetError``,
+    within ``timeout`` seconds whatever the other end does.
     ``transport`` and ``resolver`` are for tests (an ``httpx.MockTransport``
     and a fake lookup): tests never reach the network."""
     t = check_url(url, allow_http=allow_http)
+    # A fresh transport per request: a pooled connection made for one name must
+    # never carry a request for another name on the same address.
+    own = transport is None
+    tr = transport if transport is not None else _new_transport()
+    result: list[Reply | BaseException] = []
+    finished = threading.Event()
+
+    def work() -> None:
+        try:
+            result.append(_post(t, content, headers, timeout, max_bytes, tr, resolver))
+        except BaseException as exc:  # noqa: BLE001 - handed to the caller's thread
+            result.append(exc)
+        finally:
+            finished.set()
+
+    threading.Thread(target=work, name="netguard-post", daemon=True).start()
+    try:
+        if not finished.wait(timeout):
+            raise NetError(f"no answer within {timeout:g} s")
+    finally:
+        if own:
+            try:
+                tr.close()  # at the deadline: the worker's next read fails, and it ends
+            except Exception:  # noqa: BLE001,S110 - closing is all that's left to do
+                pass
+    out = result[0]
+    if isinstance(out, BaseException):
+        raise out
+    return out
+
+
+def _post(t: Target, content: bytes, headers: Mapping[str, str] | None, timeout: float, max_bytes: int,
+          tr: httpx.BaseTransport, resolver: Resolver | None) -> Reply:
+    """``post``'s request, in its worker thread."""
     ip = resolve_public(t, resolver)
     start = _monotonic()
     host = f"[{ip}]" if ":" in ip else ip
@@ -243,31 +284,23 @@ def post(url: str, *, content: bytes, headers: Mapping[str, str] | None = None, 
     request = httpx.Request("POST", f"{t.scheme}://{host}:{t.port}{t.target}",
                             headers={**(headers or {}), "Host": t.host_header}, content=content,
                             extensions=extensions)
-    # A fresh transport per request: a pooled connection made for one name must
-    # never carry a request for another name on the same address.
-    own = transport is None
-    tr = transport if transport is not None else _new_transport()
     try:
+        response = tr.handle_request(request)
+    except httpx.HTTPError as exc:
+        raise NetError(f"network error ({type(exc).__name__})") from None
+    try:
+        if 300 <= response.status_code < 400:
+            raise Refused("the address answered with a redirect, which isn't followed")
+        body = bytearray()
         try:
-            response = tr.handle_request(request)
+            for chunk in response.stream:  # type: ignore[union-attr]
+                if _monotonic() - start > timeout:
+                    raise NetError(f"the answer took too long (over {timeout:g} s)")
+                body += chunk[: max_bytes - len(body)]
+                if len(body) >= max_bytes:
+                    break
         except httpx.HTTPError as exc:
             raise NetError(f"network error ({type(exc).__name__})") from None
-        try:
-            if 300 <= response.status_code < 400:
-                raise Refused("the address answered with a redirect, which isn't followed")
-            body = bytearray()
-            try:
-                for chunk in response.stream:  # type: ignore[union-attr]
-                    if _monotonic() - start > timeout:
-                        raise NetError(f"the answer took too long (over {timeout:g} s)")
-                    body += chunk[: max_bytes - len(body)]
-                    if len(body) >= max_bytes:
-                        break
-            except httpx.HTTPError as exc:
-                raise NetError(f"network error ({type(exc).__name__})") from None
-            return Reply(response.status_code, bytes(body), dict(response.headers))
-        finally:
-            response.close()
+        return Reply(response.status_code, bytes(body), dict(response.headers))
     finally:
-        if own:
-            tr.close()
+        response.close()

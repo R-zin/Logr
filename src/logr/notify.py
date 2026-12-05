@@ -88,6 +88,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from email.message import EmailMessage
+from time import monotonic as _system_monotonic
 from typing import Literal, Protocol
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -129,6 +130,14 @@ SMTP_BATCH = 50  # emails sent over one SMTP connection before it's reopened (LO
 # deadline) whose deadline comes less than this after they end: waiting could
 # deliver it after the deadline (passes run every 15 minutes), so it goes now.
 QUIET_MARGIN = timedelta(hours=1)
+# Phase 9 review: the most a pass spends sending to one user's own servers
+# (ntfy, webhook; netguard.post gives each request netguard.TIMEOUT at most).
+# Past it, the rest waits for the next pass, so a server that answers slowly
+# every time delays the users after this one by less than twice this (the last
+# request may start just under it), however many messages are due.
+OWN_SERVERS_BUDGET = netguard.TIMEOUT
+_OWN_SERVERS = ("ntfy", "webhook")
+_monotonic = _system_monotonic  # replaced in tests
 # Routing by kind (pref notify_routes): which channels get each kind of message.
 ROUTE_KINDS = ("reminder", "moved", "digest", "account")
 CHANNEL_NAMES = ("email", "telegram", "discord", "ntfy", "webhook")
@@ -915,6 +924,7 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
             delivered = outbox.delivered_since(user, now - timedelta(days=1))
             bounced: set[str] = set()
             down: set[str] = set()  # ntfy/webhook that failed this pass: the rest waits for the next one
+            spent = 0.0  # seconds spent on this user's own servers this pass (OWN_SERVERS_BUDGET)
             routes = routes_of(prefs)  # Phase 9.3: which channels get which kind
             quiet = quiet_until(prefs, now)  # the end of the user's quiet hours, if they're on now
             try:
@@ -932,9 +942,18 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
                 fresh = {m.key for m in msgs}
                 have = set(fresh)
                 retries: dict[str, set[str]] = {}
+                boards: set[str] | None = None
                 for msg, ch_name in outbox._retries(user, now):
                     if ch_name not in names:
                         continue
+                    if msg.uid is not None:
+                        # Phase 9 review: kept while quiet hours held it or a channel failed; since then
+                        # the user may have muted it, the board untracked it, or they left the workspace
+                        boards = _on_boards(store, user) if boards is None else boards
+                        if msg.uid not in boards:
+                            if not dry_run:
+                                outbox._drop_retry(user, msg.key, ch_name)
+                            continue
                     retries.setdefault(msg.key, set()).add(ch_name)
                     if msg.key not in have:
                         msgs.append(msg)
@@ -950,6 +969,8 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
                     for ch in channels:
                         if not _routed(msg.kind, ch.name, routes):
                             continue
+                        if ch.name in _OWN_SERVERS and spent >= OWN_SERVERS_BUDGET:
+                            down.add(ch.name)  # slow every time: the users after this one don't wait for it
                         if ch.name in down:
                             _keep_for_retry(outbox, user, msg, ch.name, now)
                             continue
@@ -965,6 +986,7 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
                                 report.capped.append(user)
                             _keep_for_retry(outbox, user, msg, ch.name, now)
                             continue
+                        started = _monotonic()
                         try:
                             ch.send(out_msg)
                         except HardBounce as exc:
@@ -977,9 +999,12 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
                         except Exception as exc:  # noqa: BLE001 - one bad channel must not stop the pass
                             report.failed.append(f"{user}/{ch.name}: {_safe_error(exc, prefs, config)}")
                             _keep_for_retry(outbox, user, msg, ch.name, now)
-                            if ch.name in ("ntfy", "webhook"):  # a user's own server: don't wait on it again
+                            if ch.name in _OWN_SERVERS:  # a user's own server: don't wait on it again
                                 down.add(ch.name)
                             continue
+                        finally:
+                            if ch.name in _OWN_SERVERS:
+                                spent += _monotonic() - started
                         outbox.mark_sent(user, msg.key, ch.name, now)
                         outbox._drop_retry(user, msg.key, ch.name)
                         report.sent += 1
@@ -1325,6 +1350,16 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     for *_, m in items:
         messages.setdefault(m.key, m)  # the same key from two boards is one message
     return list(messages.values()), list(dict.fromkeys(suppressed))
+
+
+def _on_boards(store: Store, user_id: str) -> set[str]:
+    """The uids a moved alert may still be about for this user now: active and
+    not finished on one of their boards (membership read now), not muted
+    there, and a listing they may see."""
+    muted = mutes_of(store.db, user_id)
+    out = {t.uid for scope in scopes_of(store.db, user_id) for t in Tracker(store.db, scope, migrate=False).all()
+           if (scope.key, t.uid) not in muted and t.status not in TERMINAL}
+    return {u for u in out if not u.startswith(f"{Source.MANUAL.value}:") or store.get_for(u, user_id) is not None}
 
 
 def _for_member(t: Tracked, user_id: str) -> Tracked:

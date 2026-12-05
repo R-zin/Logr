@@ -1,6 +1,10 @@
 """Hackathons added by hand (signed in): POST /api/hackathons, PUT and DELETE
 /api/hackathons/{uid}. Each is the caller's own and nobody else's: another
-user's uid (or a public listing's) is 404, as if it didn't exist."""
+user's uid (or a public listing's) is 404, as if it didn't exist.
+
+Phase 9 review: one on a workspace's board is the workspace's (``logr.manual``):
+its editors may PUT it and its owner DELETE it (a viewer gets 403, a
+non-member 404)."""
 
 from __future__ import annotations
 
@@ -33,7 +37,8 @@ def edit_hackathon(uid: str, body: ListingFields, view: UserViewDep) -> ListingO
 
 @router.delete("/{uid}", status_code=204)
 def delete_hackathon(uid: str, view: UserViewDep) -> Response:
-    """Delete it, with its date history and your tracking of it."""
+    """Delete it, with its date history and your tracking of it (a workspace's:
+    with the workspace's tracking of it, which only its owner may)."""
     try:
         manual.remove(view.store, view.user_id, uid)
     except manual.NotYours:
