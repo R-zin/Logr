@@ -339,7 +339,7 @@ function WorkspaceDetail({ id }: { id: number }) {
 
       <SectionTitle>Activity</SectionTitle>
       <div className="card mb-8">
-        <BoardActivity tz={tz} workspaceId={w.id} limit={50} />
+        <BoardActivity tz={tz} workspaceId={w.id} members={members} limit={50} />
       </div>
 
       <SectionTitle>Settings</SectionTitle>

@@ -239,10 +239,13 @@ function describe(e: WsEvent, name: (id: string | null) => string): string {
   }
 }
 
-/** The workspace's activity, for one hackathon (``uid``) or all of it. */
-export function BoardActivity({ uid, tz, workspaceId, limit = 20 }: { uid?: string; tz: string; workspaceId?: number; limit?: number }) {
+/** The workspace's activity, for one hackathon (``uid``) or all of it.
+ * `members`: whose names to show, when the workspace isn't the board picked in
+ * the switcher (its own page); otherwise the picked board's. */
+export function BoardActivity({ uid, tz, workspaceId, members, limit = 20 }: { uid?: string; tz: string; workspaceId?: number; members?: Member[]; limit?: number }) {
   const ws = useWorkspace();
   const wid = workspaceId ?? ws.current?.id;
+  const member = (id: string | null) => (members ? members.find((m) => m.user_id === id) : ws.member(id));
   const [events, setEvents] = useState<WsEvent[] | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const load = useCallback(async () => {
@@ -257,7 +260,7 @@ export function BoardActivity({ uid, tz, workspaceId, limit = 20 }: { uid?: stri
     void load();
   }, [load]);
   if (!wid) return null;
-  const name = (id: string | null) => (id === "(deleted)" ? "a deleted account" : memberName(ws.member(id), "a former member"));
+  const name = (id: string | null) => (id === "(deleted)" ? "a deleted account" : memberName(member(id), "a former member"));
   const now = new Date();
   return (
     <section aria-label="Activity" className="px-5 py-4">
@@ -268,7 +271,7 @@ export function BoardActivity({ uid, tz, workspaceId, limit = 20 }: { uid?: stri
         <ol className="space-y-1.5" data-testid="activity">
           {events.map((e) => (
             <li key={e.id} className="flex items-start gap-2 text-sm">
-              <Avatar m={ws.member(e.actor_id)} size={18} />
+              <Avatar m={member(e.actor_id)} size={18} />
               <p className="min-w-0 flex-1">
                 <span className="font-medium">{name(e.actor_id)}</span> {describe(e, name)}
                 {!uid && e.uid && (

@@ -516,8 +516,11 @@ expect(/My hackathons/.test(await main(ada)), "her dashboard falls back to her o
   await send("PUT", "/api/searches/e2e-ai", { filter: { themes: ["AI"] } });
   await p9.goto(B + "/searches/");
   await p9.waitForLoadState("networkidle");
+  // (wait for the write: "Daily digest" is also an <option>'s text, so waiting for the words alone
+  // returned at once and the read below raced the PUT)
+  const alertSaved = p9.waitForResponse((r) => r.url().endsWith("/api/searches/e2e-ai/alert") && r.request().method() === "PUT");
   await p9.getByLabel("Alerts for e2e-ai").selectOption("daily");
-  await until(p9, /Daily digest/);
+  expect((await alertSaved).status() === 200, "the alert is saved");
   const searches = await getJson(p9, "/api/searches");
   expect(searches.find((s) => s.name === "e2e-ai")?.alert === "daily", "saved search set to a daily digest");
   await send("PUT", "/api/searches/e2e-ai", { filter: { themes: ["AI", "Web3"] } });
@@ -571,6 +574,120 @@ expect(/My hackathons/.test(await main(ada)), "her dashboard falls back to her o
   expect(!after.routes.digest.includes("email") && after.routes.reminder.includes("email"), "only digests stopped going to email");
   await send("DELETE", "/api/prefs/notify_routes");
   await send("DELETE", "/api/prefs/quiet_hours");
+}
+
+// ===== Phase 9 together (p9merge): a workspace's board with 9.3's mute, 9.4's trash, 9.5's Stats and offline copy =====
+// The admin owns "Together"; Ada, an editor, picks it in the switcher. Her mute toggle, the Stats page and
+// the offline copy are all of that board; untracking puts it in the workspace's trash (in its activity);
+// once she is removed, the offline copy of that board goes.
+{
+  const boss = await as("admin", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15");
+  await boss.goto(B + "/?no_prefs=1");
+  await signIn(boss);
+  const ctx = await browser.newContext({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36" });
+  await ctx.addCookies([{ name: "fake_who", value: "ada", url: B }]);
+  await ctx.route((url) => !url.href.startsWith(B), (route) => { problems.push("external request: " + route.request().url()); route.abort(); });
+  let offlineNow = false;
+  const setOffline = async (on) => { offlineNow = on; await ctx.setOffline(on); };
+  const tg = await ctx.newPage();
+  tg.setDefaultTimeout(10_000);
+  tg.on("console", (m) => m.type() === "error" && !offlineNow && problems.push(`together: console: ${m.text()}`));
+  tg.on("response", (r) => r.url().includes("/api/") && r.status() >= 500 && problems.push(`together: HTTP ${r.status()} ${r.url()}`));
+  tg.on("dialog", (d) => d.accept());
+  await tg.goto(B + "/?no_prefs=1");
+  await signIn(tg);
+  const ownBoard = await getJson(tg, "/api/tracked");
+  const own = ownBoard.map((t) => t.hackathon?.title).filter(Boolean);
+  // the admin makes "Together" and tracks a hackathon that isn't on Ada's own board
+  const together = (await wsFetch(boss, "POST", "/api/workspaces", { name: "Together" })).body;
+  const tid = together?.id;
+  const inv = (await wsFetch(boss, "POST", `/api/workspaces/${tid}/invites`, { role: "editor", max_uses: 1 })).body;
+  const pick = (await getJson(boss, "/api/hackathons?limit=10&no_prefs=1")).items.find((h) => !ownBoard.some((t) => t.uid === h.uid));
+  const title = pick.title;
+  const titleRe = new RegExp(title.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  expect((await wsFetch(boss, "POST", `/api/tracked?workspace_id=${tid}`, { uid: pick.uid, status: "registered" })).status === 201,
+    "together: the admin makes “Together” and tracks a hackathon on its board");
+  expect((await wsFetch(tg, "POST", `/api/invites/${encodeURIComponent(inv?.token)}/accept`)).status === 200, "together: Ada joins as an editor");
+  await tg.goto(B + "/mine/");
+  await tg.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await tg.waitForLoadState("networkidle");
+  const switched = tg.waitForResponse((r) => r.url().includes(`/api/tracked?workspace_id=${tid}`));
+  await tg.getByTestId("workspace-switcher").selectOption(String(tid));
+  await switched;
+  await until(tg, titleRe);
+  expect(titleRe.test(await main(tg)), "together: My hackathons shows Together's board");
+
+  // 9.3 on 9.2: the mute toggle is Ada's own, on the workspace's board
+  await tg.goto(B + "/hackathon/?uid=" + encodeURIComponent(pick.uid));
+  await tg.getByText("The workspace's tracking").waitFor().catch(() => {});
+  await tg.getByRole("button", { name: "Mute reminders" }).click()
+    .then(() => tg.getByRole("button", { name: "Muted" }).waitFor())
+    .then(() => ok("together: Ada mutes it from its page"), () => fail("together: Ada mutes it from its page"));
+  const muted = await wsFetch(tg, "GET", `/api/tracked/${encodeURIComponent(pick.uid)}/mute?workspace_id=${tid}`);
+  const bossMuted = await wsFetch(boss, "GET", `/api/tracked/${encodeURIComponent(pick.uid)}/mute?workspace_id=${tid}`);
+  expect(muted.body?.muted === true && bossMuted.body?.muted === false, "together: muted on Together's board, for Ada only");
+
+  // 9.5 on 9.2: Stats count the board picked in the switcher
+  const statsAsked = tg.waitForResponse((r) => r.url().includes("/api/stats?"));
+  await tg.goto(B + "/stats/");
+  const statsUrl = (await statsAsked).url();
+  await until(tg, /“Together”'s record/);
+  expect(statsUrl.includes(`workspace_id=${tid}`) && /“Together”'s record/.test(await main(tg)), "together: the Stats page counts Together's board");
+
+  // 9.5 on 9.2: offline, My hackathons shows the copy of the board picked, not Ada's own list
+  await tg.goto(B + "/mine/");
+  await until(tg, titleRe);
+  const keptFor = (q) => tg.evaluate(async (query) => {
+    for (const name of await caches.keys()) {
+      if (!name.startsWith("logr-tracked-v1-")) continue;
+      for (const r of await (await caches.open(name)).keys()) if (new URL(r.url).search.includes(query)) return true;
+    }
+    return false;
+  }, q);
+  await tg.waitForFunction((q) => caches.keys().then(async (names) => {
+    for (const n of names) if (n.startsWith("logr-tracked-v1-") && await (await caches.open(n)).match(`/api/tracked?workspace_id=${q}`)) return true;
+    return false;
+  }), tid, { polling: 250, timeout: 10_000 }).catch(() => {});
+  expect(await keptFor(`workspace_id=${tid}`), "together: the worker kept Together's board");
+  await setOffline(true);
+  await tg.reload();
+  await until(tg, /Offline — last updated/);
+  const offlineText = await main(tg);
+  expect(own.length > 0 && /Offline — last updated/.test(offlineText) && titleRe.test(offlineText) && !own.some((t) => offlineText.includes(t)),
+    "together: offline, My hackathons shows Together's copy, not Ada's own list");
+  await setOffline(false);
+
+  // 9.4 on 9.2: Ada untracks it: into the workspace's trash, in its activity log
+  await tg.goto(B + "/hackathon/?uid=" + encodeURIComponent(pick.uid));
+  await tg.waitForLoadState("networkidle");
+  const untracked = tg.waitForResponse((r) => r.url().includes("/api/tracked/") && r.request().method() === "DELETE");
+  await tg.getByRole("button", { name: "Untrack" }).click();
+  expect((await untracked).url().includes(`workspace_id=${tid}`), "together: Untrack writes to Together's board");
+  const trash = await getJson(boss, `/api/tracked?workspace_id=${tid}&trash=true`);
+  expect(trash.length === 1 && trash[0].uid === pick.uid && (await getJson(tg, "/api/tracked?trash=true")).every((t) => t.uid !== pick.uid),
+    "together: it's in the workspace's trash, not Ada's");
+  await boss.goto(B + `/workspace/?id=${tid}`);
+  await until(boss, /moved it to the trash/);
+  expect(/Ada moved it to the trash/.test(await main(boss)), "together: the activity log says Ada moved it to the trash");
+  expect((await wsFetch(boss, "POST", `/api/tracked/${encodeURIComponent(pick.uid)}/restore?workspace_id=${tid}`)).status === 200,
+    "together: the admin restores it");
+
+  // Removed from the workspace, Ada's browser drops the copy of its board
+  expect((await wsFetch(boss, "DELETE", `/api/workspaces/${tid}/members/github:7`)).status === 204, "together: the admin removes Ada");
+  await tg.goto(B + "/mine/");
+  await tg.waitForLoadState("networkidle");
+  await tg.waitForFunction((q) => caches.keys().then(async (names) => {
+    for (const n of names) {
+      if (!n.startsWith("logr-tracked-v1-")) continue;
+      for (const r of await (await caches.open(n)).keys()) if (new URL(r.url).search.includes(q)) return false;
+    }
+    return true;
+  }), `workspace_id=${tid}`, { polling: 250, timeout: 10_000 }).catch(() => {});
+  expect(!(await keptFor(`workspace_id=${tid}`)), "together: removed, the offline copy of Together's board is gone");
+  expect(/My hackathons/.test(await main(tg)) && (await getJson(tg, "/api/tracked")).every((t) => t.uid !== pick.uid),
+    "together: her dashboard is back on her own board");
+  await ctx.close();
+  await boss.context().close();
 }
 
 await browser.close();
