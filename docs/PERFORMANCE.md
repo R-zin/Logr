@@ -91,6 +91,8 @@ On a cache hit, `GET /api/tracked` with 50 tracked runs 10 statements in all, ex
 - the tracked rows, teammates, to-dos and history;
 - the catalog version.
 
+A shared workspace's board (`?workspace_id=`, Phase 9.2) with 50 tracked runs 10 too: the membership check (`scopes.scope_for`, one statement) takes the place of the tracker's schema check, and the notes come with their authors in the tracked rows' query. `tests/test_workspaces_api.py::test_a_workspace_board_with_50_tracked_runs_at_most_10_statements` holds it there.
+
 The old code ran the same 10 when every tracked hackathon still had its listing, plus two more for each one whose listing was gone (after an import, for example). The test now covers that case.
 
 ## When to move to Postgres

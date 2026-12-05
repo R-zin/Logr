@@ -31,14 +31,15 @@ TEXT_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 # Query parameters that are credentials: the calendar-feed token, the one-time
 # OAuth code, and invite codes.
 SECRET_PARAMS = re.compile(r"((?:^|[?&])(?:token|code|invite)=)[^&#\s'\"]*")
-# Telegram bot tokens in API URLs, and Discord webhook tokens.
-SECRET_PATHS = re.compile(r"(/bot)\d+:[A-Za-z0-9_-]+|(/api/webhooks/\d+/)[A-Za-z0-9_-]+")
+# Telegram bot tokens in API URLs, Discord webhook tokens, and workspace invite tokens.
+SECRET_PATHS = re.compile(r"(/bot)\d+:[A-Za-z0-9_-]+|(/api/webhooks/\d+/)[A-Za-z0-9_-]+"
+                          r"|(/api/invites/)[^/?#\s]+")  # Phase 9.2: a workspace invite token
 
 
 def redact(text: str) -> str:
     """``text`` with every credential in a URL replaced by ``[redacted]``."""
     text = SECRET_PARAMS.sub(r"\1[redacted]", text)
-    return SECRET_PATHS.sub(lambda m: f"{m.group(1) or m.group(2)}[redacted]", text)
+    return SECRET_PATHS.sub(lambda m: f"{m.group(1) or m.group(2) or m.group(3)}[redacted]", text)
 
 
 def log_format(env: Mapping[str, str] | None = None) -> str:

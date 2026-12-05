@@ -1,4 +1,8 @@
-"""Tracking (signed in): /api/tracked..."""
+"""Tracking (signed in): /api/tracked...
+
+Phase 9.2: every route takes ``?workspace_id=`` for a workspace's board
+instead of your own (``deps.tracking_scope``, a dependency of the router, so
+a route added here is covered without saying so)."""
 
 from __future__ import annotations
 
@@ -13,9 +17,10 @@ from logr.scopes import Forbidden
 from logr.tracking import LINK_FIELDS, OUTCOME_FIELDS, Status, Tracked
 
 from . import etag
-from .deps import UserViewDep, View, bad_request, not_found
+from .deps import TrackingScope, UserViewDep, View, bad_request, not_found
 from .schemas import (
     ArchivedOut,
+    AssigneeIn,
     NoteIn,
     TeamIn,
     TodoIn,
@@ -25,7 +30,7 @@ from .schemas import (
     TrackIn,
 )
 
-router = APIRouter(prefix="/api/tracked")
+router = APIRouter(prefix="/api/tracked", dependencies=[TrackingScope])
 _TRACKED_LIST = TypeAdapter(list[TrackedOut])
 
 
@@ -52,6 +57,9 @@ def track(body: TrackIn, view: UserViewDep, response: Response) -> TrackedOut:
     h = view.store.get(body.uid)
     existing = view.tracker.get(body.uid)
     if h is None or not view.visible(h):  # someone else's, or a source turned off that you don't track
+        raise not_found(f"no hackathon {body.uid!r}")
+    if existing is None and h.owner is not None and not view.owns(h):
+        # one added by hand that a workspace shares with you: only its owner puts it on another board
         raise not_found(f"no hackathon {body.uid!r}")
     if existing is not None:
         response.status_code = 200
@@ -122,7 +130,7 @@ def remove_member(uid: str, name: str, view: UserViewDep) -> TrackedOut:
 def add_todo(uid: str, body: TodoIn, view: UserViewDep) -> TrackedOut:
     _require(view, uid)
     try:
-        view.tracker.add_todo(uid, body.text, body.due_at)
+        view.tracker.add_todo(uid, body.text, body.due_at, assignee_id=body.assignee_id)
     except ValueError as exc:
         raise bad_request(str(exc)) from None
     return view.tracked_out(_require(view, uid))
@@ -209,3 +217,18 @@ def _remove_member(uid: str, name: str, view: View) -> TrackedOut:
         return view.tracked_out(view.tracker.remove_member(uid, name))
     except ValueError as exc:
         raise not_found(str(exc)) from None
+
+
+# --- Phase 9.2: who a to-do is for ------------------------------------------------------------------
+
+
+@router.put("/{uid}/todos/{item_id}/assignee", response_model=TrackedOut)
+def assign_todo(uid: str, item_id: int, body: AssigneeIn, view: UserViewDep) -> TrackedOut:
+    """Phase 9.2: who a to-do on a workspace's board is for (null: everyone)."""
+    _require(view, uid)
+    try:
+        return view.tracked_out(view.tracker.set_todo_assignee(uid, item_id, body.assignee_id))
+    except KeyError:
+        raise not_found(f"no todo #{item_id} on {uid}") from None
+    except ValueError as exc:
+        raise bad_request(str(exc)) from None

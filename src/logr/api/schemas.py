@@ -123,6 +123,7 @@ class ChecklistItemOut(BaseModel):
     text: str
     done: bool
     due_at: UTCDateTime | None
+    assignee_id: str | None = None  # Phase 9.2: the workspace member it's for (null: everyone)
 
 
 class StatusChangeOut(BaseModel):
@@ -133,7 +134,9 @@ class StatusChangeOut(BaseModel):
 
 
 class NoteOut(BaseModel):
-    """One note (Phase 9.4): ``notes`` is all of them as one text."""
+    """One note (Phase 9.4): ``notes`` is all of them as one text. Who wrote it
+    is a user id, "(deleted)" once their account is gone; a workspace's members
+    list says who that is (Phase 9.2)."""
 
     id: int
     text: str  # may span lines
@@ -168,6 +171,9 @@ class TrackedOut(BaseModel):
     results_at: UTCDateTime | None = None
     archived_at: UTCDateTime | None = None
     deleted_at: UTCDateTime | None = None  # set only in the trash (GET /api/tracked?trash=true)
+    # Phase 9.2: the workspace whose board this is (null: your own), and the
+    # notes as entries with their authors (``notes`` above is the same text)
+    workspace_id: int | None = None
     note_entries: list[NoteOut] = []
 
 
@@ -211,6 +217,7 @@ class TeamIn(BaseModel):
 class TodoIn(BaseModel):
     text: str
     due_at: datetime | None = None
+    assignee_id: str | None = Field(default=None, max_length=200)  # Phase 9.2: a workspace member
 
 
 class TodoPatch(BaseModel):
@@ -538,3 +545,109 @@ class NotInterestedList(BaseModel):
 class SeenOut(BaseModel):
     previous: UTCDateTime | None  # the visit before this one (null: the first)
     seen_at: UTCDateTime
+
+
+# --- shared workspaces (Phase 9.2) --------------------------------------------------
+
+WorkspaceRole = Literal["owner", "editor", "viewer"]
+MemberRole = Literal["editor", "viewer"]  # what an invite or a role change can make someone
+
+
+class WorkspaceIn(BaseModel):
+    name: str = Field(max_length=200)
+
+
+class WorkspaceOut(BaseModel):
+    id: int
+    name: str
+    role: WorkspaceRole  # yours
+    members: int
+    created_at: UTCDateTime
+
+
+class WorkspacesOut(BaseModel):
+    enabled: bool  # LOGR_WORKSPACES: when false, the list is empty and the rest of the API answers 404
+    workspaces: list[WorkspaceOut]
+
+
+class MemberOut(BaseModel):
+    """A member as the other members see them: never an email address."""
+
+    user_id: str
+    role: WorkspaceRole
+    joined_at: UTCDateTime
+    login: str | None  # a GitHub user name
+    name: str | None
+    avatar_url: str | None
+
+
+class MembersOut(BaseModel):
+    members: list[MemberOut]
+
+
+class RoleIn(BaseModel):
+    role: MemberRole
+
+
+class TransferIn(BaseModel):
+    user_id: str = Field(max_length=200)
+
+
+class WsInviteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: MemberRole = "editor"
+    max_uses: int | None = Field(default=1, ge=1)  # null: anyone with the link, until it expires
+    email: str | None = Field(default=None, max_length=254)  # send the link to this address
+
+
+class WsInviteOut(BaseModel):
+    id: int
+    role: MemberRole
+    created_by: str
+    created_at: UTCDateTime
+    expires_at: UTCDateTime | None
+    max_uses: int | None
+    uses: int
+    email: str | None
+    status: Literal["open", "used", "expired", "revoked"]
+
+
+class WsInvitesOut(BaseModel):
+    invites: list[WsInviteOut]
+
+
+class WsInviteCreated(BaseModel):
+    invite: WsInviteOut
+    token: str  # shown this once; only its hash is stored
+    url: str  # the dashboard's join page, the token in the fragment (never sent to a server)
+    emailed: bool = False
+
+
+class InvitePreviewOut(BaseModel):
+    workspace_id: int
+    workspace_name: str
+    role: WorkspaceRole
+    invited_by: str | None
+    expires_at: UTCDateTime | None
+    member: bool  # you're in it already
+
+
+class MoveIn(BaseModel):
+    uid: str = Field(max_length=300)
+
+
+class EventOut(BaseModel):
+    id: int
+    uid: str | None
+    actor_id: str
+    kind: str  # tracked, untracked, status, note, todo_done, joined, left, removed, role, owner, moved_in
+    detail: str | None  # status: "old>new"; todo_done: the to-do; removed, role, owner: the member's user id
+    at: UTCDateTime
+
+
+class EventsOut(BaseModel):
+    events: list[EventOut]
+
+
+class AssigneeIn(BaseModel):
+    assignee_id: str | None = Field(max_length=200)  # a member of the workspace; null: everyone

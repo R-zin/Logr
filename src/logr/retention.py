@@ -18,6 +18,7 @@
   users' reminders keep working.
 - Tracked hackathons in the trash for ``TRASH_DAYS`` (Phase 9.4: untrack moves
   them there), with their notes, team, to-dos, history and mutes.
+- The address an expired workspace invite was emailed to (Phase 9.2).
 
 Runs after every scheduled sync, and as ``logr prune``.
 """
@@ -32,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 from logr import accounts, migrations, tracking
 from logr.models import Source
 from logr.store import enabled_sources, source_enabled
+from logr.workspaces import forget_expired_emails
 
 SENT_DAYS = 90
 ENRICH_DAYS = 30
@@ -48,11 +50,12 @@ class Pruned:
     sessions: int = 0
     disabled_listings: int = 0  # from sources LOGR_SOURCES turns off (date changes counted above)
     trash: int = 0  # tracked hackathons emptied from the trash (Phase 9.4)
+    invite_emails: int = 0  # Phase 9.2: addresses of expired workspace invites, cleared
 
     @property
     def total(self) -> int:
         return (self.notify_sent + self.enrichments + self.listings + self.date_changes + self.sessions
-                + self.disabled_listings + self.trash)
+                + self.disabled_listings + self.trash + self.invite_emails)
 
 
 def _kept_outcome_key(key: str, tracked: set[str]) -> bool:
@@ -126,6 +129,9 @@ def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False,
         dead = accounts.expired_sessions(db, now)
         out.sessions = len(dead)
         db.executemany("DELETE FROM sessions WHERE id=?", [(i,) for i in dead])
+
+        # Phase 9.2: an expired email invite no longer needs its address
+        out.invite_emails = forget_expired_emails(db, now)
         if dry_run:
             db.rollback()
         else:

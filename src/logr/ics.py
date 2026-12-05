@@ -26,6 +26,7 @@ from logr.scopes import scopes_of
 from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import ATTENDING, TERMINAL, Tracked, Tracker, upcoming
+from logr.workspaces import feed_includes_workspaces
 
 PRODID = "-//Logr//Hackathon deadlines//EN"
 
@@ -193,7 +194,10 @@ def tracked_events(store: Store, user_id: str, now: datetime,
     migrations.migrate(store.db)
     mine: dict[str, Tracked] = {}
     board: dict[str, str] = {}  # uid -> the scope its events come from
-    for scope in scopes_of(store.db, user_id):
+    scopes = scopes_of(store.db, user_id)
+    if len(scopes) > 1 and not feed_includes_workspaces(store.db, user_id):  # Phase 9.2: they turned it off
+        scopes = scopes[:1]
+    for scope in scopes:
         for t in Tracker(store.db, scope, migrate=False).all():
             if t.uid not in mine:
                 mine[t.uid], board[t.uid] = t, scope.key

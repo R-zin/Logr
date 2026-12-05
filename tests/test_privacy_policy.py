@@ -57,6 +57,17 @@ TABLES = {
     "tracked_mutes": "which of its hackathons you muted",
 }
 
+# Phase 9.2: what other members see, and what a workspace keeps
+WORKSPACE_WORDS = (
+    "Its other members see your GitHub user name, display name and profile picture, never your email address",
+    "so does a hackathon you added by hand once it is on the workspace's board",
+    "keeps an activity log of who changed a status, added a note or completed a to-do",
+    "An invite keeps a fingerprint (hash) of its link, never the link itself",
+    "keeps the address it went to until it is used or revoked, or until the clean-up after it expires",
+    "the email shows the inviter's display name, never their address",
+    "Your calendar feed includes your workspaces' hackathons unless you turn that off in Settings",
+)
+
 PREFS = {
     "tz": "timezone",
     "luma_near": "Luma places",
@@ -77,6 +88,8 @@ PREFS = {
     "notify_ntfy": "a ntfy topic address",
     "notify_webhook": "a webhook address with the format it gets",
     "notify_webhook_format": "the format it gets",
+    # Phase 9.2
+    "feed_workspaces": "whether your calendar feed includes your workspaces",
 }
 
 
@@ -215,3 +228,8 @@ def test_the_footer_links_all_three_and_sign_in_mentions_them():
     assert "<Footer />" in text("app/layout.tsx")
     ui = text("components/ui.tsx")
     assert "By signing in you agree to the" in ui and 'href="/terms/"' in ui and 'href="/privacy/"' in ui
+
+
+def test_workspaces_are_described(privacy):
+    for words in WORKSPACE_WORDS:
+        assert words in privacy, words

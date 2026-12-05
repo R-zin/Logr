@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { IconChevronDown, IconChevronRight } from "@/components/icons";
 import { OfflineBanner } from "@/components/Offline";
+import { CardPeople, MoveToWorkspace } from "@/components/Workspaces";
 import {
   Approx,
   EmptyState,
@@ -24,6 +25,7 @@ import { loadTracked } from "@/lib/offline";
 import { useNow, useSession } from "@/lib/session";
 import { loadSite } from "@/lib/site";
 import { formatShort, relative, urgency } from "@/lib/time";
+import { useWorkspace } from "@/lib/workspace";
 
 type ColumnId = Status | "finished";
 // Phase 9.4: waitlisted cards sit under Applied and accepted ones under Registered,
@@ -71,6 +73,7 @@ function BoardCard({
   onMove,
   dragging,
   setDragging,
+  onMoved,
 }: {
   t: TrackedOut;
   tz: string;
@@ -78,12 +81,14 @@ function BoardCard({
   onMove: (uid: string, s: Status) => void;
   dragging: string | null;
   setDragging: (uid: string | null) => void;
+  onMoved?: () => void;
 }) {
   const open = t.checklist.filter((c) => !c.done).length;
+  const { canEdit } = useWorkspace(); // Phase 9.2: a viewer can't change a workspace's board
   const selectId = `move-${t.uid}`;
   return (
     <li
-      draggable
+      draggable={canEdit}
       onDragStart={(e) => {
         e.dataTransfer.setData(DRAG_TYPE, t.uid);
         e.dataTransfer.setData("text/plain", t.uid);
@@ -106,6 +111,7 @@ function BoardCard({
       <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2">
         {t.hackathon && <SourceBadges sources={t.hackathon.sources.length ? t.hackathon.sources : [t.hackathon.source]} size="xs" />}
         {open > 0 && <span className="whitespace-nowrap text-[11px] text-faint">{open} to-do</span>}
+        <CardPeople t={t} />
         <label htmlFor={selectId} className="sr-only">
           Move {titleOf(t)} to status
         </label>
@@ -113,6 +119,7 @@ function BoardCard({
           id={selectId}
           value={t.status}
           onChange={(e) => onMove(t.uid, e.target.value as Status)}
+          disabled={!canEdit}
           className="ml-auto max-w-full cursor-pointer rounded-md border border-line bg-surface py-0.5 pl-1.5 pr-6 text-[11px] text-muted hover:text-ink"
         >
           {STATUSES.map((s) => (
@@ -121,6 +128,7 @@ function BoardCard({
             </option>
           ))}
         </select>
+        {onMoved && <MoveToWorkspace uid={t.uid} title={titleOf(t)} onMoved={onMoved} />}
       </div>
     </li>
   );
@@ -239,6 +247,7 @@ function BoardSkeleton() {
 
 function Board() {
   const { tz } = useSession();
+  const ws = useWorkspace();
   const now = useNow();
   const [items, setItems] = useState<TrackedOut[] | null>(null);
   const [savedAt, setSavedAt] = useState<string | null>(null); // Phase 9.5: the offline copy's time
@@ -323,8 +332,12 @@ function Board() {
   return (
     <>
       <PageHeader
-        title="My hackathons"
-        subtitle="Drag cards between columns, or use the status menu on each card."
+        title={ws.current ? ws.current.name : "My hackathons"}
+        subtitle={
+          ws.current
+            ? `A shared board: everyone in the workspace sees it.${ws.canEdit ? " Drag cards between columns, or use the status menu on each card." : " You're a viewer, so you can't change it."}`
+            : "Drag cards between columns, or use the status menu on each card."
+        }
         actions={
           <>
             <Link href="/add/" className="btn-ghost">
@@ -455,7 +468,7 @@ function Board() {
                   onToggle={isFinished ? () => setFinishedOpen((o) => !o) : undefined}
                 >
                   {list.map((t) => (
-                    <BoardCard key={t.uid} t={t} tz={tz} now={now} onMove={move} dragging={dragging} setDragging={setDragging} />
+                    <BoardCard key={t.uid} t={t} tz={tz} now={now} onMove={move} dragging={dragging} setDragging={setDragging} onMoved={load} />
                   ))}
                 </Column>
               );

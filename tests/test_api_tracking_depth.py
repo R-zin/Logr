@@ -252,9 +252,11 @@ def test_todos_edit(client):
     due = NOW + timedelta(days=1)
     r = client.patch(f"/api/tracked/{LIVE}/todos/{item}", json={"text": "final slides", "due_at": iso(due)}, headers=H)
     assert r.status_code == 200
-    assert r.json()["checklist"][0] == {"id": item, "text": "final slides", "done": False, "due_at": iso(due)}
+    assert r.json()["checklist"][0] == {"id": item, "text": "final slides", "done": False, "due_at": iso(due),
+                                        "assignee_id": None}
     r = client.patch(f"/api/tracked/{LIVE}/todos/{item}", json={"done": True, "due_at": None}, headers=H)
-    assert r.json()["checklist"][0] == {"id": item, "text": "final slides", "done": True, "due_at": None}
+    assert r.json()["checklist"][0] == {"id": item, "text": "final slides", "done": True, "due_at": None,
+                                        "assignee_id": None}
     assert client.patch(f"/api/tracked/{LIVE}/todos/{item}", json={"text": " "}, headers=H).status_code == 400
     assert client.patch(f"/api/tracked/{LIVE}/todos/{item}", json={}, headers=H).status_code == 200
     assert client.patch(f"/api/tracked/{LIVE}/todos/{item + 9}", json={"text": "x"}, headers=H).status_code == 404

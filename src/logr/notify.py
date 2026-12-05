@@ -107,7 +107,8 @@ from logr.tracking import TERMINAL, Tracked, Tracker, upcoming
 
 DEFAULT_OFFSETS: tuple[timedelta, ...] = (timedelta(days=7), timedelta(days=1), timedelta(hours=3))
 
-MessageKind = Literal["reminder", "moved", "health", "test", "confirm", "digest", "account"]
+MessageKind = Literal["reminder", "moved", "health", "test", "confirm", "digest", "account",
+                      "invite"]  # Phase 9.2: a workspace invitation, by email
 
 MAX_OFFSET = timedelta(days=60)
 MAX_OFFSETS = 6
@@ -1273,8 +1274,10 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     # collects a workspace's reminders for themselves; keys are per user, so a
     # hackathon on two of their boards yields one message).
     # Phase 9.3: what the user muted on one board stays quiet from that board only.
+    # Phase 9.2: a to-do assigned to someone else on a workspace board isn't theirs.
     muted = mutes_of(store.db, user_id)
-    tracked = [t for scope in scopes_of(store.db, user_id) for t in Tracker(store.db, scope, migrate=False).all()
+    tracked = [_for_member(t, user_id)
+               for scope in scopes_of(store.db, user_id) for t in Tracker(store.db, scope, migrate=False).all()
                if (scope.key, t.uid) not in muted]
     for t in tracked:
         h = best.get(t.uid) or store.get_for(t.uid, user_id)
@@ -1322,6 +1325,14 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     for *_, m in items:
         messages.setdefault(m.key, m)  # the same key from two boards is one message
     return list(messages.values()), list(dict.fromkeys(suppressed))
+
+
+def _for_member(t: Tracked, user_id: str) -> Tracked:
+    """What one member is reminded of on a tracked hackathon (Phase 9.2): a
+    to-do assigned to someone goes to its assignee only; an unassigned one to
+    every member. Personal boards have no assignees, so nothing changes there."""
+    mine = [i for i in t.checklist if i.assignee_id is None or i.assignee_id == user_id]
+    return t if len(mine) == len(t.checklist) else replace(t, checklist=mine)
 
 
 def _with_dashboard(msg: Message, base_url: str | None) -> Message:

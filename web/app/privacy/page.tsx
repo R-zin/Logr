@@ -90,22 +90,32 @@ export default function PrivacyPage() {
             you delete your account or stop tracking that hackathon: stopping moves it to the trash, where you can restore
             it for <Period k="trash_days" />; after that it is deleted with its notes, team and to-dos at the next
             clean-up. Archiving a hackathon only takes it out of your lists, reminders and calendar feed; nothing is
-            deleted. Only add teammates&apos; names they are happy for you to keep; only you can see them.
+            deleted. Only add teammates&apos; names they are happy for you to keep; only you can see them, or on a
+            workspace&apos;s board its members.
           </li>
           <li>
             <strong>Workspaces you join.</strong> If you are a member of a shared workspace: your membership and role,
-            and which of its hackathons you muted. What you add to a workspace&apos;s hackathons (status, notes with you as
-            their author, to-dos) belongs to the workspace, and its other members see it. When you delete your account,
-            your memberships and mutes are deleted; notes you wrote in a workspace stay, with the author shown as
-            &quot;(deleted)&quot;; and a workspace left with no members is deleted with everything in it.
+            when you joined, and which of its hackathons you muted. Its other members see your GitHub user name, display
+            name and profile picture, never your email address (with Google, whose login name is your email address,
+            only your display name and picture). What you add to a workspace&apos;s hackathons (status, notes with you as
+            their author, teammates&apos; names, to-dos and whom each is assigned to) belongs to the workspace, and its
+            other members see it; so does a hackathon you added by hand once it is on the workspace&apos;s board. The
+            workspace keeps an activity log of who changed a status, added a note or completed a to-do, and who joined,
+            left or was removed, for as long as the workspace exists. An invite keeps a fingerprint (hash) of its link,
+            never the link itself; an invite sent by email keeps the address it went to until it is used or revoked, or
+            until the clean-up after it expires, and the email shows the inviter&apos;s display name, never their
+            address. Your calendar feed includes your workspaces&apos; hackathons unless you turn that off in Settings.
+            When you delete your account, your memberships and mutes are deleted; notes you wrote and your entries in
+            activity logs stay, with you shown as &quot;(deleted)&quot;; and a workspace left with no members is deleted
+            with everything in it.
           </li>
           <li>
             <strong>Saved searches and preferences.</strong> Your saved filters (and whether each sends you alerts of
             new matches, and when it last did), timezone, default search, Luma places, when to be reminded, your quiet
-            hours, which channels get which messages, and the reminder destinations you add: an email address, a
-            Telegram chat id, a Discord webhook address, a ntfy topic address and a webhook address with the format it
-            gets (the three addresses are secrets: Logr shows them masked and never logs them). Kept until you change
-            or remove them, or delete your account.
+            hours, which channels get which messages, whether your calendar feed includes your workspaces, and the
+            reminder destinations you add: an email address, a Telegram chat id, a Discord webhook address, a ntfy topic
+            address and a webhook address with the format it gets (the three addresses are secrets: Logr shows them
+            masked and never logs them). Kept until you change or remove them, or delete your account.
           </li>
           <li>
             <strong>Your profile, if you fill it in.</strong> It holds whether you are a student, your country, your age
@@ -116,7 +126,8 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>Hackathons you add or suggest.</strong> A hackathon you add by hand is stored with the details you
-            type and seen only by you, never by other users or in the public list. It is kept until you remove it or
+            type and seen only by you, never by other users or in the public list, unless you put it on a
+            workspace&apos;s board (see above). It is kept until you remove it or
             delete your account, and it is in your data download. A hackathon you suggest for everyone waits for an
             administrator with your account noted, and they can correct its details before deciding. If they approve it,
             a copy joins the public list, showing your GitHub user name only if you ticked &ldquo;Credit me&rdquo; (it
@@ -251,6 +262,11 @@ export default function PrivacyPage() {
           <li>
             If you open an invite link, the invite code is kept in your browser&apos;s session storage until you sign in
             or close the tab.
+          </li>
+          <li>
+            If you open a workspace invite link, its code is kept in your browser&apos;s session storage until you join
+            or close the tab; it is in the part of the address after <code>#</code>, which browsers don&apos;t send to
+            the server. Which board you picked (yours or a workspace&apos;s) is kept there too, until you close the tab.
           </li>
           <li>
             <strong>The offline copy.</strong> Where your browser allows it, the dashboard installs a service worker, so

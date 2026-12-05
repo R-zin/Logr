@@ -214,6 +214,101 @@ await admin.getByRole("button", { name: "Sign out everywhere" }).click();
 await admin.waitForURL(B + "/");
 expect((await admin.evaluate(() => fetch("/api/me").then((r) => r.json()))).user === null, "sign out everywhere");
 
+// ==== Phase 9.2: a shared workspace, two users ==================================================
+// The admin owns "Night Owls", Ada joins it from an invite link as an editor; a
+// status change by one shows up for the other; a viewer's edit is refused; once
+// removed, Ada gets the same 404 as for a workspace that doesn't exist.
+// (through the browser context's request API, with its cookies: a refusal
+// provoked on purpose isn't logged to the page's console)
+const wsFetch = async (page, method, path, body) => {
+  const r = await page.context().request.fetch(B + path, {
+    method,
+    headers: { "X-Requested-With": "logr", ...(body ? { "Content-Type": "application/json" } : {}) },
+    data: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: r.status(), body: r.status() === 204 ? null : await r.json() };
+};
+
+// 7. The admin signs in again and enables Ada; she signs in.
+await admin.goto(B + "/?no_prefs=1");
+await signIn(admin);
+await admin.goto(B + "/admin/");
+await admin.waitForLoadState("networkidle");
+await admin.getByRole("row", { name: /ada/ }).getByRole("button", { name: "Enable" }).click();
+await admin.getByRole("row", { name: /ada/ }).getByRole("button", { name: "Disable" }).waitFor().then(() => ok("Ada enabled again"), () => fail("Ada enabled again"));
+await ada.goto(B + "/?no_prefs=1");
+await signIn(ada);
+expect((await getJson(ada, "/api/me")).user?.login === "ada", "Ada signed in again");
+
+// 8. The admin makes a workspace and an invite link (shown once, token after #).
+await admin.goto(B + "/workspace/");
+await admin.waitForLoadState("networkidle");
+await admin.getByLabel("Workspace name").fill("Night Owls");
+await admin.getByRole("button", { name: "Create" }).click();
+await admin.waitForURL(/\/workspace\/\?id=\d+/);
+const wsId = Number(new URL(admin.url()).searchParams.get("id"));
+await admin.getByRole("button", { name: "Make invite link" }).click();
+const joinLink = await admin.getByLabel("Invite link").inputValue();
+expect(/\/join\/#[\w-]{20,}$/.test(joinLink), "invite link made, its token in the fragment");
+
+// 9. Ada opens it and joins; the board shown is now the workspace's.
+await ada.goto(joinLink);
+await until(ada, /invited you to join as an editor/);
+expect(/Admin invited you to join as an editor/.test(await main(ada)), "Ada sees who invited her, to what");
+expect(!ada.url().includes("#"), "the token is taken out of the address bar");
+await ada.getByRole("button", { name: "Join" }).click();
+await ada.waitForURL(B + "/mine/");
+await until(ada, /Night Owls/);
+expect(/Night Owls/.test(await main(ada)), "Ada joined: the board shown is Night Owls'");
+const members = (await getJson(admin, `/api/workspaces/${wsId}/members`)).members || [];
+expect(members.map((m) => `${m.login}:${m.role}`).join(",") === "admin:owner,ada:editor", "both are members, by GitHub name");
+
+// 10. The admin picks the board in the switcher and tracks a hackathon from Discover.
+await admin.goto(B + "/?no_prefs=1");
+await admin.waitForLoadState("networkidle");
+// (the switch reloads the list for that board; wait for it, and for each write to answer)
+const reloaded = admin.waitForResponse((r) => r.url().includes(`/api/hackathons?`) && r.url().includes(`workspace_id=${wsId}`));
+await admin.getByTestId("workspace-switcher").selectOption(String(wsId));
+await reloaded;
+const tracked = admin.waitForResponse((r) => r.url().includes("/api/tracked") && r.request().method() === "POST");
+await admin.getByRole("button", { name: "Track", exact: true }).first().click();
+expect((await tracked).url().includes(`workspace_id=${wsId}`), "the Track button writes to the board picked");
+const board = (await getJson(admin, `/api/tracked?workspace_id=${wsId}`)) || [];
+expect(board.length === 1 && (await getJson(admin, "/api/tracked")).length === 0, "tracked on the workspace's board, not his own");
+const shared = board[0]?.uid;
+const sharedTitle = board[0]?.hackathon?.title || shared;
+
+// 11. Ada sees it and moves it to Registered; the admin sees the change.
+await ada.goto(B + "/mine/");
+await until(ada, new RegExp(sharedTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").slice(0, 30)));
+const patched = ada.waitForResponse((r) => r.url().includes("/api/tracked/") && r.request().method() === "PATCH");
+await ada.getByLabel(`Move ${sharedTitle} to status`).selectOption("registered");
+expect((await patched).status() === 200, "Ada, an editor, changes its status");
+await admin.goto(B + "/mine/");
+await admin.waitForLoadState("networkidle");
+const seen = (await getJson(admin, `/api/tracked?workspace_id=${wsId}`))[0];
+expect(seen?.status === "registered" && (await admin.getByLabel(`Move ${sharedTitle} to status`).inputValue()) === "registered",
+  "Ada's status change shows on the admin's board");
+await admin.goto(B + "/hackathon/?uid=" + encodeURIComponent(shared));
+await until(admin, /Ada moved it from Interested to Registered/);
+expect(/Ada moved it from Interested to Registered/.test(await main(admin)), "the hackathon page shows the activity");
+
+// 12. As a viewer, Ada's edit is refused; reading is fine.
+expect((await wsFetch(admin, "PATCH", `/api/workspaces/${wsId}/members/github:7`, { role: "viewer" })).status === 200, "the admin makes Ada a viewer");
+const refused = await wsFetch(ada, "PATCH", `/api/tracked/${encodeURIComponent(shared)}?workspace_id=${wsId}`, { status: "won" });
+expect(refused.status === 403 && /editor/.test(refused.body?.detail || ""), "a viewer's edit is refused (403)");
+expect((await getJson(ada, `/api/tracked?workspace_id=${wsId}`))[0]?.status === "registered", "and changes nothing");
+
+// 13. Removed, Ada loses access at once: the same 404 as for a made-up workspace.
+expect((await wsFetch(admin, "DELETE", `/api/workspaces/${wsId}/members/github:7`)).status === 204, "the admin removes Ada");
+const gone = await wsFetch(ada, "GET", `/api/tracked?workspace_id=${wsId}`);
+const madeUp = await wsFetch(ada, "GET", `/api/tracked?workspace_id=${wsId + 1000}`);
+expect(gone.status === 404 && JSON.stringify(gone.body) === JSON.stringify(madeUp.body), "removed: 404, same as a workspace that doesn't exist");
+await ada.goto(B + "/mine/");
+await until(ada, /My hackathons/);
+expect(/My hackathons/.test(await main(ada)), "her dashboard falls back to her own board");
+// ==== end of Phase 9.2 ==========================================================================
+
 // ===== Phase 9.5 (p9d): the installable app, "My hackathons" offline, Stats ==========
 // One browser profile that Ada and then the admin sign in on. Network errors are
 // expected while it's offline, so this part keeps its own list of problems.
@@ -222,7 +317,7 @@ expect((await admin.evaluate(() => fetch("/api/me").then((r) => r.json()))).user
   const installable = await checkInstallable(B);
   expect(installable.length === 0, `installable: ${installable.join("; ") || "manifest, icons, /sw.js, CSPs"}`);
 
-  // The admin lets Ada back in (step 5 disabled her).
+  // The admin lets Ada back in (step 5 disabled her; step 7 enabled her already, so this is a no-op then).
   const boss = await as("admin", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15");
   await boss.goto(B + "/?no_prefs=1");
   await signIn(boss);

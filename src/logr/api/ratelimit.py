@@ -59,6 +59,8 @@ WRITE_ADDRESS = Limit("write-address", 600, 60)
 NOTIFY_TEST = Limit("notify-test", 5, 3600)
 EMAIL_CONFIRM = Limit("email-confirm", 3, 3600)
 INVITES = Limit("invites", 50, 3600)
+# Phase 9.2: workspace invitations sent by email, per inviter
+WORKSPACE_EMAIL = Limit("workspace-email", 10, 3600)
 
 _MAX_KEYS = 50_000
 

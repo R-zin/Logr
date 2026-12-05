@@ -16,6 +16,7 @@ import { dayKey, endOfDayIso, formatDate, formatDateTime, formatShort, relative,
 import { IconPlus, IconTrash, IconX } from "./icons";
 import { MuteToggle } from "./MuteToggle";
 import { Approx, InlineError, SectionTitle, StatusChip, cx } from "./ui";
+import { BoardActivity, MoveToWorkspace, NoteAuthor, TodoAssignee } from "./Workspaces";
 
 type Mutate = (fn: () => Promise<TrackedOut>) => Promise<boolean>;
 
@@ -76,13 +77,13 @@ export function TrackingPanel({
     <div className="card overflow-hidden" aria-busy={busy}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-sunken/60 px-5 py-4">
         <div>
-          <h2 className="text-sm font-semibold">Your tracking</h2>
+          <h2 className="text-sm font-semibold">{t.workspace_id ? "The workspace's tracking" : "Your tracking"}</h2>
           <p className="text-xs text-muted">
             Tracked since {formatShort(t.added_at, tz, now)}
             {t.archived_at && <> · archived {formatShort(t.archived_at, tz, now)}</>}
           </p>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <MuteToggle uid={t.uid} /> {/* Phase 9.3 */}
           <ArchiveButton t={t} busy={busy} mutate={mutate} />
           <button
@@ -103,6 +104,7 @@ export function TrackingPanel({
           >
             Untrack
           </button>
+          <MoveToWorkspace uid={t.uid} title={t.hackathon?.title ?? t.uid} onMoved={onUntracked} />
         </div>
       </div>
 
@@ -183,6 +185,7 @@ export function TrackingPanel({
                   />
                   <label htmlFor={`todo-${c.id}`} className="min-w-0 flex-1 cursor-pointer text-sm">
                     <span className={cx("block break-words", c.done && "text-faint line-through")}>{c.text}</span>
+                    <TodoAssignee t={t} item={c} onChange={onChange} />
                     {c.due_at && (
                       <span
                         className={cx(
@@ -374,6 +377,7 @@ export function TrackingPanel({
           ))}
         </ol>
       </Block>
+      {t.workspace_id ? <BoardActivity uid={t.uid} tz={tz} /> : null}
     </div>
   );
 }
@@ -406,6 +410,7 @@ function NotesList({ t, tz, busy, mutate }: { t: TrackedOut; tz: string; busy: b
       {notes.map((n) => (
         <li key={n.id} className="group text-sm">
           <div className="flex items-center gap-2 text-xs text-faint">
+            <NoteAuthor t={t} authorId={n.author_id} /> {/* Phase 9.2: who wrote it, on a workspace's board */}
             <time dateTime={n.created_at}>{formatDateTime(n.created_at, tz)}</time>
             {n.edited_at && <span title={`Edited ${formatDateTime(n.edited_at, tz)}`}>(edited)</span>}
             {n.can_edit && editing !== n.id && (

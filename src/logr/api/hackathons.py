@@ -15,7 +15,7 @@ from logr.searches import Filter, norm_country
 from logr.tracking import upcoming
 
 from . import etag
-from .deps import ViewDep, bad_request, dt, dt_or_none, not_found
+from .deps import TrackingScope, ViewDep, bad_request, dt, dt_or_none, not_found
 from .schemas import (
     CalendarEvent,
     CalendarOut,
@@ -37,7 +37,7 @@ def _norm_name(name: str) -> str:
     return name.strip().lower()
 
 
-@router.get("/hackathons", response_model=HackathonList)
+@router.get("/hackathons", response_model=HackathonList, dependencies=[TrackingScope])  # 9.2: tracked_status of a board
 def list_hackathons(
     request: Request,
     view: ViewDep,
@@ -143,7 +143,7 @@ def list_hackathons(
     return etag.model_response(request, out, private=view.user is not None, volatile={"now"})
 
 
-@router.get("/hackathons/{uid}", response_model=HackathonDetail)
+@router.get("/hackathons/{uid}", response_model=HackathonDetail, dependencies=[TrackingScope])
 def get_hackathon(uid: str, request: Request, view: ViewDep) -> Response:
     h = view.store.get(uid)
     if h is None or not view.visible(h):
@@ -193,7 +193,7 @@ def _deadline_kind(label: str) -> EventKind:
     return "deadline" if label in DEADLINE_LABELS else "round_end"
 
 
-@router.get("/calendar", response_model=CalendarOut)
+@router.get("/calendar", response_model=CalendarOut, dependencies=[TrackingScope])
 def calendar(
     view: ViewDep,
     from_: Annotated[str | None, Query(alias="from")] = None,
