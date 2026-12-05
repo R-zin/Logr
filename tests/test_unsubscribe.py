@@ -4,6 +4,8 @@ guessable, and no user id in clear."""
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 
 import pytest
 
@@ -60,6 +62,32 @@ def test_the_kind_cannot_be_swapped():
 @pytest.mark.parametrize("token", ["", "abc", "!!!!", "A" * 600, None, 42])
 def test_garbage_is_refused(token):
     assert unsubscribe.read(SECRET, token) is None  # type: ignore[arg-type]
+
+
+def _signed(plain: bytes) -> str:
+    """What ``make`` does, for contents ``make`` itself would refuse."""
+    enc, mac = unsubscribe._keys(SECRET)
+    nonce = bytes(12)
+    body = b"\x01" + nonce + bytes(a ^ b for a, b in zip(plain, unsubscribe._stream(enc, nonce, len(plain)),
+                                                          strict=True))
+    return base64.urlsafe_b64encode(body + hmac.new(mac, body, hashlib.sha256).digest()[:16]).decode().rstrip("=")
+
+
+def test_a_signed_token_must_still_hold_a_known_kind_and_a_user():
+    assert unsubscribe.read(SECRET, _signed(b"reminder\ngithub:1")) == ("github:1", "reminder")
+    for plain in (b"everything\ngithub:1", b"reminder github:1", b"reminder\n", b"\xff\xfe\ngithub:1"):
+        assert unsubscribe.read(SECRET, _signed(plain)) is None, plain
+
+
+def test_overlong_tokens_are_refused_before_any_work(monkeypatch):
+    t = unsubscribe.make(SECRET, USER, "reminder")
+    monkeypatch.setattr(unsubscribe, "MAX_TOKEN", len(t) - 1)
+    assert unsubscribe.read(SECRET, t) is None
+
+
+def test_encryption_and_signing_use_separate_keys():
+    enc, mac = unsubscribe._keys(SECRET)
+    assert enc != mac and len(enc) == len(mac) == 32
 
 
 def test_unknown_kind_cannot_be_made():

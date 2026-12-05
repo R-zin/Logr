@@ -632,7 +632,8 @@ class Outbox:
                 (user_id, _iso(at)))
 
     def _retries(self, user_id: str, now: datetime) -> list[tuple[Message, str]]:
-        """Undelivered moved alerts for ``user_id`` (expired ones are dropped)."""
+        """Messages kept for ``user_id``: moved alerts and digests to deliver or
+        retry, and what quiet hours hold (expired ones are dropped)."""
         cutoff = now - RETRY_FOR
         out: list[tuple[Message, str]] = []
         expired: list[tuple[str, str]] = []

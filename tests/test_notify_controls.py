@@ -173,6 +173,12 @@ def test_new_prefs_refused(key, value):
     assert "SECRETPATH" not in str(e.value)
 
 
+@pytest.mark.parametrize("value", ["24:00-07:00", "22:60-07:00", "22:00-07:75"])
+def test_quiet_hours_out_of_range_say_why(value):
+    with pytest.raises(ValueError, match="hours go from 00 to 23"):
+        validate_pref("quiet_hours", value)
+
+
 def test_http_for_ntfy_and_webhooks_only_when_the_operator_allows_it(monkeypatch):
     with pytest.raises(ValueError):
         validate_pref("notify_ntfy", "http://ntfy.home.example/topic")
@@ -280,6 +286,62 @@ def test_a_digest_waits_for_quiet_hours_to_end(store, monkeypatch):
     assert len(sink.of("digest")) == 1
 
 
+def test_matches_found_during_quiet_hours_come_as_one_digest(store, monkeypatch):
+    """Two syncs at night each add a match for an instant alert: one digest at 08:00, not two."""
+    SavedSearches(store.db, "local").save("ai", Filter(themes=["AI"]), alert="instant", now=D - timedelta(days=1))
+    prefs(notify_email="me@example.com", quiet_hours="22:00-08:00")
+    sink = Sink()
+    for i, at in enumerate((datetime(2026, 12, 2, 23, tzinfo=UTC), datetime(2026, 12, 3, 2, tzinfo=UTC))):
+        upsert(store, monkeypatch, hk(f"9{i}", f"AI Jam {i}", themes=["AI"], submission_deadline=D + timedelta(days=20)),
+               at)
+        run_pass(store, at + timedelta(minutes=15), CFG, channel_factory=sink.factory)
+    assert sink.sent == []
+    run_pass(store, datetime(2026, 12, 3, 8, 0, tzinfo=UTC), CFG, channel_factory=sink.factory)
+    run_pass(store, datetime(2026, 12, 3, 8, 15, tzinfo=UTC), CFG, channel_factory=sink.factory)
+    [m] = sink.of("digest")
+    assert "AI Jam 0" in m.text and "AI Jam 1" in m.text
+
+
+def test_a_deadline_moved_into_quiet_hours_is_announced_at_once(store, monkeypatch):
+    upsert(store, monkeypatch, hk(registration_closes_at=D + timedelta(days=10)), T_TRACK - timedelta(days=1))
+    track(store)
+    prefs(notify_email="me@example.com", quiet_hours="22:00-08:00", remind_offsets="30m")
+    sink = Sink()
+    night = datetime(2026, 12, 2, 23, 0, tzinfo=UTC)
+    run_pass(store, night - timedelta(hours=1), CFG, channel_factory=sink.factory)
+    soon = datetime(2026, 12, 3, 6, 0, tzinfo=UTC)  # before the quiet hours end
+    upsert(store, monkeypatch, hk(registration_closes_at=soon), night - timedelta(minutes=5))
+    run_pass(store, night, CFG, channel_factory=sink.factory)
+    assert len(sink.of("moved")) == 1
+
+
+def test_a_retried_alert_keeps_its_deadline_through_quiet_hours(store, monkeypatch):
+    """A moved alert that failed just before quiet hours, about a deadline
+    inside them, is retried during them: holding it would miss the deadline."""
+    upsert(store, monkeypatch, hk(registration_closes_at=D + timedelta(days=10)), T_TRACK - timedelta(days=1))
+    track(store)
+    prefs(notify_email="me@example.com", quiet_hours="22:00-08:00", remind_offsets="30m")
+    evening = datetime(2026, 12, 2, 21, 50, tzinfo=UTC)
+    run_pass(store, evening - timedelta(hours=1), CFG, channel_factory=lambda p, c: [])
+    upsert(store, monkeypatch, hk(registration_closes_at=datetime(2026, 12, 3, 6, 0, tzinfo=UTC)),
+           evening - timedelta(minutes=5))
+    sent: list[Message] = []
+    down = [True]
+
+    class Flaky:
+        name = "email"
+
+        def send(self, msg):
+            if down[0]:
+                down[0] = False
+                raise ChannelError("email: down")
+            sent.append(msg)
+
+    assert run_pass(store, evening, CFG, channel_factory=lambda p, c: [Flaky()]).failed
+    run_pass(store, evening + timedelta(minutes=15), CFG, channel_factory=lambda p, c: [Flaky()])  # 22:05, quiet
+    assert [m.kind for m in sent] == ["moved"]
+
+
 # --- per-hackathon mute ----------------------------------------------------------------------------
 
 
@@ -361,6 +423,8 @@ def test_routes_send_each_kind_only_to_its_channels(store, monkeypatch):
     sink = Sink()
     run_pass(store, D - timedelta(hours=2), CFG, channel_factory=sink.factory)
     assert {(c, m.kind) for c, _, m in sink.sent} == {("ntfy", "reminder"), ("email", "digest")}
+    # nothing waits for a channel its kind isn't routed to
+    assert store.db.execute("SELECT COUNT(*) FROM notify_retry").fetchone()[0] == 0
 
 
 def test_health_alerts_follow_the_account_route(store, monkeypatch):
@@ -429,6 +493,7 @@ def sent_mails(fake):
 
 EVIL = Message(kind="reminder", key="k", subject="<script>alert(1)</script> Jam — closes in 1 day",
                text="Jam <b>bold</b> & co: closes in 1 day.\nLink: https://unstop.example/1?a=1&b=<2>\n"
+                    "Rules <i>here</i>: https://unstop.example/rules\n"
                     "Not a link: javascript:alert(1)", url="https://unstop.example/1", uid=UID)
 
 
@@ -442,6 +507,7 @@ def test_email_has_a_text_part_and_an_escaped_html_part(fake_smtp):
     assert "<script>" not in html and "&lt;script&gt;" in html
     assert "<b>bold</b>" not in html and "&lt;b&gt;bold&lt;/b&gt;" in html
     assert 'href="https://unstop.example/1?a=1&amp;b=&lt;2&gt;"' in html
+    assert "Rules &lt;i&gt;here&lt;/i&gt;: <a href=" in html  # text before a link is escaped too
     assert 'href="javascript' not in html
 
 
@@ -578,6 +644,18 @@ def test_a_channel_url_that_leads_inside_is_refused_at_send_time(ip):
     assert tr.requests == []
 
 
+def test_http_channel_addresses_need_the_operator_setting_at_send_time():
+    tr = Recorder()
+    for ch in (WebhookChannel("http://hooks.example.com/x", transport=tr, resolver=resolve_to(PUBLIC)),
+               NtfyChannel("http://ntfy.example.com/t", transport=tr, resolver=resolve_to(PUBLIC))):
+        with pytest.raises(ChannelError, match="https://"):
+            ch.send(MSG)
+    assert tr.requests == []
+    WebhookChannel("http://hooks.example.com/x", allow_http=True, transport=tr, resolver=resolve_to(PUBLIC)).send(MSG)
+    NtfyChannel("http://ntfy.example.com/t", allow_http=True, transport=tr, resolver=resolve_to(PUBLIC)).send(MSG)
+    assert [r.url.scheme for r in tr.requests] == ["http", "http"]
+
+
 def test_channel_http_errors_never_echo_the_url():
     for status in (301, 404, 500):
         ch = WebhookChannel("https://hooks.example.com/SECRETPATH", transport=Recorder(status),
@@ -609,6 +687,27 @@ def test_a_failing_webhook_never_blocks_other_users(store, monkeypatch):
     rep = run_pass(store, D - timedelta(hours=2), CFG)
     assert rep.sent == 1 and len(tr.requests) == 1 and tr.requests[0].headers["host"] == "ntfy.example.com"
     assert rep.failed and rep.failed[0].startswith(f"{ALICE}/webhook: webhook: ")
+
+
+def test_a_dead_webhook_is_tried_once_per_pass(store, monkeypatch):
+    """Each try can take the full timeout: after one failure the user's other
+    messages for that channel wait for the next pass (email still goes)."""
+    for sid in ("1", "2", "3"):
+        upsert(store, monkeypatch, hk(sid, f"Jam {sid}", registration_closes_at=D), T_TRACK)
+        track(store, f"unstop:{sid}")
+    tries: list[str] = []
+    sink = Sink()
+
+    class Dead:
+        name = "webhook"
+
+        def send(self, msg):
+            tries.append(msg.key)
+            raise ChannelError("webhook: network error (ConnectTimeout)")
+
+    rep = run_pass(store, D - timedelta(hours=2), CFG,
+                   channel_factory=lambda p, c: [Fake("email", "me@example.com", sink), Dead()])
+    assert len(tries) == 1 and len(rep.failed) == 1 and len(sink.of("reminder")) == 3
 
 
 def test_send_test_covers_the_new_channels():
