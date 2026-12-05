@@ -1070,7 +1070,7 @@ def cmd_trash(args: argparse.Namespace, ctx: Ctx) -> int:
         h = ctx.listing(t.uid)
         print(f"{_fmt_dt(t.deleted_at, ctx.tz):<22} {t.status:<12} {_clip(_label(t.uid, h), 70)}")
     print(f"\n{len(items)} in the trash; each is deleted {tracking.TRASH_DAYS} days after it was untracked. "
-          "`logr restore UID` brings one back; `logr untrack --forever UID` deletes it now.")
+          f"`logr restore UID{ctx.ws_flag}` brings one back; `logr untrack --forever UID{ctx.ws_flag}` deletes it now.")
     return 0
 
 
@@ -1196,9 +1196,10 @@ def _amount(x: float) -> str:
 
 
 def cmd_stats(args: argparse.Namespace, ctx: Ctx) -> int:
-    """The Stats page in the terminal (``logr.stats``): your own board."""
+    """The Stats page in the terminal (``logr.stats``): your own board, or with
+    ``--ws`` a workspace's (any member)."""
     tz = ctx.tz
-    s = stats.compute(ctx.store.db, Scope.user(LOCAL_USER), viewer_id=LOCAL_USER, tz=tz, tz_name=ctx.tz_label,
+    s = stats.compute(ctx.store.db, ctx.scope, viewer_id=LOCAL_USER, tz=tz, tz_name=ctx.tz_label,
                       months=args.months)
     if args.json:
         print(s.model_dump_json(indent=2))
@@ -1254,13 +1255,18 @@ def cmd_note(args: argparse.Namespace, ctx: Ctx) -> int:
     if edit is not None and not edit[0].isdigit():
         raise CliError(f"--edit takes the note's id first (got {edit[0]!r}); `logr show UID` lists them", 2)
     ctx.require_tracked(args.uid)
-    if edit is not None or args.rm is not None:  # on your own board every note is yours
+    if edit is not None or args.rm is not None:
         nid: int = int(edit[0]) if edit is not None else vars(args)["rm"]
+        # on your own board every note is yours; on a workspace's, an owner may change anyone's
+        scope = ctx.scope
+        others = not scope.is_workspace or scopes.role_of(ctx.store.db, LOCAL_USER, scope.workspace_id) is Role.OWNER
         try:
             if args.rm is not None:
-                ctx.tracker.delete_note(args.uid, nid, others=True)
+                ctx.tracker.delete_note(args.uid, nid, others=others)
             else:
-                ctx.tracker.edit_note(args.uid, nid, text, others=True)
+                ctx.tracker.edit_note(args.uid, nid, text, others=others)
+        except scopes.Forbidden as exc:
+            raise CliError(str(exc)) from None
         except KeyError:
             raise CliError(f"no note #{nid} on {args.uid} (`logr show {args.uid}` lists them)") from None
         except ValueError as exc:
@@ -1605,7 +1611,7 @@ NOTIFY_PREF_KEYS = notify.VALIDATED_PREF_KEYS
 def cmd_mute(args: argparse.Namespace, ctx: Ctx) -> int:
     """Phase 9.3: no reminders, moved alerts or calendar alarms about one
     tracked hackathon (--undo to hear about it again; no UID: list them)."""
-    db, scope = ctx.store.db, Scope.user(LOCAL_USER)
+    db, scope = ctx.store.db, ctx.scope  # with --ws, your own mute on that workspace's board
     if args.uid is None:
         if args.undo:
             raise CliError("which hackathon? `logr mute --undo UID`", 2)
@@ -1629,7 +1635,7 @@ def cmd_mute(args: argparse.Namespace, ctx: Ctx) -> int:
     except limits.LimitReached as exc:
         raise CliError(str(exc)) from None
     print(f"Muted {args.uid}: no reminders, moved alerts or calendar alarms about it. "
-          f"Undo with `logr mute --undo {args.uid}`.")
+          f"Undo with `logr mute --undo {args.uid}{ctx.ws_flag}`.")
     return 0
 
 
@@ -1824,10 +1830,12 @@ def build_parser() -> argparse.ArgumentParser:
     mu = sub.add_parser("mute", help="no reminders about a tracked hackathon (--undo; no UID: list them)")
     mu.add_argument("uid", nargs="?", help="a tracked hackathon's uid; none: list muted ones")
     mu.add_argument("--undo", action="store_true", help="get reminders about it again")
+    _add_ws_arg(mu, need=Role.VIEWER)  # a mute is each member's own: viewers too
     mu.set_defaults(fn=cmd_mute)
 
     sh = sub.add_parser("show", help="details, timeline, date changes and your tracking for one hackathon")
     sh.add_argument("uid", help="e.g. devfolio:931ca9149c46417bb0526ce1eb44b920")
+    _add_ws_arg(sh, need=Role.VIEWER)
     sh.set_defaults(fn=cmd_show)
 
     st = sub.add_parser("status", help="last sync result per source")
@@ -1918,23 +1926,29 @@ def build_parser() -> argparse.ArgumentParser:
     ut = sub.add_parser("untrack", help=f"stop tracking: to the trash for {tracking.TRASH_DAYS} days (`logr restore`)")
     ut.add_argument("uid")
     ut.add_argument("--forever", action="store_true", help="delete it now, with its notes, team and checklist")
+    _add_ws_arg(ut)
     ut.set_defaults(fn=cmd_untrack)
 
     # Phase 9.4: trash, archive, links and outcome; 9.5: portfolio
     rs = sub.add_parser("restore", help="bring an untracked hackathon back from the trash")
     rs.add_argument("uid")
+    _add_ws_arg(rs)
     rs.set_defaults(fn=cmd_restore)
-    sub.add_parser("trash", help="what you untracked, until it's deleted").set_defaults(fn=cmd_trash)
+    tsh = sub.add_parser("trash", help="what you untracked, until it's deleted")
+    _add_ws_arg(tsh, need=Role.VIEWER)
+    tsh.set_defaults(fn=cmd_trash)
     ar = sub.add_parser("archive", help="put a tracked hackathon away (out of mine, reminders and the feed)")
     ar.add_argument("uid", nargs="?")
     ar.add_argument("--finished", action="store_true", help="archive every finished one (over, or won/lost/...)")
     ar.add_argument("--undo", action="store_true", help="unarchive UID")
+    _add_ws_arg(ar)
     ar.set_defaults(fn=cmd_archive)
     lk = sub.add_parser("links", help="your demo, deck and submission links (https://; `none` clears one)")
     lk.add_argument("uid")
     lk.add_argument("--demo", metavar="URL")
     lk.add_argument("--deck", metavar="URL")
     lk.add_argument("--submission", metavar="URL")
+    _add_ws_arg(lk)
     lk.set_defaults(fn=cmd_links)
     oc = sub.add_parser("outcome", help="placement, prize won, payout and results date (`none` clears one)")
     oc.add_argument("uid")
@@ -1943,10 +1957,12 @@ def build_parser() -> argparse.ArgumentParser:
     oc.add_argument("--payout", choices=[*tracking.PAYOUT_STATES, _CLEAR],
                     help="pending: you're reminded if it hasn't come 30 days after the results")
     oc.add_argument("--results", metavar="WHEN", help="when results came out: YYYY-MM-DD or 'YYYY-MM-DD HH:MM'")
+    _add_ws_arg(oc)
     oc.set_defaults(fn=cmd_outcome)
     pf = sub.add_parser("portfolio", help="finished hackathons with outcome, links and team (Markdown or JSON)")
     pf.add_argument("-f", "--format", choices=["md", "json"], default="md")
     pf.add_argument("-o", "--output", metavar="FILE", help="write to FILE instead of stdout")
+    _add_ws_arg(pf, need=Role.VIEWER)
     pf.set_defaults(fn=cmd_portfolio)
 
     mk = sub.add_parser("mark", help="set your status for a tracked hackathon")
@@ -1968,6 +1984,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help=f"months to show, ending with this one (default {stats.MONTHS_DEFAULT}, "
                          f"at most {stats.MONTHS_MAX})")
     sa.add_argument("--json", action="store_true", help="print what GET /api/stats returns")
+    _add_ws_arg(sa, need=Role.VIEWER)
     sa.set_defaults(fn=cmd_stats)
 
     no = sub.add_parser("note", help="append a timestamped note (--edit ID / --rm ID change one)")
@@ -1977,18 +1994,21 @@ def build_parser() -> argparse.ArgumentParser:
     # give it to the ``text`` positional)
     no.add_argument("--edit", nargs="+", metavar="ID TEXT", help="replace note ID's text (ids: `logr show UID`)")
     no.add_argument("--rm", type=int, metavar="ID", help="delete note ID")
+    _add_ws_arg(no)
     no.set_defaults(fn=cmd_note)
 
     rp = sub.add_parser("repo", help="set (or --clear) the project repo URL")
     rp.add_argument("uid")
     rp.add_argument("url", nargs="?")
     rp.add_argument("--clear", action="store_true")
+    _add_ws_arg(rp)
     rp.set_defaults(fn=cmd_repo)
 
     tm = sub.add_parser("team", help="add or remove a teammate")
     tm.add_argument("uid")
     tm.add_argument("action", choices=["add", "rm"])
     tm.add_argument("name", nargs="+")
+    _add_ws_arg(tm)
     tm.set_defaults(fn=cmd_team)
 
     td = sub.add_parser("todo", help="checklist: add, edit, done, undo, rm")

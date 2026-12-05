@@ -178,3 +178,62 @@ def test_a_listing_someone_added_by_hand_stays_on_the_board_that_shares_it(db, c
     assert "no hackathon" in capsys.readouterr().err
     assert run(db, "track", own, "--ws", "Team") == 0
     assert "Already tracking Garage Hack" in capsys.readouterr().out
+
+
+def test_ws_on_phase_9_4s_commands_trash_archive_outcome_portfolio_stats_and_mute(db, capsys):
+    """Merge of 9.2 and 9.4/9.3/9.5: every command about a tracked hackathon
+    takes ``--ws``, with the role the API asks for (viewers read, and mute for
+    themselves; editors change; a note is its author's or an owner's)."""
+    wid, token = alices_team(db)
+    assert run(db, "ws", "join", f"http://127.0.0.1:8000/join/#{token}") == 0
+    s = Store(db)
+    try:
+        board = Tracker(s.db, Scope.workspace(wid), actor_id=ALICE)
+        board.track(UID, Status.WON)
+        alices = board.append_note(UID, "alice's plan").note_entries[0].id
+    finally:
+        s.close()
+    ws = ("--ws", "Team")
+    for argv in (["links", UID, "--demo", "https://demo.example"], ["outcome", UID, "--placement", "1st"],
+                 ["repo", UID, "https://github.com/a/b"], ["team", UID, "add", "Ravi"], ["note", UID, "mine"],
+                 ["archive", UID], ["archive", UID, "--undo"], ["untrack", UID], ["restore", UID], ["mute", UID]):
+        assert run(db, *argv, *ws) == 0, (argv, capsys.readouterr())
+    assert run(db, "note", UID, "--rm", str(alices), *ws) == 1  # an editor changes only their own notes
+    assert "author" in capsys.readouterr().err
+    capsys.readouterr()
+    for argv, want in ((["show", UID], "1st"), (["trash"], "The trash is empty"), (["mute"], UID),
+                       (["portfolio"], "1st"), (["stats", "--json"], '"workspace_id": ' + str(wid))):
+        assert run(db, *argv, *ws) == 0, argv
+        assert want in capsys.readouterr().out, argv
+    s = Store(db)
+    try:
+        t = Tracker(s.db, Scope.workspace(wid)).get(UID)
+        assert t is not None and t.demo_url == "https://demo.example" and t.repo_url == "https://github.com/a/b"
+        assert t.team == ["Ravi"] and t.deleted_at is None and t.archived_at is None
+        assert [n.text for n in t.note_entries] == ["alice's plan", "mine"]
+        assert Tracker(s.db, Scope.user(LOCAL)).all() == []  # the local user's own board is untouched
+        kinds = [e.kind for e in reversed(workspaces.activity(s.db, LOCAL, wid))]
+        assert kinds[-4:] == ["archived", "unarchived", "untracked", "restored"]
+    finally:
+        s.close()
+    assert run(db, "untrack", UID, "--forever", *ws) == 0
+    assert run(db, "trash", *ws) == 0 and "The trash is empty" in capsys.readouterr().out
+
+
+def test_a_viewer_reads_the_workspaces_trash_portfolio_and_stats_and_mutes_but_changes_nothing(db, capsys):
+    wid, token = alices_team(db, role="viewer")
+    s = Store(db)
+    try:
+        Tracker(s.db, Scope.workspace(wid), actor_id=ALICE).track(UID)
+    finally:
+        s.close()
+    assert run(db, "ws", "join", f"http://127.0.0.1:8000/join/#{token}") == 0
+    for argv in (["trash"], ["portfolio"], ["stats"], ["show", UID], ["mute", UID], ["mute", UID, "--undo"]):
+        assert run(db, *argv, "--ws", "Team") == 0, (argv, capsys.readouterr())
+    for argv in (["untrack", UID], ["restore", UID], ["archive", UID], ["archive", "--finished"],
+                 ["links", UID, "--demo", "https://d.example"], ["outcome", UID, "--placement", "1st"],
+                 ["note", UID, "hi"], ["repo", UID, "--clear"], ["team", UID, "add", "X"]):
+        assert run(db, *argv, "--ws", "Team") == 1, argv
+        assert "editor" in capsys.readouterr().err, argv
+    capsys.readouterr()
+    assert run(db, "trash", "--ws", "Nope") == 1
