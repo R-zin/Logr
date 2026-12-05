@@ -4,7 +4,9 @@ Discovery: ``logr sync``, ``logr list``, ``logr show``, ``logr status`` (sync st
 ``logr not-interested`` (hide a listing; ``--undo``). ``logr list`` filters on
 kind, country, who it's open to and entry fee, sorts five ways, and with
 ``--mark-seen`` / ``--new`` tracks what's new since you last looked.
-Tracking: ``logr track/untrack/mark/mine/note/repo/team/todo``.
+Tracking: ``logr track/untrack/mark/mine/note/repo/team/todo``; Phase 9.4:
+``logr links``, ``logr outcome``, ``logr archive``, ``logr trash``, ``logr restore``,
+and ``logr portfolio`` (9.5).
 Hackathons added by hand: ``logr add``, ``logr edit``, ``logr remove``.
 Saved searches and preferences: ``logr search ...``, ``logr prefs ...``.
 Reminders and calendar: ``logr notify``, ``logr daemon``, ``logr ics``, ``logr feed-url``.
@@ -43,8 +45,10 @@ from logr import (
     manual,
     migrations,
     notify,
+    portfolio,
     retention,
     scopes,
+    tracking,
     userdata,
 )
 from logr.dedupe import Listing, group
@@ -208,7 +212,7 @@ class Ctx:
         return self.tz_name or "local time"
 
     def tracked_map(self) -> dict[str, Tracked]:
-        return {t.uid: t for t in self.tracker.all()}
+        return {t.uid: t for t in self.tracker.all(include_archived=True)}  # archived is still tracked
 
     def require_tracked(self, uid: str) -> Tracked:
         t = self.tracker.get(uid)
@@ -456,22 +460,33 @@ def _print_tracking(t: Tracked, h: Hackathon | None, ctx: Ctx) -> None:
     tz, now = ctx.tz, utcnow()
     print("  Tracking:")
     print(f"    {'Status':<18} {t.status}  (tracking since {_fmt_dt(t.added_at, tz)})")
-    na = next_action(ctx.best(t.uid) if h is not None else None, t, now)
+    if t.archived_at:  # Phase 9.4
+        print(f"    {'Archived':<18} {_fmt_dt(t.archived_at, tz)}  (`logr archive --undo {t.uid}` brings it back)")
+    na = None if t.archived_at else next_action(ctx.best(t.uid) if h is not None else None, t, now)
     if na:
         print(f"    {'Next action':<18} {na.label}, {_fmt_dt(na.at, tz, na.approximate)} (in {_fmt_delta(na.at, now)})")
     if t.team:
         print(f"    {'Team':<18} {', '.join(t.team)}")
     if t.repo_url:
         print(f"    {'Repo':<18} {t.repo_url}")
+    for label, value in (("Demo", t.demo_url), ("Deck", t.deck_url), ("Submission", t.submission_url),
+                         ("Placement", t.placement), ("Prize won", t.prize_won), ("Payout", t.payout_status),
+                         ("Results", t.results_at and _fmt_dt(t.results_at, tz))):
+        if value:
+            print(f"    {label:<18} {value}")
     if t.checklist:
         print("    Checklist:")
         for it in t.checklist:
             due = f"  (due {_fmt_dt(it.due_at, tz)})" if it.due_at else ""
             print(f"      #{it.id:<4} [{'x' if it.done else ' '}] {it.text}{due}")
-    if t.notes:
+    if t.note_entries:
         print("    Notes:")
-        for line in t.notes.splitlines():
-            print(f"      {line}")
+        for n in t.note_entries:  # each note once, with its id (`logr note UID --edit ID`), its lines indented
+            edited = " (edited)" if n.edited_at else ""
+            first, *rest = n.text.splitlines() or [""]
+            print(f"      #{n.id:<4} {_fmt_dt(n.created_at, tz)}{edited}  {first}")
+            for line in rest:
+                print(f"            {line}")
     hist = ctx.tracker.history(t.uid)
     if hist:
         print("    Status history:")
@@ -924,7 +939,8 @@ def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
           f"{p.enrichments} cached detail pages (delisted > {retention.ENRICH_DAYS} days), "
           f"{p.listings} listings delisted > {retention.LISTING_DAYS} days and untracked "
           f"(+{p.date_changes} date changes), {p.sessions} expired sessions, "
-          f"{p.disabled_listings} listings from sources turned off (LOGR_SOURCES) that nobody tracks.")
+          f"{p.disabled_listings} listings from sources turned off (LOGR_SOURCES) that nobody tracks, "
+          f"{p.trash} untracked hackathons in the trash > {retention.TRASH_DAYS} days.")
     return 0
 
 
@@ -981,15 +997,120 @@ def cmd_track(args: argparse.Namespace, ctx: Ctx) -> int:
         if args.status and Status(args.status) != existing.status:
             print(f"Use `logr mark {args.uid} {args.status}` to change it.")
         return 0
+    if ctx.tracker.in_trash(args.uid):  # Phase 9.4: back as it was, notes and all
+        t = _tracker_call(ctx.tracker.restore, args.uid)
+        print(f"★ Restored {_label(args.uid, h)} from the trash — status: {t.status}")
+        return 0
     t = ctx.tracker.track(args.uid, Status(args.status or Status.INTERESTED))
     print(f"★ Tracking {_label(args.uid, h)} — status: {t.status}")
     return 0
 
 
 def cmd_untrack(args: argparse.Namespace, ctx: Ctx) -> int:
+    label = _label(args.uid, ctx.listing(args.uid))
+    if args.forever:
+        if not ctx.tracker.purge(args.uid):
+            raise CliError(f"not tracking {args.uid}")
+        print(f"Deleted {label} with its notes, team and checklist")
+        return 0
     if not ctx.tracker.untrack(args.uid):
         raise CliError(f"not tracking {args.uid}")
-    print(f"Stopped tracking {_label(args.uid, ctx.listing(args.uid))}")
+    print(f"Moved {label} to the trash; it's deleted after {tracking.TRASH_DAYS} days. "
+          f"Undo: `logr restore {args.uid}`")
+    return 0
+
+
+# --- Phase 9.4: trash, archive, links and outcome -----------------------------
+
+
+def cmd_restore(args: argparse.Namespace, ctx: Ctx) -> int:
+    try:
+        t = _tracker_call(ctx.tracker.restore, args.uid)
+    except CliError as exc:
+        if "not found" in str(exc):
+            raise CliError(f"{args.uid} isn't in the trash (see `logr trash`)") from None
+        raise
+    print(f"★ Restored {_label(args.uid, ctx.listing(args.uid))} — status: {t.status}")
+    return 0
+
+
+def cmd_trash(args: argparse.Namespace, ctx: Ctx) -> int:
+    items = ctx.tracker.trash()
+    if not items:
+        print("The trash is empty.")
+        return 0
+    print(f"{'UNTRACKED':<22} {'STATUS':<12} TITLE")
+    for t in items:
+        assert t.deleted_at is not None
+        h = ctx.listing(t.uid)
+        print(f"{_fmt_dt(t.deleted_at, ctx.tz):<22} {t.status:<12} {_clip(_label(t.uid, h), 70)}")
+    print(f"\n{len(items)} in the trash; each is deleted {tracking.TRASH_DAYS} days after it was untracked. "
+          "`logr restore UID` brings one back; `logr untrack --forever UID` deletes it now.")
+    return 0
+
+
+def cmd_archive(args: argparse.Namespace, ctx: Ctx) -> int:
+    if args.finished == bool(args.uid):
+        raise CliError("give a UID, or --finished to archive every finished hackathon", 2)
+    if args.finished:
+        if args.undo:
+            raise CliError("--undo takes a UID", 2)
+        done = ctx.tracker.archive_finished(ctx.best, utcnow())
+        print(f"Archived {len(done)} finished hackathon(s)" + (": " + ", ".join(done) if done else "."))
+        return 0
+    ctx.require_tracked(args.uid)
+    fn = ctx.tracker.unarchive if args.undo else ctx.tracker.archive
+    _tracker_call(fn, args.uid)
+    label = _label(args.uid, ctx.listing(args.uid))
+    print(f"Unarchived {label}" if args.undo else f"Archived {label}; `logr mine --archived` lists it")
+    return 0
+
+
+def _cleared(value: str | None) -> Any:
+    return None if value is not None and value.strip().lower() == _CLEAR else value
+
+
+def cmd_links(args: argparse.Namespace, ctx: Ctx) -> int:
+    changes = {f: _cleared(getattr(args, flag)) for flag, f in (("demo", "demo_url"), ("deck", "deck_url"),
+                                                                 ("submission", "submission_url"))
+               if getattr(args, flag) is not None}
+    if not changes:
+        raise CliError("give --demo, --deck or --submission (`none` clears one)", 2)
+    ctx.require_tracked(args.uid)
+    _tracker_call(ctx.tracker.update, args.uid, changes)
+    print(f"Links for {args.uid} saved")
+    return 0
+
+
+def cmd_outcome(args: argparse.Namespace, ctx: Ctx) -> int:
+    changes: dict[str, Any] = {f: _cleared(getattr(args, flag)) for flag, f in (
+        ("placement", "placement"), ("prize", "prize_won"), ("payout", "payout_status"))
+        if getattr(args, flag) is not None}
+    if args.results is not None:
+        r = _cleared(args.results)
+        changes["results_at"] = None if r is None else _parse_due(r, ctx.tz, "--results")
+    if not changes:
+        raise CliError("give --placement, --prize, --payout or --results (`none` clears one)", 2)
+    ctx.require_tracked(args.uid)
+    _tracker_call(ctx.tracker.update, args.uid, changes)
+    print(f"Outcome for {args.uid} saved")
+    return 0
+
+
+def cmd_portfolio(args: argparse.Namespace, ctx: Ctx) -> int:
+    entries = portfolio.build(ctx.tracker, ctx.best, utcnow())
+    if args.format == "json":
+        text = json.dumps(portfolio.to_json(entries), ensure_ascii=False, indent=2) + "\n"
+    else:
+        text = portfolio.to_markdown(entries)
+    if args.output:
+        try:
+            Path(args.output).write_text(text, encoding="utf-8")
+        except OSError as exc:
+            raise CliError(f"can't write {args.output}: {exc.strerror or exc}") from None
+        print(f"Wrote {len(entries)} hackathon(s) to {args.output}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
     return 0
 
 
@@ -1007,7 +1128,7 @@ def cmd_mark(args: argparse.Namespace, ctx: Ctx) -> int:
 def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
     now = utcnow()
     statuses = [Status(s) for s in args.status] if args.status else None
-    items = ctx.tracker.all(statuses)
+    items = ctx.tracker.all(statuses, include_archived=args.archived)
     hidden = 0
     if not args.all and not statuses:
         hidden = sum(1 for t in items if t.status in TERMINAL)
@@ -1024,7 +1145,8 @@ def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
     rows = []
     for t in items:
         h = ctx.listing(t.uid)
-        rows.append((t, h, next_action(ctx.best(t.uid) if h else None, t, now)))
+        na = None if t.archived_at else next_action(ctx.best(t.uid) if h else None, t, now)
+        rows.append((t, h, na))
     far = datetime.max.replace(tzinfo=UTC)
     rows.sort(key=lambda r: (r[2] is None, r[2].at if r[2] else far))
     print(f"{'STATUS':<12} {'NEXT ACTION':<28} {'WHEN':<22} {'IN':>8}  TITLE")
@@ -1033,7 +1155,8 @@ def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
             label, when, left = na.label, _fmt_dt(na.at, tz, na.approximate), _fmt_delta(na.at, now)
         else:
             label, when, left = "—", "—", ""
-        print(f"{t.status:<12} {_clip(label, 28):<28} {when:<22} {left:>8}  {_clip(h.title if h else t.uid, 60)}")
+        title = (h.title if h else t.uid) + (" (archived)" if t.archived_at else "")
+        print(f"{t.status:<12} {_clip(label, 28):<28} {when:<22} {left:>8}  {_clip(title, 60)}")
     extra = f" ({hidden} finished hidden; --all to show)" if hidden else ""
     print(f"\n{len(rows)} tracked{extra}. Times in {ctx.tz_label}.")
     return 0
@@ -1050,8 +1173,26 @@ def _tracker_call(fn, *a, **kw):
 
 
 def cmd_note(args: argparse.Namespace, ctx: Ctx) -> int:
+    text = " ".join(args.text)
+    if args.rm is not None and (args.edit is not None or text):
+        raise CliError("--rm takes no text and no --edit", 2)
+    if args.rm is None and not text.strip():
+        raise CliError("give the note's text", 2)
     ctx.require_tracked(args.uid)
-    _tracker_call(ctx.tracker.append_note, args.uid, " ".join(args.text))
+    if args.edit is not None or args.rm is not None:  # Phase 9.4; on your own board every note is yours
+        nid: int = next(v for v in (args.edit, args.rm) if v is not None)
+        try:
+            if args.rm is not None:
+                ctx.tracker.delete_note(args.uid, nid, others=True)
+            else:
+                ctx.tracker.edit_note(args.uid, nid, text, others=True)
+        except KeyError:
+            raise CliError(f"no note #{nid} on {args.uid} (`logr show {args.uid}` lists them)") from None
+        except ValueError as exc:
+            raise CliError(str(exc)) from None
+        print(f"Note #{nid} {'deleted' if args.rm is not None else 'saved'}")
+        return 0
+    _tracker_call(ctx.tracker.append_note, args.uid, text)
     print(f"Note added to {args.uid}")
     return 0
 
@@ -1082,6 +1223,23 @@ def cmd_todo(args: argparse.Namespace, ctx: Ctx) -> int:
         it = _tracker_call(tr.add_todo, args.uid, " ".join(args.text), due)
         when = f" (due {_fmt_dt(it.due_at, ctx.tz)})" if it.due_at else ""
         print(f"Added #{it.id}: {it.text}{when}")
+        return 0
+    if args.action == "edit":  # Phase 9.4: new text and/or due date
+        edits: dict[str, Any] = {}
+        if args.text:
+            edits["text"] = " ".join(args.text)
+        if args.due is not None:
+            due = _cleared(args.due)
+            edits["due_at"] = None if due is None else _parse_due(due, ctx.tz)
+        if not edits:
+            raise CliError("give the new text and/or --due (`none` clears the date)", 2)
+        try:
+            tr.edit_todo(args.uid, args.id, **edits)
+        except KeyError:
+            raise CliError(f"no todo #{args.id} on {args.uid}") from None
+        except ValueError as exc:
+            raise CliError(str(exc)) from None
+        print(f"Saved #{args.id}")
         return 0
     try:
         if args.action == "rm":
@@ -1494,9 +1652,39 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--status", choices=status_choices, help="initial status (default interested)")
     tr.set_defaults(fn=cmd_track)
 
-    ut = sub.add_parser("untrack", help="stop tracking (deletes notes, team, checklist)")
+    ut = sub.add_parser("untrack", help=f"stop tracking: to the trash for {tracking.TRASH_DAYS} days (`logr restore`)")
     ut.add_argument("uid")
+    ut.add_argument("--forever", action="store_true", help="delete it now, with its notes, team and checklist")
     ut.set_defaults(fn=cmd_untrack)
+
+    # Phase 9.4: trash, archive, links and outcome; 9.5: portfolio
+    rs = sub.add_parser("restore", help="bring an untracked hackathon back from the trash")
+    rs.add_argument("uid")
+    rs.set_defaults(fn=cmd_restore)
+    sub.add_parser("trash", help="what you untracked, until it's deleted").set_defaults(fn=cmd_trash)
+    ar = sub.add_parser("archive", help="put a tracked hackathon away (out of mine, reminders and the feed)")
+    ar.add_argument("uid", nargs="?")
+    ar.add_argument("--finished", action="store_true", help="archive every finished one (over, or won/lost/...)")
+    ar.add_argument("--undo", action="store_true", help="unarchive UID")
+    ar.set_defaults(fn=cmd_archive)
+    lk = sub.add_parser("links", help="your demo, deck and submission links (https://; `none` clears one)")
+    lk.add_argument("uid")
+    lk.add_argument("--demo", metavar="URL")
+    lk.add_argument("--deck", metavar="URL")
+    lk.add_argument("--submission", metavar="URL")
+    lk.set_defaults(fn=cmd_links)
+    oc = sub.add_parser("outcome", help="placement, prize won, payout and results date (`none` clears one)")
+    oc.add_argument("uid")
+    oc.add_argument("--placement", metavar="TEXT", help='e.g. "2nd place" or "Best use of AI"')
+    oc.add_argument("--prize", metavar="TEXT", help='what you won, e.g. "$500"')
+    oc.add_argument("--payout", choices=[*tracking.PAYOUT_STATES, _CLEAR],
+                    help="pending: you're reminded if it hasn't come 30 days after the results")
+    oc.add_argument("--results", metavar="WHEN", help="when results came out: YYYY-MM-DD or 'YYYY-MM-DD HH:MM'")
+    oc.set_defaults(fn=cmd_outcome)
+    pf = sub.add_parser("portfolio", help="finished hackathons with outcome, links and team (Markdown or JSON)")
+    pf.add_argument("-f", "--format", choices=["md", "json"], default="md")
+    pf.add_argument("-o", "--output", metavar="FILE", help="write to FILE instead of stdout")
+    pf.set_defaults(fn=cmd_portfolio)
 
     mk = sub.add_parser("mark", help="set your status for a tracked hackathon")
     mk.add_argument("uid")
@@ -1506,12 +1694,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     mi = sub.add_parser("mine", help="your tracked hackathons by next action")
     mi.add_argument("--status", action="append", choices=status_choices, help="only these statuses (repeatable)")
-    mi.add_argument("--all", "-a", action="store_true", help="include won/lost/withdrawn")
+    mi.add_argument("--all", "-a", action="store_true", help="include won/lost/rejected/withdrawn")
+    mi.add_argument("--archived", action="store_true", help="include archived ones")
     mi.set_defaults(fn=cmd_mine)
 
-    no = sub.add_parser("note", help="append a timestamped note")
+    no = sub.add_parser("note", help="append a timestamped note (--edit ID / --rm ID change one)")
     no.add_argument("uid")
-    no.add_argument("text", nargs="+")
+    no.add_argument("text", nargs="*")
+    no.add_argument("--edit", type=int, metavar="ID", help="replace note ID's text (ids: `logr show UID`)")
+    no.add_argument("--rm", type=int, metavar="ID", help="delete note ID")
     no.set_defaults(fn=cmd_note)
 
     rp = sub.add_parser("repo", help="set (or --clear) the project repo URL")
@@ -1526,7 +1717,7 @@ def build_parser() -> argparse.ArgumentParser:
     tm.add_argument("name", nargs="+")
     tm.set_defaults(fn=cmd_team)
 
-    td = sub.add_parser("todo", help="checklist: add, done, undo, rm")
+    td = sub.add_parser("todo", help="checklist: add, edit, done, undo, rm")
     td.add_argument("uid")
     tds = td.add_subparsers(dest="action", required=True)
     tda = tds.add_parser("add", help="add an item")
@@ -1535,6 +1726,10 @@ def build_parser() -> argparse.ArgumentParser:
     for action, help_ in (("done", "mark done"), ("undo", "mark not done"), ("rm", "delete")):
         x = tds.add_parser(action, help=help_)
         x.add_argument("id", type=int)
+    tde = tds.add_parser("edit", help="change an item's text and/or due date")  # Phase 9.4
+    tde.add_argument("id", type=int)
+    tde.add_argument("text", nargs="*")
+    tde.add_argument("--due", metavar="WHEN", help="YYYY-MM-DD or 'YYYY-MM-DD HH:MM'; `none` clears it")
     td.set_defaults(fn=cmd_todo)
 
     # hackathons added by hand

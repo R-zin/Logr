@@ -229,9 +229,9 @@ class UserSummary:
 
 def list_users(db: sqlite3.Connection) -> list[UserSummary]:
     migrations.migrate(db)
-    rows = db.execute(
+    rows = db.execute(  # what's tracked counts, not what's in the trash (Phase 9.4)
         "SELECT u.id, u.provider, u.login, u.name, u.created_at, u.last_login_at, u.disabled_at,"
-        " (SELECT COUNT(*) FROM tracked t WHERE t.scope_id = 'u:' || u.id),"
+        " (SELECT COUNT(*) FROM tracked t WHERE t.scope_id = 'u:' || u.id AND t.deleted_at IS NULL),"
         " (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id)"
         " FROM users u ORDER BY u.created_at, u.id").fetchall()
     return [UserSummary(r[0], r[1], r[2], r[3], _parse(r[4]), _parse(r[5]) if r[5] else None,

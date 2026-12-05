@@ -143,6 +143,20 @@ def test_hidden_listings_are_in_the_download(privacy):
     assert "Kept until you undo it or delete your account; they are in your data download." in privacy
 
 
+def test_tracking_depth_is_described(privacy):
+    # Phase 9.4: links and outcome kept, archive deletes nothing, untrack goes to the trash
+    for words in ("links to your demo, slide deck and submission",
+                  "the outcome you record (your placement, the prize you won, whether it has been paid out and "
+                  "when the results came out)",
+                  'stopping moves it to the trash, where you can restore it for <Period k="trash_days" />',
+                  "Archiving a hackathon only takes it out of your lists, reminders and calendar feed; nothing is "
+                  "deleted.",
+                  "the record that a prize reminder went out is kept while you track that hackathon, so it is "
+                  "sent once"):
+        assert words in privacy, words
+    assert "which deletes its notes, team and to-dos) or delete" not in privacy  # untrack no longer deletes at once
+
+
 def test_reminders_are_opt_in_is_stated(privacy):
     assert "Reminders and digests are opt-in." in privacy
     assert "Logr sends you nothing until you add a destination" in privacy

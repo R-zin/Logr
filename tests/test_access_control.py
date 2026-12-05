@@ -68,6 +68,10 @@ class Owner:
     manual_uid: str  # a hackathon they added by hand (Phase 8.4)
     suggestion_id: int  # their suggestion waiting for review
     community_uid: str  # a community listing (the admin's own suggestion, approved)
+    # Phase 9.4
+    note: int = 0  # their note on ``uid``
+    shared_note: int = 0  # their note on SHARED
+    trashed: str = ""  # a hackathon they untracked (in their trash)
 
 
 @dataclass(frozen=True)
@@ -141,7 +145,7 @@ ROUTES: dict[tuple[str, str], Route] = {
         Call("POST", f"/api/tracked/{o.uid}/notes", {"text": "mallory was here"})]),
     ("POST", "/api/tracked/{uid}/team"): Route(OWNED, lambda o: [
         Call("POST", f"/api/tracked/{o.uid}/team", {"name": "mallory"})]),
-    ("DELETE", "/api/tracked/{uid}/team/{name}"): Route(OWNED, lambda o: [
+    ("DELETE", "/api/tracked/{uid}/team/{name:path}"): Route(OWNED, lambda o: [
         Call("DELETE", f"/api/tracked/{o.uid}/team/{o.mate}"),
         Call("DELETE", f"/api/tracked/{SHARED}/team/{o.shared_mate}")]),
     ("POST", "/api/tracked/{uid}/todos"): Route(OWNED, lambda o: [
@@ -152,6 +156,21 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("DELETE", "/api/tracked/{uid}/todos/{item_id}"): Route(OWNED, lambda o: [
         Call("DELETE", f"/api/tracked/{o.uid}/todos/{o.todo}"),
         Call("DELETE", f"/api/tracked/{SHARED}/todos/{o.shared_todo}")]),
+    # Phase 9.4: archive, trash, editing notes and to-dos, any teammate's name; the portfolio
+    ("POST", "/api/tracked/archive-finished"): Route(PER_USER, _one("POST", "/api/tracked/archive-finished")),
+    ("POST", "/api/tracked/{uid}/restore"): Route(OWNED, lambda o: [
+        Call("POST", f"/api/tracked/{o.trashed}/restore")]),
+    ("PATCH", "/api/tracked/{uid}/notes/{note_id}"): Route(OWNED, lambda o: [
+        Call("PATCH", f"/api/tracked/{o.uid}/notes/{o.note}", {"text": "mallory was here"}),
+        Call("PATCH", f"/api/tracked/{SHARED}/notes/{o.shared_note}", {"text": "mallory was here"})]),
+    ("DELETE", "/api/tracked/{uid}/notes/{note_id}"): Route(OWNED, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/notes/{o.note}"),
+        Call("DELETE", f"/api/tracked/{SHARED}/notes/{o.shared_note}")]),
+    ("DELETE", "/api/tracked/{uid}/team"): Route(OWNED, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/team", params={"name": o.mate}),
+        Call("DELETE", f"/api/tracked/{SHARED}/team", params={"name": o.shared_mate})]),
+    ("GET", "/api/portfolio"): Route(PER_USER, lambda o: [
+        Call("GET", "/api/portfolio"), Call("GET", "/api/portfolio", params={"format": "md"})]),
     # saved searches and preferences
     ("GET", "/api/searches"): Route(PER_USER, _one("GET", "/api/searches")),
     ("PUT", "/api/searches/{name}"): Route(KEYED, lambda o: [
@@ -267,13 +286,16 @@ def _populate(c: TestClient, name: str, uid: str, n: int) -> dict[str, Any]:
     _ok(c.post("/api/tracked", headers=CSRF, json={"uid": uid, "status": "registered"}), 201)
     _ok(c.patch(f"/api/tracked/{uid}", headers=CSRF, json={
         "status": "team_formed", "status_note": f"{name} status note", "repo_url": f"https://github.com/{name}/repo"}))
-    _ok(c.post(f"/api/tracked/{uid}/notes", headers=CSRF, json={"text": f"{name} private note"}))
+    note = _ok(c.post(f"/api/tracked/{uid}/notes", headers=CSRF, json={"text": f"{name} private note"}))
     _ok(c.post(f"/api/tracked/{uid}/team", headers=CSRF, json={"name": f"{name}-mate"}))
     todo = _ok(c.post(f"/api/tracked/{uid}/todos", headers=CSRF, json={"text": f"{name} todo", "due_at": due}), 201)
     status = "registered" if name == "alice" else "interested"
     _ok(c.post("/api/tracked", headers=CSRF, json={"uid": SHARED, "status": status}), 201)
-    _ok(c.post(f"/api/tracked/{SHARED}/notes", headers=CSRF, json={"text": f"{name} shared note"}))
+    shared_note = _ok(c.post(f"/api/tracked/{SHARED}/notes", headers=CSRF, json={"text": f"{name} shared note"}))
     _ok(c.post(f"/api/tracked/{SHARED}/team", headers=CSRF, json={"name": f"{name}-shared-mate"}))
+    trashed = f"{uid}-old"  # Phase 9.4: tracked, then untracked into the trash
+    _ok(c.post("/api/tracked", headers=CSRF, json={"uid": trashed}), 201)
+    _ok(c.delete(f"/api/tracked/{trashed}", headers=CSRF), 204)
     shared = _ok(c.post(f"/api/tracked/{SHARED}/todos", headers=CSRF,
                         json={"text": f"{name} shared todo", "due_at": due}), 201)
     _ok(c.put(f"/api/searches/{name}-search", headers=CSRF, json={"filter": {"search": f"{name}query"}}))
@@ -290,7 +312,9 @@ def _populate(c: TestClient, name: str, uid: str, n: int) -> dict[str, Any]:
     return {"manual_uid": own["uid"], "suggestion_id": suggestion["id"],
             "todo": next(i["id"] for i in todo["checklist"] if i["text"] == f"{name} todo"),
             "shared_todo": next(i["id"] for i in shared["checklist"] if i["text"] == f"{name} shared todo"),
-            "session_id": session["id"], "feed_token": feed["url"].split("token=")[1]}
+            "session_id": session["id"], "feed_token": feed["url"].split("token=")[1],
+            "note": note["note_entries"][-1]["id"], "shared_note": shared_note["note_entries"][-1]["id"],
+            "trashed": trashed}
 
 
 @dataclass(frozen=True)
@@ -311,7 +335,7 @@ def template(tmp_path_factory) -> Template:
     db = root / "template.db"
     s = Store(db)
     s.upsert_many([_hackathon("a", "Hack A"), _hackathon("b", "Hack B"), _hackathon("shared", "Shared Hack"),
-                   _hackathon("open", "Open Hack")])
+                   _hackathon("open", "Open Hack"), _hackathon("a-old", "Old A"), _hackathon("b-old", "Old B")])
     tokens = {}
     for user_id, login in [("github:1001", "alice"), ("github:1002", "bob"), ("github:42", "root")]:
         s.db.execute("INSERT INTO users (id, provider, login, name, created_at) VALUES (?, 'github', ?, ?, ?)",
@@ -483,7 +507,8 @@ def test_nothing_bob_can_read_shows_alices_data(world):
     assert [s["id"] for s in world.b.get("/api/me/sessions").json()["sessions"]] == [bob.session_id]
     assert world.b.get("/api/feed").json()["url"].endswith(bob.feed_token)
     export = world.b.get("/api/me/export").json()
-    assert export["user_id"] == bob.user_id and {t["uid"] for t in export["tables"]["tracked"]} == {bob.uid, SHARED}
+    assert export["user_id"] == bob.user_id and {t["uid"] for t in export["tables"]["tracked"]} == {
+        bob.uid, SHARED, bob.trashed}  # what's in his trash is his data too (Phase 9.4)
     assert world.b.get("/api/hackathons", params={"saved": alice.search}).status_code == 404
     ics = world.b.get("/api/calendar.ics", params={"token": bob.feed_token}).text
     assert "Shared Hack" in ics and "Hack A" not in ics

@@ -82,10 +82,13 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>Hackathons you track.</strong> Which ones, your status for each and its history (with any note you
-            add to a status change), your notes, your project&apos;s repository link, the teammates&apos; names you type
-            in, and your to-do list with due dates. Kept until you stop tracking that hackathon (which deletes its notes,
-            team and to-dos) or delete your account. Only add teammates&apos; names they are happy for you to keep; only
-            you can see them.
+            add to a status change), your notes, your project&apos;s repository link, links to your demo, slide deck and
+            submission, the outcome you record (your placement, the prize you won, whether it has been paid out and when
+            the results came out), the teammates&apos; names you type in, and your to-do list with due dates. Kept until
+            you delete your account or stop tracking that hackathon: stopping moves it to the trash, where you can restore
+            it for <Period k="trash_days" />; after that it is deleted with its notes, team and to-dos at the next
+            clean-up. Archiving a hackathon only takes it out of your lists, reminders and calendar feed; nothing is
+            deleted. Only add teammates&apos; names they are happy for you to keep; only you can see them.
           </li>
           <li>
             <strong>Workspaces you join.</strong> If you are a member of a shared workspace: your membership and role,
@@ -135,7 +138,8 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>Reminder records.</strong> Which reminders and alerts went to which of your channels and when, so
-            nothing is sent twice (kept <Period k="sent_log_days" />); when your last reminder check ran; and, if a
+            nothing is sent twice (kept <Period k="sent_log_days" />, except that the record that a prize reminder went
+            out is kept while you track that hackathon, so it is sent once); when your last reminder check ran; and, if a
             channel failed to deliver a &quot;deadline moved&quot; alert, its text, so it can be retried (kept at most{" "}
             <Period k="retry_days" />). Deleted with your account.
           </li>

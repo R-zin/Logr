@@ -236,7 +236,8 @@ def test_tracker_refuses_a_bare_user_id(store):
         Tracker(store.db, ALICE)  # type: ignore[arg-type]
 
 
-def test_untracking_clears_that_boards_notes_and_mutes_only(store):
+def test_purging_clears_that_boards_notes_and_mutes_only(store):
+    # Phase 9.4: untrack moves to the trash; purge (and emptying the trash) deletes
     wid = workspace(store.db, "Team", {ALICE: "owner", BOB: "editor"})
     ws, mine = Tracker(store.db, Scope.workspace(wid), actor_id=ALICE), Tracker(store.db, Scope.user(ALICE))
     for tr in (ws, mine):
@@ -245,7 +246,7 @@ def test_untracking_clears_that_boards_notes_and_mutes_only(store):
     with store.db:
         store.db.executemany("INSERT INTO tracked_mutes (user_id, scope_id, uid) VALUES (?,?,?)",
                              [(BOB, f"w:{wid}", UID), (ALICE, f"u:{ALICE}", UID)])
-    assert ws.untrack(UID)
+    assert ws.untrack(UID) and ws.purge(UID)
     rows = {t: sorted(r[0] for r in store.db.execute(f"SELECT scope_id FROM {t}"))
             for t in ("tracked", "tracked_notes", "tracked_mutes")}
     assert rows == {"tracked": [f"u:{ALICE}"], "tracked_notes": [f"u:{ALICE}"], "tracked_mutes": [f"u:{ALICE}"]}

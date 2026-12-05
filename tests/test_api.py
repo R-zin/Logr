@@ -338,7 +338,10 @@ def test_tracking_lifecycle(client):
     assert t["hackathon"]["uid"] == "unstop:1794479" and t["hackathon"]["tracked_status"] == "interested"
     assert t["added_at"].endswith("Z")
     assert set(t) == {"uid", "status", "added_at", "updated_at", "notes", "repo_url", "team", "checklist",
-                      "next_action", "history", "hackathon"}
+                      "next_action", "history", "hackathon",
+                      # Phase 9.4 (tests/test_api_tracking_depth.py)
+                      "demo_url", "deck_url", "submission_url", "placement", "prize_won", "payout_status",
+                      "results_at", "archived_at", "deleted_at", "note_entries"}
 
     r = client.post("/api/tracked", json={"uid": "unstop:1794479", "status": "won"}, headers=H)
     assert r.status_code == 200 and r.json()["status"] == "interested"  # already tracked: unchanged
