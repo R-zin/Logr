@@ -457,9 +457,10 @@ export async function request<T>(method: string, path: string, opts: { query?: Q
   const headers: Record<string, string> = { Accept: "application/json" };
   if (method !== "GET" && method !== "HEAD") headers["X-Requested-With"] = "logr";
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const query = await withWorkspace(method, path, opts.query); // Phase 9.2: the board picked
   let res: Response;
   try {
-    res = await fetch(`/api${path}${buildQuery(withWorkspace(method, path, opts.query))}`, {
+    res = await fetch(`/api${path}${buildQuery(query)}`, {
       method,
       headers,
       credentials: "same-origin",
@@ -643,16 +644,37 @@ export function setCurrentWorkspaceId(id: number | null) {
   } catch {
     /* private mode: the choice lasts this page */
   }
+  checked = Promise.resolve(id); // picked from your own list (or a join): no need to ask again
+}
+
+let checked: Promise<number | null> | null = null;
+
+/** The stored board, checked once per page load against your workspaces, so a
+ * page never asks for the board of a workspace you've left or were removed
+ * from (it shows your own instead). Once checked, a later refusal is the
+ * server's 404, as it should be. */
+function checkedWorkspace(): Promise<number | null> {
+  const id = currentWorkspaceId();
+  if (!id) return Promise.resolve(null);
+  checked ??= fetch("/api/workspaces", { headers: { Accept: "application/json" }, credentials: "same-origin" })
+    .then((r) => (r.ok ? (r.json() as Promise<Workspaces>) : null))
+    .then((j) => {
+      if (j?.workspaces.some((w) => w.id === id)) return id;
+      setCurrentWorkspaceId(null);
+      return null;
+    })
+    .catch(() => id); // unreachable server: the request itself says so
+  return checked;
 }
 
 /** Tracking requests, and reading listings and the calendar, go to the
  * picked workspace's board (`?workspace_id=`); everything else is per user. */
-function withWorkspace(method: string, path: string, query?: Query): Query | undefined {
-  const id = currentWorkspaceId();
-  if (!id || (query && "workspace_id" in query)) return query;
+async function withWorkspace(method: string, path: string, query?: Query): Promise<Query | undefined> {
+  if (query && "workspace_id" in query) return query;
   const read = method === "GET" && (path === "/hackathons" || path.startsWith("/hackathons/") || path === "/calendar");
   if (!read && !path.startsWith("/tracked")) return query;
-  return { ...query, workspace_id: id };
+  const id = await checkedWorkspace();
+  return id ? { ...query, workspace_id: id } : query;
 }
 
 export type WorkspaceRole = "owner" | "editor" | "viewer";
