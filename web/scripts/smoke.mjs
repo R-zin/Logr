@@ -93,6 +93,16 @@ await check("email confirmation, bad link", "/confirm-email/?token=not-a-real-to
   expected = null;
   return shown;
 });
+// Phase 9.3: the one-click unsubscribe page asks for a click, and a bad token changes nothing
+await check("unsubscribe, bad link", "/unsubscribe/?token=not-a-real-token", async (t) => {
+  if (page.url().includes("token=") || !/Press Stop/.test(t)) return false;
+  expected = "400 /api/unsubscribe";
+  await page.getByRole("button", { name: "Stop these emails" }).click();
+  const shown = await page.getByText(/isn't valid/).waitFor().then(() => true, () => false);
+  await page.waitForLoadState("networkidle");
+  expected = null;
+  return shown;
+});
 // Phase 7.4 legal pages: the draft notice, the operator's details from /api/site
 // (loaded, not stuck on a skeleton), and the footer linking all three.
 const site = await (await fetch(B + "/api/site")).json();

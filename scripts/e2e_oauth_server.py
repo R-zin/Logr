@@ -78,7 +78,16 @@ def fake_smtp_last():
     em = OUTBOX[-1] if OUTBOX else None
     if em is None:
         return {"count": 0}
-    return {"count": len(OUTBOX), "to": em["To"], "subject": em["Subject"], "body": em.get_content()}
+    body = em.get_body(("plain",))  # Phase 9.3: emails are text + HTML
+    return {"count": len(OUTBOX), "to": em["To"], "subject": em["Subject"], "body": body.get_content() if body else ""}
+
+
+# --- Phase 9.3 (agent p9a): the token an email's unsubscribe link would carry ---
+@app.get("/api/fake-unsubscribe/token")
+def fake_unsubscribe_token(user: str, kind: str):
+    from logr import unsubscribe
+
+    return {"token": unsubscribe.make(cfg.session_secret or "", user, kind)}
 
 
 uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

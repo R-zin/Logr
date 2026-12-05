@@ -5,6 +5,7 @@ import { api, STATUSES, type Status, type TrackedOut } from "@/lib/api";
 import { STATUS_LABEL, statusLabel } from "@/lib/labels";
 import { endOfDayIso, formatDateTime, formatShort, relative, urgency } from "@/lib/time";
 import { IconPlus, IconTrash, IconX } from "./icons";
+import { MuteToggle } from "./MuteToggle";
 import { Approx, InlineError, SectionTitle, StatusChip, cx } from "./ui";
 
 type Mutate = (fn: () => Promise<TrackedOut>) => Promise<boolean>;
@@ -81,6 +82,7 @@ export function TrackingPanel({
           <h2 className="text-sm font-semibold">Your tracking</h2>
           <p className="text-xs text-muted">Tracked since {formatShort(t.added_at, tz, now)}</p>
         </div>
+        <MuteToggle uid={t.uid} className="ml-auto" /> {/* Phase 9.3 */}
         <button
           type="button"
           className="btn-ghost btn-sm text-muted hover:text-warm"
