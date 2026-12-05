@@ -133,6 +133,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/auth/logout-everywhere"): Route(PER_USER, _one("POST", "/api/auth/logout-everywhere"), ok=204),
     # tracking
     ("GET", "/api/tracked"): Route(PER_USER, _one("GET", "/api/tracked")),
+    ("GET", "/api/stats"): Route(PER_USER, _one("GET", "/api/stats")),  # Phase 9.5
     ("POST", "/api/tracked"): Route(PER_USER, _one("POST", "/api/tracked", {"uid": OPEN}), ok=201),
     ("PATCH", "/api/tracked/{uid}"): Route(OWNED, lambda o: [
         Call("PATCH", f"/api/tracked/{o.uid}", {"status": "withdrawn", "repo_url": "https://example.com/x"})]),
