@@ -463,6 +463,14 @@ def preview(db: sqlite3.Connection, user_id: str, token: str) -> InvitePreview:
                          member=role_of(db, user_id, inv.workspace_id) is not None)
 
 
+def forget_expired_emails(db: sqlite3.Connection, now: datetime) -> int:
+    """Clears the address of every email invite that has expired; how many.
+    Runs inside the caller's transaction (``logr.retention.prune``)."""
+    return db.execute("UPDATE workspace_invites SET email = NULL WHERE email IS NOT NULL"
+                      " AND expires_at IS NOT NULL AND replace(expires_at, '+00:00', 'Z') <= ?",
+                      (_iso(now),)).rowcount
+
+
 def accept(db: sqlite3.Connection, user_id: str, token: str) -> Workspace:
     """Join with the invite's role. Already a member: nothing changes (and the
     invite isn't used up). Refused when the workspace is full or the user is in
@@ -527,7 +535,8 @@ def activity(db: sqlite3.Connection, user_id: str, workspace_id: int, *, uid: st
     """The workspace's events, newest first (only those about ``uid`` if given;
     ``before``: older than that event id, for the next page)."""
     scope_for(db, user_id, workspace_id, Role.VIEWER)
-    sql, args = f"SELECT {_EVENT_COLS} FROM workspace_events WHERE workspace_id = ?", [workspace_id]
+    sql = f"SELECT {_EVENT_COLS} FROM workspace_events WHERE workspace_id = ?"
+    args: list[object] = [workspace_id]
     if uid is not None:
         sql += " AND uid = ?"
         args.append(uid)

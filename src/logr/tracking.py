@@ -440,8 +440,8 @@ class Tracker:
     def set_todo_assignee(self, uid: str, item_id: int, assignee_id: str | None) -> Tracked:
         """Assign a to-do to a member of the workspace (None: to everyone).
         Raises KeyError if the item doesn't belong to ``uid``."""
+        self._require_item(uid, item_id)  # first: someone else's to-do is "no such to-do", whoever is named
         assignee_id = self._assignee(assignee_id)
-        self._require_item(uid, item_id)
         with self.db:
             self.db.execute("UPDATE tracked_checklist SET assignee_id=? WHERE scope_id=? AND uid=? AND id=?",
                             (assignee_id, self.scope_id, uid, item_id))

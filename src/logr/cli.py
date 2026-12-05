@@ -924,7 +924,8 @@ def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
           f"{p.enrichments} cached detail pages (delisted > {retention.ENRICH_DAYS} days), "
           f"{p.listings} listings delisted > {retention.LISTING_DAYS} days and untracked "
           f"(+{p.date_changes} date changes), {p.sessions} expired sessions, "
-          f"{p.disabled_listings} listings from sources turned off (LOGR_SOURCES) that nobody tracks.")
+          f"{p.disabled_listings} listings from sources turned off (LOGR_SOURCES) that nobody tracks, "
+          f"{p.invite_emails} addresses of expired workspace invites.")
     return 0
 
 

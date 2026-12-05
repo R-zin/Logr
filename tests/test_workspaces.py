@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from logr import accounts, limits, notify, scopes, tracking, userdata, workspaces
+from logr import accounts, limits, scopes, tracking, userdata, workspaces
 from logr.models import Hackathon, Source, owner_key
 from logr.notify import NotifierConfig, collect, run_pass
 from logr.scopes import Forbidden, NotFound, Role, Scope
@@ -330,6 +330,21 @@ def test_an_email_invite_keeps_the_address_until_it_is_used_or_revoked(store):
         workspaces.create_invite(store.db, ALICE, wid, email="not an address")
 
 
+def test_logr_prune_forgets_the_address_of_an_expired_email_invite(store, clock):
+    from logr import retention
+    wid = workspaces.create(store.db, ALICE, "Team").id
+    workspaces.create_invite(store.db, ALICE, wid, email="bob@example.com")
+    clock.at = T0 + timedelta(days=2)
+    workspaces.create_invite(store.db, ALICE, wid, email="carol@example.com")
+    at = T0 + workspaces.INVITE_TTL + timedelta(hours=1)  # the first has expired, the second hasn't
+    assert retention.prune(store.db, at, dry_run=True).invite_emails == 1
+    assert len(store.db.execute("SELECT 1 FROM workspace_invites WHERE email IS NOT NULL").fetchall()) == 2
+    p = retention.prune(store.db, at)
+    assert p.invite_emails == 1 and p.total >= 1
+    assert [i.email for i in workspaces.invites(store.db, ALICE, wid)] == ["carol@example.com", None]
+    assert retention.prune(store.db, at).invite_emails == 0
+
+
 # --- moving a personal hackathon into a workspace ---------------------------------------------------
 
 
@@ -367,7 +382,8 @@ def test_moving_takes_your_mute_along(store):
     wid = team(store.db)
     _personal(store)
     with store.db:
-        store.db.execute("INSERT INTO tracked_mutes (user_id, scope_id, uid) VALUES (?,?,?)", (ALICE, f"u:{ALICE}", UID))
+        store.db.execute("INSERT INTO tracked_mutes (user_id, scope_id, uid) VALUES (?,?,?)",
+                         (ALICE, f"u:{ALICE}", UID))
     workspaces.move(store.db, ALICE, UID, wid)
     rows = [tuple(r) for r in store.db.execute("SELECT user_id, scope_id, uid FROM tracked_mutes")]
     assert rows == [(ALICE, f"w:{wid}", UID)]

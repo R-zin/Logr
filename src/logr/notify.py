@@ -96,7 +96,8 @@ from logr.tracking import TERMINAL, Tracked, Tracker, upcoming
 
 DEFAULT_OFFSETS: tuple[timedelta, ...] = (timedelta(days=7), timedelta(days=1), timedelta(hours=3))
 
-MessageKind = Literal["reminder", "moved", "health", "test", "confirm"]
+MessageKind = Literal["reminder", "moved", "health", "test", "confirm",
+                      "invite"]  # Phase 9.2: a workspace invitation, by email
 
 MAX_OFFSET = timedelta(days=60)
 MAX_OFFSETS = 6

@@ -338,7 +338,9 @@ def test_tracking_lifecycle(client):
     assert t["hackathon"]["uid"] == "unstop:1794479" and t["hackathon"]["tracked_status"] == "interested"
     assert t["added_at"].endswith("Z")
     assert set(t) == {"uid", "status", "added_at", "updated_at", "notes", "repo_url", "team", "checklist",
-                      "next_action", "history", "hackathon"}
+                      "next_action", "history", "hackathon",
+                      "workspace_id", "note_entries"}  # Phase 9.2: whose board; notes with their authors
+    assert t["workspace_id"] is None and t["note_entries"] == []
 
     r = client.post("/api/tracked", json={"uid": "unstop:1794479", "status": "won"}, headers=H)
     assert r.status_code == 200 and r.json()["status"] == "interested"  # already tracked: unchanged
@@ -373,7 +375,8 @@ def test_tracking_lifecycle(client):
     r = client.post(u + "/todos", json={"text": "slides", "due_at": iso(d(1))}, headers=H)
     assert r.status_code == 201
     [item] = r.json()["checklist"]
-    assert item == {"id": item["id"], "text": "slides", "done": False, "due_at": iso(d(1))}
+    assert item == {"id": item["id"], "text": "slides", "done": False, "due_at": iso(d(1)),
+                    "assignee_id": None}  # Phase 9.2: whom it's for, on a workspace's board
     assert r.json()["next_action"]["label"] == "todo: slides"
     r = client.post(u + "/todos", json={"text": "video"}, headers=H)
     assert r.status_code == 201 and r.json()["checklist"][1]["due_at"] is None
