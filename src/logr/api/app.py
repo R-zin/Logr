@@ -21,6 +21,7 @@ from logr.notify import NotifierConfig
 from logr.store import enabled_sources
 
 from . import account, admin, feeds, hackathons, health, searches, security, site, sync, tracking
+from . import controls as controls_routes
 from . import discovery as discovery_routes
 from . import manual as manual_routes
 from . import portfolio as portfolio_routes
@@ -91,6 +92,7 @@ def create_app(
     app.include_router(discovery_routes.router)  # Phase 8.3: not interested, last visit
     app.include_router(stats_routes.router)  # Phase 9.5: the Stats page
     app.include_router(portfolio_routes.router)  # Phase 9.5: GET /api/portfolio
+    app.include_router(controls_routes.router)  # Phase 9.3: mutes, one-click unsubscribe
 
     if static_dir is not None and Path(static_dir).is_dir():
         app.router.routes.append(_StaticMount("/", app=security.DashboardFiles(directory=static_dir),

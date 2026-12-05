@@ -43,3 +43,7 @@ SUGGESTIONS_DAY_MAX = 20  # suggestions one user makes in any 24 hours (rejected
 SKILLS_MAX = 20  # skills in one profile
 SKILL_CHARS = 40  # one skill
 NOT_INTERESTED_MAX = 2_000  # listings one user has hidden
+
+# Phase 9.1 and 9.3: saved-search digests, mutes
+DIGEST_ITEMS = 20  # new listings shown per saved search in one digest (the rest are counted)
+MUTES_MAX = 1_000  # tracked hackathons one user has muted, over all their boards

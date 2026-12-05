@@ -13,7 +13,7 @@ from logr.sources.luma import resolve_place
 from . import ratelimit
 from .deps import UserViewDep, View, bad_request, not_found
 from .feeds import email_needs_link, send_link
-from .schemas import PrefIn, PrefOut, PrefSet, SearchIn, SearchOut
+from .schemas import AlertIn, PrefIn, PrefOut, PrefSet, SearchIn, SearchOut
 
 router = APIRouter(prefix="/api")
 
@@ -27,14 +27,16 @@ def _default_name(view: View) -> str | None:
     return _norm_name(d) if d else None
 
 
-def _search_out(name: str, f: Filter, default: str | None) -> SearchOut:
-    return SearchOut(name=name, filter=f.to_dict(), description=f.describe(), is_default=default == name)
+def _search_out(name: str, f: Filter, default: str | None, alert: str = "off") -> SearchOut:
+    return SearchOut(name=name, filter=f.to_dict(), description=f.describe(), is_default=default == name,
+                     alert=alert)  # type: ignore[arg-type]
 
 
 @router.get("/searches", response_model=list[SearchOut])
 def list_searches(view: UserViewDep) -> list[SearchOut]:
     default = _default_name(view)
-    return [_search_out(n, f, default) for n, f in view.searches.all()]
+    alerts = view.searches.alerts()
+    return [_search_out(n, f, default, alerts.get(n, "off")) for n, f in view.searches.all()]
 
 
 @router.put("/searches/{name}", response_model=SearchOut)
@@ -46,11 +48,22 @@ def save_search(name: str, body: SearchIn, view: UserViewDep) -> SearchOut:
     if f.is_empty():
         raise bad_request("nothing to save; give at least one filter criterion")
     try:
-        view.searches.save(name, f)
+        view.searches.save(name, f, alert=body.alert)
     except ValueError as exc:
         raise bad_request(str(exc)) from None
     key = _norm_name(name)
-    return _search_out(key, view.searches.get(key) or f, _default_name(view))
+    return _search_out(key, view.searches.get(key) or f, _default_name(view), view.searches.alerts().get(key, "off"))
+
+
+@router.put("/searches/{name}/alert", response_model=SearchOut)
+def set_search_alert(name: str, body: AlertIn, view: UserViewDep) -> SearchOut:
+    """Phase 9.1: digests of new matches for this search (off, instant, daily, weekly)."""
+    key = _norm_name(name)
+    if not view.searches.set_alert(key, body.alert):
+        raise not_found(f"no saved search {key!r}")
+    f = view.searches.get(key)
+    assert f is not None
+    return _search_out(key, f, _default_name(view), body.alert)
 
 
 @router.delete("/searches/{name}", status_code=204)
@@ -69,7 +82,7 @@ def get_prefs(view: UserViewDep) -> dict[str, PrefOut]:
     return {k: PrefOut(value=_display(k, values.get(k)), description=desc) for k, desc in PREF_KEYS.items()}
 
 
-NOTIFY_PREF_KEYS = frozenset({"notify_email", "notify_telegram_chat", "notify_discord_webhook", "remind_offsets"})
+NOTIFY_PREF_KEYS = notify.VALIDATED_PREF_KEYS
 MASK_CHAR = "\u2022"  # "•", which notify.mask_secret uses for the hidden part
 
 
@@ -106,7 +119,8 @@ def validate_pref(key: str, value: str, view: View) -> str:
             # The client only ever sees the masked form; never store it back.
             current = view.prefs.get(key)
             if MASK_CHAR in value or (current and value == notify.mask_secret(current)):
-                raise bad_request("enter the full webhook URL")
+                raise bad_request("enter the full ntfy topic address" if key == "notify_ntfy"
+                                  else "enter the full webhook URL")
         try:
             value = notify.validate_pref(key, value)
         except ValueError as exc:

@@ -35,7 +35,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import logr.sync
-from logr import accounts, notify, userdata
+from logr import accounts, notify, unsubscribe, userdata
 from logr.api import create_app
 from logr.auth import SESSION_COOKIE, AuthConfig
 from logr.models import Hackathon, Source
@@ -89,6 +89,7 @@ KEYED = "per-user, names a key"  # the key is in the caller's own space
 ADMIN = "admin"
 AUTH = "auth-flow"
 TOKEN = "token"  # the credential is a token in the request, not the session
+ONE_CLICK = "one-click"  # a token, and no CSRF header: mail programs send it so (RFC 8058)
 DOCS = "docs"
 STATIC = "static"
 
@@ -177,6 +178,8 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("PUT", "/api/searches/{name}"): Route(KEYED, lambda o: [
         Call("PUT", f"/api/searches/{o.search}", {"filter": {"search": "mallory"}})]),
     ("DELETE", "/api/searches/{name}"): Route(OWNED, lambda o: [Call("DELETE", f"/api/searches/{o.search}")], ok=204),
+    ("PUT", "/api/searches/{name}/alert"): Route(OWNED, lambda o: [
+        Call("PUT", f"/api/searches/{o.search}/alert", {"alert": "daily"})]),
     ("GET", "/api/prefs"): Route(PER_USER, _one("GET", "/api/prefs")),
     ("PUT", "/api/prefs/{key}"): Route(KEYED, _one("PUT", "/api/prefs/tz", {"value": "Asia/Kolkata"})),
     ("DELETE", "/api/prefs/{key}"): Route(KEYED, _one("DELETE", "/api/prefs/tz"), ok=204),
@@ -197,6 +200,16 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/notify/email/resend"): Route(PER_USER, _one("POST", "/api/notify/email/resend"), ok=400),
     ("POST", "/api/email/confirm"): Route(TOKEN, _one("POST", "/api/email/confirm", {"token": "no-such-token"}),
                                           ok=400),
+    # Phase 9.3: muting a hackathon on your board, and one-click unsubscribe from an email
+    ("GET", "/api/tracked/{uid}/mute"): Route(OWNED, lambda o: [Call("GET", f"/api/tracked/{o.uid}/mute")]),
+    ("PUT", "/api/tracked/{uid}/mute"): Route(OWNED, lambda o: [Call("PUT", f"/api/tracked/{o.uid}/mute")]),
+    ("DELETE", "/api/tracked/{uid}/mute"): Route(OWNED, lambda o: [Call("DELETE", f"/api/tracked/{o.uid}/mute")]),
+    ("POST", "/api/unsubscribe"): Route(ONE_CLICK, lambda o: [
+        Call("POST", "/api/unsubscribe", params={"token": unsubscribe.make(ENV["LOGR_SESSION_SECRET"], o.user_id,
+                                                                           "digest")})]),
+    ("GET", "/api/unsubscribe"): Route(TOKEN, lambda o: [
+        Call("GET", "/api/unsubscribe", params={"token": unsubscribe.make(ENV["LOGR_SESSION_SECRET"], o.user_id,
+                                                                          "digest")})], ok=303),
     # the account
     ("GET", "/api/me/export"): Route(PER_USER, _one("GET", "/api/me/export")),
     ("DELETE", "/api/me"): Route(PER_USER, _one("DELETE", "/api/me"), ok=204),
@@ -301,6 +314,7 @@ def _populate(c: TestClient, name: str, uid: str, n: int) -> dict[str, Any]:
                         json={"text": f"{name} shared todo", "due_at": due}), 201)
     _ok(c.put(f"/api/searches/{name}-search", headers=CSRF, json={"filter": {"search": f"{name}query"}}))
     _ok(c.post("/api/not-interested", headers=CSRF, json={"uid": uid}), 201)
+    _ok(c.put(f"/api/tracked/{uid}/mute", headers=CSRF))
     for key, value in [("tz", "Pacific/Chatham" if name == "alice" else "Europe/Oslo"),
                        ("default_search", f"{name}-search"), ("notify_email", f"{name}@example.com"),
                        ("notify_discord_webhook", f"https://discord.com/api/webhooks/{10000 + n}/{name}{'x' * 30}"),
@@ -541,7 +555,29 @@ def test_reveals_bug_a_disabled_accounts_calendar_feed_kept_working(world):
     assert world.anon.get("/api/calendar.ics", params=url).status_code == 200  # same URL works again
 
 
-UNSAFE = [k for k in ROUTES if k[0] in ("POST", "PUT", "PATCH", "DELETE")]
+UNSAFE = [k for k in ROUTES if k[0] in ("POST", "PUT", "PATCH", "DELETE") and ROUTES[k].kind != ONE_CLICK]
+
+
+def test_one_click_unsubscribe_needs_its_token_not_a_session_or_the_header(world):
+    """The one route a POST may reach without ``X-Requested-With``: it reads no
+    cookie, and only the token (made and signed by the server) says whose
+    email stops. Nothing else changes, for anyone."""
+    from logr.api.deps import CSRF_EXEMPT
+    assert CSRF_EXEMPT == {"/api/unsubscribe"}
+    before = world.state()
+    for bad in ("x", unsubscribe.make("t" * 40, world.alice.user_id, "digest"),
+                unsubscribe.make(ENV["LOGR_SESSION_SECRET"], world.alice.user_id, "digest")[:-3]):
+        r = send(world.anon, Call("POST", "/api/unsubscribe", params={"token": bad}), csrf=False)
+        assert r.status_code == 400 and "alice" not in r.text.lower()
+    assert world.state() == before
+    [call] = ROUTES[("POST", "/api/unsubscribe")].calls(world.alice)
+    r = send(world.b, call, csrf=False)  # whoever sends it: the token says it's Alice's digests
+    assert r.status_code == 200 and r.json() == {"kind": "digest", "done": True}
+    after = world.state()
+    assert after["bob"] == before["bob"] and after["admin"] == before["admin"]
+    prefs = {r["key"]: r["value"] for r in after["alice"]["tables"]["preferences"]}
+    assert prefs["notify_routes"] == "digest=telegram,discord,ntfy,webhook"
+    assert send(world.anon, call, csrf=False).status_code == 200  # twice is harmless
 
 
 @pytest.mark.parametrize("key", UNSAFE, ids=" ".join)

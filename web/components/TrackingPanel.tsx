@@ -14,6 +14,7 @@ import {
 import { PAYOUT_LABEL, STATUS_LABEL, statusLabel } from "@/lib/labels";
 import { dayKey, endOfDayIso, formatDate, formatDateTime, formatShort, relative, urgency } from "@/lib/time";
 import { IconPlus, IconTrash, IconX } from "./icons";
+import { MuteToggle } from "./MuteToggle";
 import { Approx, InlineError, SectionTitle, StatusChip, cx } from "./ui";
 
 type Mutate = (fn: () => Promise<TrackedOut>) => Promise<boolean>;
@@ -82,6 +83,7 @@ export function TrackingPanel({
           </p>
         </div>
         <div className="flex items-center gap-1">
+          <MuteToggle uid={t.uid} /> {/* Phase 9.3 */}
           <ArchiveButton t={t} busy={busy} mutate={mutate} />
           <button
             type="button"

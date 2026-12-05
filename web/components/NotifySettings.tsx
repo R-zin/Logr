@@ -1,7 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, CHANNEL_PREF, CHANNELS, type Channel, type ChannelStatus, type NotifyStatus, type NotifyTestResult } from "@/lib/api";
+import {
+  api,
+  CHANNEL_PREF,
+  CHANNELS,
+  ROUTE_KINDS,
+  type Channel,
+  type ChannelStatus,
+  type NotifyStatus,
+  type NotifyTestResult,
+  type RouteKind,
+} from "@/lib/api";
 import { useNow, useSession } from "@/lib/session";
 import { formatDateTime, relative } from "@/lib/time";
 import { IconAlert, IconBell, IconCheck, IconX } from "./icons";
@@ -19,6 +29,8 @@ interface ChannelMeta {
   serverNeeds?: string;
   /** Never put the stored value back into the input (it's masked). */
   secret?: boolean;
+  /** For a secret: what "Remove" asks about. */
+  what?: string;
 }
 
 const META: Record<Channel, ChannelMeta> = {
@@ -56,6 +68,39 @@ const META: Record<Channel, ChannelMeta> = {
     autoComplete: "off",
     help: "In your Discord server: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL. It's a secret, so Logr only ever shows the end of it.",
     secret: true,
+    what: "this Discord webhook",
+  },
+  // Phase 9.3
+  ntfy: {
+    name: "ntfy",
+    inputLabel: "ntfy topic address",
+    type: "url",
+    inputMode: "url",
+    placeholder: "https://ntfy.sh/your-hard-to-guess-topic",
+    autoComplete: "off",
+    help: (
+      <>
+        Push notifications to your phone with the{" "}
+        <a className="link" href="https://ntfy.sh/" target="_blank" rel="noreferrer">
+          ntfy
+        </a>{" "}
+        app: subscribe to a topic there and enter its address. Anyone who knows a topic can read it, so pick a long, random name. Shown
+        masked.
+      </>
+    ),
+    secret: true,
+    what: "this ntfy topic",
+  },
+  webhook: {
+    name: "Webhook",
+    inputLabel: "Webhook URL",
+    type: "url",
+    inputMode: "url",
+    placeholder: "https://hooks.example.com/…",
+    autoComplete: "off",
+    help: "Any https address that takes a JSON POST: Slack, Mattermost, Zapier, your own server. Addresses on private networks are refused. Shown masked.",
+    secret: true,
+    what: "this webhook",
   },
 };
 
@@ -131,7 +176,11 @@ function ChannelRow({ channel, ch, isAdmin, onChanged }: { channel: Channel; ch:
   const save = async () => {
     const v = value.trim();
     if (!v) {
-      setError(new Error(`Enter ${channel === "email" ? "an email address" : channel === "telegram" ? "a chat id" : "the webhook URL"}.`));
+      setError(
+        new Error(
+          `Enter ${channel === "email" ? "an email address" : channel === "telegram" ? "a chat id" : channel === "ntfy" ? "the topic address" : "the webhook URL"}.`,
+        ),
+      );
       inputRef.current?.focus();
       return;
     }
@@ -154,8 +203,8 @@ function ChannelRow({ channel, ch, isAdmin, onChanged }: { channel: Channel; ch:
   };
 
   const remove = async () => {
-    const what = meta.secret ? "this Discord webhook" : (ch.destination ?? meta.name);
-    const extra = meta.secret ? " You'll need the full webhook URL to add it again." : "";
+    const what = meta.secret ? (meta.what ?? "this address") : (ch.destination ?? meta.name);
+    const extra = meta.secret ? " You'll need the full address to add it again." : "";
     if (!window.confirm(`Stop sending notifications to ${what}?${extra}`)) return;
     setBusy(true);
     setError(null);
@@ -256,9 +305,9 @@ function ChannelRow({ channel, ch, isAdmin, onChanged }: { channel: Channel; ch:
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <span
               className={cx("min-w-0 max-w-full break-all text-sm", meta.secret ? "font-mono text-xs text-muted sm:text-sm" : "text-ink")}
-              title={meta.secret ? "Masked: the full webhook URL is never shown" : undefined}
+              title={meta.secret ? "Masked: the full address is never shown" : undefined}
             >
-              {meta.secret && <span className="sr-only">Webhook (masked): </span>}
+              {meta.secret && <span className="sr-only">{meta.inputLabel} (masked): </span>}
               {ch.destination}
             </span>
             <span className="flex items-center gap-1">
@@ -394,6 +443,202 @@ function OffsetsRow({ value, onChanged }: { value: string | null; onChanged: () 
   );
 }
 
+// --- Phase 9.3: the webhook's format, quiet hours, and which channel gets what ---------------
+
+function useSaver(onChanged: () => Promise<void>) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [saved, setSaved] = useState(false);
+  const run = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    setSaved(false);
+    try {
+      await action();
+      await onChanged();
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, saved, run };
+}
+
+function WebhookFormatRow({ value, onChanged }: { value: "json" | "slack"; onChanged: () => Promise<void> }) {
+  const { busy, error, saved, run } = useSaver(onChanged);
+  return (
+    <div className="grid gap-2 px-5 py-5 sm:grid-cols-[14rem_minmax(0,1fr)] sm:gap-6" aria-busy={busy}>
+      <div>
+        <label htmlFor="pref-webhook-format" className="text-sm font-medium">
+          Webhook format
+        </label>
+        <p id="pref-webhook-format-help" className="mt-0.5 text-xs text-muted">
+          JSON sends kind, subject, text and links as fields. Slack-compatible sends one text message (Slack, Mattermost, Rocket.Chat).
+        </p>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <select
+          id="pref-webhook-format"
+          className="field w-auto"
+          value={value}
+          disabled={busy}
+          aria-describedby="pref-webhook-format-help"
+          onChange={(e) => void run(() => api.setPref("notify_webhook_format", e.target.value))}
+        >
+          <option value="json">JSON</option>
+          <option value="slack">Slack-compatible</option>
+        </select>
+        <SavedNote show={saved} />
+        <InlineError error={error} />
+      </div>
+    </div>
+  );
+}
+
+function QuietHoursRow({ value, onChanged }: { value: string | null; onChanged: () => Promise<void> }) {
+  const [start, end] = (value ?? "22:00-07:00").split("-");
+  const [from, setFrom] = useState(start);
+  const [to, setTo] = useState(end);
+  const { busy, error, saved, run } = useSaver(onChanged);
+  useEffect(() => {
+    const [a, b] = (value ?? "22:00-07:00").split("-");
+    setFrom(a);
+    setTo(b);
+  }, [value]);
+  const changed = !value || `${from}-${to}` !== value;
+  return (
+    <div className="grid gap-2 px-5 py-5 sm:grid-cols-[14rem_minmax(0,1fr)] sm:gap-6" aria-busy={busy}>
+      <div>
+        <h3 className="text-sm font-medium" id="quiet-h">
+          Quiet hours
+        </h3>
+        <p id="quiet-help" className="mt-0.5 text-xs text-muted">
+          {value ? `On: ${value.replace("-", " to ")}, in your timezone.` : "Off."} Notifications wait until they end, except a reminder
+          whose deadline would pass first: that one is sent anyway.
+        </p>
+      </div>
+      <form
+        noValidate
+        className="flex min-w-0 flex-wrap items-center gap-2"
+        aria-labelledby="quiet-h"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void run(() => api.setPref("quiet_hours", `${from}-${to}`));
+        }}
+      >
+        <label htmlFor="quiet-from" className="text-xs text-muted">
+          From
+        </label>
+        <input id="quiet-from" type="time" className="field w-auto" value={from} disabled={busy} onChange={(e) => setFrom(e.target.value)} />
+        <label htmlFor="quiet-to" className="text-xs text-muted">
+          to
+        </label>
+        <input id="quiet-to" type="time" className="field w-auto" value={to} disabled={busy} onChange={(e) => setTo(e.target.value)} />
+        <button type="submit" className="btn-secondary" disabled={busy || !from || !to || !changed}>
+          {value ? "Save" : "Turn on"}
+        </button>
+        {value && (
+          <button type="button" className="btn-ghost" disabled={busy} onClick={() => void run(() => api.unsetPref("quiet_hours"))}>
+            Turn off
+          </button>
+        )}
+        <SavedNote show={saved} />
+        <InlineError error={error} />
+      </form>
+    </div>
+  );
+}
+
+const KIND_LABEL: Record<RouteKind, string> = {
+  reminder: "Deadline reminders",
+  moved: "Dates that moved",
+  digest: "Saved-search digests",
+  account: "Account notices",
+};
+
+/** "reminder=email,ntfy;digest=email": only kinds that don't go everywhere. */
+function formatRoutes(routes: Record<RouteKind, Channel[]>): string {
+  return ROUTE_KINDS.filter((k) => CHANNELS.some((c) => !routes[k].includes(c)))
+    .map((k) => `${k}=${routes[k].length ? CHANNELS.filter((c) => routes[k].includes(c)).join(",") : "none"}`)
+    .join(";");
+}
+
+const routesOf = (status: NotifyStatus) =>
+  Object.fromEntries(ROUTE_KINDS.map((k) => [k, status.routes?.[k] ?? CHANNELS])) as Record<RouteKind, Channel[]>;
+
+function RoutesRow({ status, onChanged }: { status: NotifyStatus; onChanged: () => Promise<void> }) {
+  const { busy, error, saved, run } = useSaver(onChanged);
+  // Shown at once when ticked; the server's answer (on reload) replaces it, and a failed save reverts it.
+  const [routes, setRoutes] = useState(() => routesOf(status));
+  useEffect(() => setRoutes(routesOf(status)), [status]);
+  const configured = CHANNELS.filter((c) => status.channels[c]?.configured);
+  if (configured.length < 2) return null; // nothing to choose between
+  const toggle = (kind: RouteKind, channel: Channel, on: boolean) => {
+    const next = { ...routes, [kind]: on ? [...routes[kind], channel] : routes[kind].filter((c) => c !== channel) };
+    setRoutes(next);
+    const text = formatRoutes(next);
+    void run(async () => {
+      try {
+        await (text ? api.setPref("notify_routes", text) : api.unsetPref("notify_routes"));
+      } catch (e) {
+        setRoutes(routesOf(status)); // as it was before this click
+        throw e;
+      }
+    });
+  };
+  return (
+    <div className="grid gap-2 px-5 py-5 sm:grid-cols-[14rem_minmax(0,1fr)] sm:gap-6" aria-busy={busy}>
+      <div>
+        <h3 className="text-sm font-medium">What goes where</h3>
+        <p className="mt-0.5 text-xs text-muted">Choose which of your channels get each kind of message. Test messages go to all of them.</p>
+      </div>
+      <div className="min-w-0 overflow-x-auto">
+        <table className="text-sm">
+          <thead>
+            <tr>
+              <th scope="col" className="pb-2 pr-4 text-left text-xs font-medium text-muted">
+                <span className="sr-only">Kind of message</span>
+              </th>
+              {configured.map((c) => (
+                <th key={c} scope="col" className="px-2 pb-2 text-center text-xs font-medium text-muted">
+                  {META[c].name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {ROUTE_KINDS.map((k) => (
+              <tr key={k}>
+                <th scope="row" className="py-1 pr-4 text-left font-normal">
+                  {KIND_LABEL[k]}
+                </th>
+                {configured.map((c) => (
+                  <td key={c} className="px-2 py-1 text-center">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 rounded border-line accent-[rgb(var(--accent))]"
+                      checked={routes[k].includes(c)}
+                      disabled={busy}
+                      aria-label={`${KIND_LABEL[k]} by ${META[c].name}`}
+                      onChange={(e) => toggle(k, c, e.target.checked)}
+                    />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <SavedNote show={saved} />
+        <InlineError error={error} />
+      </div>
+    </div>
+  );
+}
+
+
 function TestRow({ status }: { status: NotifyStatus }) {
   const { tz } = useSession();
   const now = useNow(30_000);
@@ -517,7 +762,10 @@ export function NotifySettings({ className }: { className?: string }) {
               onChanged={load}
             />
           ))}
+          {status.channels.webhook?.configured && <WebhookFormatRow value={status.webhook_format ?? "json"} onChanged={load} />}
           <OffsetsRow value={status.remind_offsets} onChanged={load} />
+          <QuietHoursRow value={status.quiet_hours ?? null} onChanged={load} />
+          <RoutesRow status={status} onChanged={load} />
           <TestRow status={status} />
         </div>
       )}

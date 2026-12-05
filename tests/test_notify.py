@@ -868,7 +868,7 @@ def test_email_starttls_login_send(fake_smtp):
     assert s.calls == ["starttls", ("login", "bot@example.com", PASSWORD), "send_message", "quit"]
     [m] = s.sent
     assert m["Subject"] == MSG.subject and m["From"] == "bot@example.com" and m["To"] == "me@example.com"
-    assert "https://unstop.example/1" in m.get_content()
+    assert "https://unstop.example/1" in m.get_body(("plain",)).get_content()  # Phase 9.3: also an HTML part
 
 
 def test_email_ssl_on_465_and_plain(fake_smtp):

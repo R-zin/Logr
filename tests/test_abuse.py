@@ -568,7 +568,7 @@ def _oauth_user(tmp_path, monkeypatch):
     c.cookies.set("logr_session", token)
 
     def link_token():
-        body = FakeSMTP.outbox[-1].get_content()
+        body = FakeSMTP.outbox[-1].get_body(("plain",)).get_content()
         return re.search(r"/confirm-email/\?token=([\w-]+)", body).group(1)
     return c, db, link_token
 
@@ -579,7 +579,8 @@ def test_setting_an_email_sends_a_link_and_only_the_link_confirms_it(tmp_path, m
     r = c.put("/api/prefs/notify_email", headers=H, json={"value": "ada@example.com"})
     assert r.status_code == 200 and "confirmation link" in r.json()["confirmation"]
     (em,) = FakeSMTP.outbox
-    assert em["To"] == "ada@example.com" and "https://logr.example/confirm-email/?token=" in em.get_content()
+    assert em["To"] == "ada@example.com"
+    assert "https://logr.example/confirm-email/?token=" in em.get_body(("plain",)).get_content()
     assert c.get("/api/notify").json()["channels"]["email"]["confirmation"] == "pending"
     # until confirmed, a test send doesn't go to the address
     res = c.post("/api/notify/test", headers=H).json()["results"]

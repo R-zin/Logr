@@ -160,12 +160,22 @@ Two reminders (kind `reminder`, to everyone the board reaches): **prize not rece
 ## Saved searches and preferences (signed in)
 | Method & path | Body | Response |
 |---|---|---|
-| `GET /api/searches` | — | `[{"name", "filter": Filter.to_dict(), "description": Filter.describe(), "is_default": bool}]` |
-| `PUT /api/searches/{name}` | `{"filter": Filter.to_dict()}` | 200 with the saved search; 400 for a bad name or an empty filter |
+| `GET /api/searches` | — | `[{"name", "filter": Filter.to_dict(), "description": Filter.describe(), "is_default": bool, "alert": "off"\|"instant"\|"daily"\|"weekly"}]` |
+| `PUT /api/searches/{name}` | `{"filter": Filter.to_dict(), "alert"?}` | 200 with the saved search; 400 for a bad name or an empty filter. Saving again changes the filter only: the alert stays as it was unless `alert` is given. |
+| `PUT /api/searches/{name}/alert` | `{"alert": "off"\|"instant"\|"daily"\|"weekly"}` | 200 with the saved search (Phase 9.1); 404 for an unknown search, 422 for another value |
 | `DELETE /api/searches/{name}` | — | 204. Also unsets `default_search` if it pointed at this search; 404 if the search doesn't exist. |
 | `GET /api/prefs` | — | `{"<key>": {"value": str\|null, "description": str}}` for every key in `PREF_KEYS` |
 | `PUT /api/prefs/{key}` | `{"value"}` | 200. Validated like `logr prefs set`; 400 if invalid, 404 for an unknown key. |
 | `DELETE /api/prefs/{key}` | — | 204 |
+
+**Saved-search alerts (Phase 9.1).** A search with an alert sends its new
+matches, public listings first seen since the last digest, without the user's
+hidden ones and only from enabled sources, as one digest per user per period
+(several searches share it) to the user's notification channels: `instant`
+after each sync that adds matches, `daily` at 08:00 in the user's `tz`,
+`weekly` on Mondays at 08:00. Nothing is sent when nothing matches. Turning an
+alert on starts its window then (no backlog). Each digest lists at most
+`limits.DIGEST_ITEMS` hackathons per search (then "…and N more").
 
 ## Discovery (Phase 8.2-8.3)
 Filters, eligibility badges, sorting, "new since last visit" and "not interested". The filters are `searches.Filter` criteria, so saved searches, `logr list` and `logr search save` have them too. Everything per user (profile, hidden listings, last visit) is applied on top of the shared listings cache and never stored in it.
@@ -303,12 +313,49 @@ Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
 | `GET /api/calendar.ics?token=…` | the token is the credential (no cookie) | `text/calendar; charset=utf-8`, the user's `ics.tracked_events`, with `Cache-Control: private, max-age=300`. A missing or unknown token returns 404 (not 401, so token guessing learns nothing). |
 | `GET /api/feed` | signed in | `{"url": "<base>/api/calendar.ics?token=…", "webcal_url": "webcal://…"}`. Creates the token on first call. `<base>` is `LOGR_BASE_URL` if set, else the request's own origin. |
 | `POST /api/feed/rotate` | signed in | Same shape as `GET /api/feed`, with a new token; the old URL stops working. |
-| `GET /api/notify` | signed in | `{"channels": {"email": Ch, "telegram": Ch, "discord": Ch}, "remind_offsets": "7d,1d,3h", "last_pass_at": "…Z"\|null}`. `Ch` = `{"configured": bool, "available": bool, "destination": str\|null}`: `configured` means the user set the pref, `available` means the server has the credentials needed (SMTP, bot token; always true for Discord), and `destination` is the address or chat id. The Discord webhook is masked with `notify.mask_secret`. Email also has `confirmation`: `"confirmed"`, `"pending"` (a link is out), `"bounced"` or `"unconfirmed"`, or null where nothing needs confirming (local mode). |
+| `GET /api/notify` | signed in | `{"channels": {"email": Ch, "telegram": Ch, "discord": Ch, "ntfy": Ch, "webhook": Ch}, "remind_offsets": "7d,1d,3h", "last_pass_at": "…Z"\|null, "quiet_hours": "22:00-07:00"\|null, "routes": {"reminder"\|"moved"\|"digest"\|"account": [channel, ...]}, "webhook_format": "json"\|"slack"}`. `routes` lists every kind with the channels that get it (all five unless `notify_routes` says otherwise). The ntfy and webhook addresses are masked like the Discord webhook. `Ch` = `{"configured": bool, "available": bool, "destination": str\|null}`: `configured` means the user set the pref, `available` means the server has the credentials needed (SMTP, bot token; always true for Discord), and `destination` is the address or chat id. The Discord webhook is masked with `notify.mask_secret`. Email also has `confirmation`: `"confirmed"`, `"pending"` (a link is out), `"bounced"` or `"unconfirmed"`, or null where nothing needs confirming (local mode). |
 | `POST /api/notify/test` | signed in | `{"results": {"email": "ok" \| "<error>", ...}}` from `notify.send_test`. An email address that isn't confirmed isn't sent to; its result says so. 400 if the user has no channel configured; 429 after 5 in an hour. |
 | `POST /api/notify/email/resend` | signed in | 200 `{"detail"}`: a new confirmation link for the current `notify_email`. 400 if there's no address, it's confirmed, or the server has no SMTP; 429 after 3 confirmation emails in an hour. |
+| `GET /api/tracked/{uid}/mute?workspace_id=` | signed in | `{"uid", "workspace_id", "muted": bool}` for the caller (Phase 9.3). 404 if the board doesn't track it or the caller isn't a member of the workspace. |
+| `PUT /api/tracked/{uid}/mute?workspace_id=` | signed in | Mutes it for the caller only: no reminders or moved alerts about it from that board, and no calendar alarms. Other members of a workspace still get theirs; any member may mute, viewers too. 404 as above; 400 past `limits.MUTES_MAX`. |
+| `DELETE /api/tracked/{uid}/mute?workspace_id=` | signed in | Unmutes (also a hackathon no longer tracked there). |
+| `POST /api/unsubscribe?token=…` | the token is the credential (no cookie, no CSRF header) | One-click unsubscribe (RFC 8058, Phase 9.3): stops email for the token's kind of message (`reminder`, `moved`, `digest` or `account`) by taking email out of that kind's `notify_routes`; other channels keep it. 200 `{"kind", "done": true}`, also when repeated; 400 for a token this server didn't make. The token is the user id and kind, encrypted and signed with a key derived from `LOGR_SESSION_SECRET` (`logr.unsubscribe`): it can't be guessed or altered and doesn't show the user id. Mail programs POST the form body `List-Unsubscribe=One-Click`. |
+| `GET /api/unsubscribe?token=…` | — | 303 to the `/unsubscribe/` page, which asks for a click before posting (link scanners open every link; a GET changes nothing). |
 | `POST /api/email/confirm` | public, CSRF header | `{"token"}` from the confirmation email; 200 `{"address"}`, or 400 for an unknown, used or expired (48 h) token. The link opens `/confirm-email/`, which asks for a click before posting, so link scanners don't confirm. |
 
 **Preferences.** Four new keys are set via the existing `PUT /api/prefs/{key}`: `notify_email`, `notify_telegram_chat`, `notify_discord_webhook` and `remind_offsets`. They are validated with `notify.validate_pref`, and an invalid value returns 400 with its message. Setting `notify_email` on a hosted server (any user but local mode's) emails a confirmation link unless the address is already confirmed; the response's `confirmation` field says what happened (null otherwise), and nothing is sent to the address until the link is opened. `GET /api/prefs` masks any key in `searches.SECRET_PREF_KEYS` (currently the Discord webhook) using `notify.mask_secret`. A masked value is never written back: a `PUT` whose value equals the masked form returns 400 with `{"detail": "enter the full webhook URL"}`.
+
+**Phase 9.3 preferences**, validated by `notify.validate_pref`:
+
+| Key | Value |
+|---|---|
+| `quiet_hours` | `22:00-07:00` (24-hour times in the user's `tz`; may cross midnight). Messages wait until the hours end, except a reminder or moved alert whose deadline comes less than `notify.QUIET_MARGIN` (1 hour) after they end: that goes at once. Digests wait too. |
+| `notify_routes` | `kind=channels;...`, kinds `reminder`, `moved`, `digest`, `account` (health alerts for admins), channels `email`, `telegram`, `discord`, `ntfy`, `webhook`, `all` or `none`. Stored normalized; kinds not named go to every channel. Tests and confirmation emails ignore it. |
+| `notify_ntfy` | A ntfy topic address, `https://ntfy.sh/<topic>` or a self-hosted server's (a topic is letters, digits, `-`, `_`). Secret: masked. Published as JSON to the server's root. |
+| `notify_webhook` | Any https URL; gets a JSON POST per message. Secret: masked. |
+| `notify_webhook_format` | `json` (default): `{"kind", "subject", "text", "url", "hackathon_uid"}`. `slack`: `{"text": "*subject*\nbody"}` (Slack, Mattermost, Rocket.Chat and other Slack-compatible incoming webhooks). |
+
+ntfy and webhook addresses go through `logr.netguard` when saved and again
+when sent: https only (http only with `LOGR_NOTIFY_ALLOW_HTTP=on`), no user
+name or password, and every address the name resolves to must be public (no
+private, loopback, link-local, cloud-metadata, CGNAT, multicast or reserved
+address, IPv4 or IPv6, including IPv4-mapped forms). The request goes to the
+address that was checked (no second lookup), follows no redirect, takes at
+most 5 seconds and reads at most 64 KiB of the answer. A failure is retried on
+the next pass and never holds up other users; after one failure in a pass,
+that user's other messages for the channel wait for the next pass.
+
+**Email (Phase 9.3)** is `multipart/alternative`: the plain text and an HTML
+version of it (escaped; only `http(s)` addresses become links), with a footer
+linking the settings page and, when the server has `LOGR_BASE_URL` and
+`LOGR_SESSION_SECRET`, a one-click unsubscribe link plus the
+`List-Unsubscribe` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`
+headers. Every email of a notification pass goes over one SMTP connection,
+reopened every `LOGR_SMTP_BATCH` messages.
+
+**Calendar alarms (Phase 9.3).** Deadline events get alarms at the user's
+`remind_offsets` when set (else 1 day and 3 hours before); a muted
+hackathon's events have none.
 
 ## Site and sources (Phase 7.4-7.5)
 

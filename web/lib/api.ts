@@ -346,11 +346,16 @@ export interface SyncStatus {
   running: boolean;
 }
 
+/** Phase 9.1: new matches sent as a digest after each sync, daily, weekly, or not at all. */
+export type AlertLevel = "off" | "instant" | "daily" | "weekly";
+export const ALERT_LEVELS: AlertLevel[] = ["off", "instant", "daily", "weekly"];
+
 export interface SavedSearch {
   name: string;
   filter: FilterDict;
   description: string;
   is_default: boolean;
+  alert: AlertLevel;
 }
 
 export type PrefKey =
@@ -366,20 +371,32 @@ export type PrefKey =
   | "profile_country"
   | "profile_age"
   | "skills"
-  | "discover_seen_at";
+  | "discover_seen_at"
+  // Phase 9.3: controls and two more channels
+  | "quiet_hours"
+  | "notify_routes"
+  | "notify_ntfy"
+  | "notify_webhook"
+  | "notify_webhook_format";
 /** GET /api/prefs. Secret keys (the Discord webhook) come back masked. */
 export type Prefs = Record<string, { value: string | null; description: string }>;
 
 // --- notifications and calendar feed (Phase 5) ----------------------------
 
-export type Channel = "email" | "telegram" | "discord";
-export const CHANNELS: Channel[] = ["email", "telegram", "discord"];
+export type Channel = "email" | "telegram" | "discord" | "ntfy" | "webhook";
+export const CHANNELS: Channel[] = ["email", "telegram", "discord", "ntfy", "webhook"];
 /** The pref that holds each channel's destination. */
 export const CHANNEL_PREF: Record<Channel, PrefKey> = {
   email: "notify_email",
   telegram: "notify_telegram_chat",
   discord: "notify_discord_webhook",
+  ntfy: "notify_ntfy",
+  webhook: "notify_webhook",
 };
+
+/** Phase 9.3: the kinds of message that can be routed to chosen channels. */
+export type RouteKind = "reminder" | "moved" | "digest" | "account";
+export const ROUTE_KINDS: RouteKind[] = ["reminder", "moved", "digest", "account"];
 
 export interface ChannelStatus {
   /** The user has set a destination. */
@@ -406,6 +423,18 @@ export interface NotifyStatus {
   channels: Record<Channel, ChannelStatus>;
   remind_offsets: string | null;
   last_pass_at: string | null;
+  /** Phase 9.3: "22:00-07:00" in the user's timezone, or null. */
+  quiet_hours?: string | null;
+  /** Phase 9.3: the channels each kind goes to (every channel unless the user chose). */
+  routes?: Partial<Record<RouteKind, Channel[]>>;
+  webhook_format?: "json" | "slack";
+}
+
+/** Phase 9.3: a hackathon muted on one board, for the caller only. */
+export interface MuteStatus {
+  uid: string;
+  workspace_id: number | null;
+  muted: boolean;
 }
 
 /** POST /api/notify/test: {channel: "ok" | error message}. */
@@ -605,7 +634,10 @@ export const api = {
   portfolio: () => request<{ items: PortfolioItem[] }>("GET", "/portfolio"),
 
   searches: () => request<SavedSearch[]>("GET", "/searches"),
-  saveSearch: (name: string, filter: FilterDict) => request<SavedSearch>("PUT", `/searches/${enc(name)}`, { body: { filter } }),
+  saveSearch: (name: string, filter: FilterDict, alert?: AlertLevel) =>
+    request<SavedSearch>("PUT", `/searches/${enc(name)}`, { body: alert ? { filter, alert } : { filter } }),
+  setSearchAlert: (name: string, alert: AlertLevel) =>
+    request<SavedSearch>("PUT", `/searches/${enc(name)}/alert`, { body: { alert } }),
   deleteSearch: (name: string) => request<void>("DELETE", `/searches/${enc(name)}`),
 
   prefs: () => request<Prefs>("GET", "/prefs"),
@@ -617,6 +649,12 @@ export const api = {
   resendConfirmation: () => request<{ detail: string }>("POST", "/notify/email/resend"),
   /** The token from a confirmation email; works without a session. */
   confirmEmail: (token: string) => request<{ address: string }>("POST", "/email/confirm", { body: { token } }),
+  // Phase 9.3: mutes (per board, for the caller only) and one-click unsubscribe (no session)
+  muted: (uid: string, workspaceId?: number | null) =>
+    request<MuteStatus>("GET", `/tracked/${enc(uid)}/mute`, { query: { workspace_id: workspaceId ?? undefined } }),
+  setMuted: (uid: string, muted: boolean, workspaceId?: number | null) =>
+    request<MuteStatus>(muted ? "PUT" : "DELETE", `/tracked/${enc(uid)}/mute`, { query: { workspace_id: workspaceId ?? undefined } }),
+  unsubscribe: (token: string) => request<{ kind: RouteKind; done: boolean }>("POST", "/unsubscribe", { query: { token } }),
   /** Creates the feed token on first call, so only call it when the user asks. */
   feed: () => request<Feed>("GET", "/feed"),
   rotateFeed: () => request<Feed>("POST", "/feed/rotate"),

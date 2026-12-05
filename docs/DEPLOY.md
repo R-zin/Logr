@@ -328,6 +328,14 @@ Email is enabled when `LOGR_SMTP_HOST` and a sender (`LOGR_SMTP_FROM` or `LOGR_S
 | `LOGR_SMTP_PASSWORD` | Login password or app password. Secret. |
 | `LOGR_SMTP_FROM` | Sender address (default `LOGR_SMTP_USER`). |
 | `LOGR_SMTP_STARTTLS` | `true` (default): STARTTLS. `false`: implicit TLS on port 465, plain SMTP on any other port. |
+| `LOGR_SMTP_BATCH` | Emails sent over one SMTP connection before it is reopened (default `50`). Each notification pass shares one connection for all its email. Lower it if your provider limits messages per connection. A non-number or a value under 1 is a start-up error. |
+
+With `LOGR_BASE_URL` and `LOGR_SESSION_SECRET` set, every reminder, digest,
+moved-deadline and account email carries a one-click unsubscribe link and the
+`List-Unsubscribe` headers that Gmail and Yahoo expect from bulk senders. The
+link's token is derived from `LOGR_SESSION_SECRET`: changing the secret makes
+the links in emails already sent stop working (people can still change their
+settings in Logr). The scheduler and the web server must have the same secret.
 
 ### Telegram
 
@@ -339,6 +347,17 @@ Email is enabled when `LOGR_SMTP_HOST` and a sender (`LOGR_SMTP_FROM` or `LOGR_S
 
 No server setting: each user stores their own webhook URL in the
 `notify_discord_webhook` pref.
+
+### ntfy and webhooks (Phase 9.3)
+
+Users store a ntfy topic address (`notify_ntfy`) or any webhook URL
+(`notify_webhook`). Logr refuses addresses that lead into the server's own
+network (see `logr.netguard`: private, loopback, link-local, metadata, CGNAT
+and reserved addresses, checked again on every send).
+
+| Variable | What it does |
+|---|---|
+| `LOGR_NOTIFY_ALLOW_HTTP` | `on`: ntfy and webhook addresses may use `http://` (a self-hosted ntfy without TLS). Default `off`: https only. Addresses on private or local networks stay refused either way, so a ntfy server on your LAN needs a public https name. |
 
 ### Authentication (web server)
 
@@ -385,6 +404,14 @@ logr prefs set notify_email you@example.com
 logr prefs set notify_telegram_chat 123456789
 logr prefs set notify_discord_webhook https://discord.com/api/webhooks/<id>/<token>
 logr prefs set remind_offsets 7d,1d,3h      # default; units m, h, d, w
+logr prefs set notify_ntfy https://ntfy.sh/<a-hard-to-guess-topic>
+logr prefs set notify_webhook https://hooks.slack.com/services/...
+logr prefs set notify_webhook_format slack  # or json (default)
+logr prefs set quiet_hours 22:00-07:00      # in your tz; deadlines still win
+logr prefs set notify_routes "reminder=telegram,ntfy;digest=email"
+logr search save ai --theme ai --alert daily   # digests of new matches
+logr search alert ai weekly                 # off, instant, daily or weekly
+logr mute devpost:some-hackathon            # no reminders about one (--undo)
 logr notify --test                          # sends a test message to each channel
 logr notify --dry-run                       # what the next pass would send
 ```

@@ -651,3 +651,17 @@ def test_deadline_helpers_ignore_the_new_fields():
 
 def test_notify_constants():
     assert notify.PAYOUT_AFTER == timedelta(days=30) and retention.TRASH_DAYS == 30
+
+
+def test_a_muted_hackathon_sends_no_payout_or_results_alert(board, store):
+    """Merge of 9.3 and 9.4: muting a hackathon (per member) silences its outcome
+    alerts too, as it does its deadline reminders; unmuting brings them back."""
+    from logr.notify import set_muted
+
+    board.track(PAST, Status.WON)
+    board.update(PAST, {"prize_won": "$500", "payout_status": "pending", "results_at": RESULTS})
+    _chat(store, ALICE)
+    set_muted(store.db, ALICE, board.scope, PAST, True)
+    assert not [m.key for m in collect(store, ALICE, NOW, since=None) if m.key.startswith(("payout:", "results:"))]
+    set_muted(store.db, ALICE, board.scope, PAST, False)
+    assert [m.key for m in collect(store, ALICE, NOW, since=None) if m.key.startswith("payout:")] == [f"payout:{PAST}"]

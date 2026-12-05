@@ -33,9 +33,15 @@ from .schemas import (
 SAFE_METHODS = frozenset({"GET", "HEAD"})
 
 
+# Phase 9.3: mail programs POST one-click unsubscribes (RFC 8058) without the
+# header. Safe: that route reads no cookie; the signed token in its URL is the proof.
+CSRF_EXEMPT = frozenset({"/api/unsubscribe"})
+
+
 def csrf(request: Request) -> None:
-    """App-wide dependency: every non-GET request needs ``X-Requested-With: logr``."""
-    if request.method not in SAFE_METHODS:
+    """App-wide dependency: every non-GET request needs ``X-Requested-With: logr``
+    (except the paths in ``CSRF_EXEMPT``)."""
+    if request.method not in SAFE_METHODS and request.url.path not in CSRF_EXEMPT:
         auth.require_csrf(request)
 
 

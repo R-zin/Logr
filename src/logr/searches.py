@@ -510,6 +510,25 @@ def _norm_name(name: str) -> str:
     return name.strip().lower()
 
 
+# Saved-search alerts (Phase 9.1): how often new matches are sent (logr.alerts).
+ALERTS = ("off", "instant", "daily", "weekly")
+
+
+def _check_alert(alert: object) -> None:
+    if alert not in ALERTS:
+        raise ValueError("alert must be off, instant, daily or weekly")
+
+
+def _parse_time(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    try:
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (d if d.tzinfo else d.replace(tzinfo=UTC)).astimezone(UTC)
+
+
 class SavedSearches:
     def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER, *, migrate: bool = True) -> None:
         """Tables come from ``logr.migrations`` (``migrate=False``: see ``Preferences``)."""
@@ -518,14 +537,19 @@ class SavedSearches:
         if migrate:
             migrations.migrate(db)
 
-    def save(self, name: str, f: Filter) -> None:
-        """Insert or replace. Name is stripped and lower-cased; must match
-        ``[a-z0-9][a-z0-9_-]{0,39}`` else ValueError."""
+    def save(self, name: str, f: Filter, *, alert: str | None = None, now: datetime | None = None) -> None:
+        """Insert, or change the filter of an existing search. Name is stripped
+        and lower-cased; must match ``[a-z0-9][a-z0-9_-]{0,39}`` else ValueError.
+        Saving again keeps the search's alert and its window (Phase 9.1: it used
+        to be INSERT OR REPLACE, which reset them); ``alert`` sets it too
+        (``set_alert``)."""
         key = _norm_name(name)
         if not _NAME_RE.fullmatch(key):
             raise ValueError(
                 f"invalid search name {name!r}: use 1-40 letters, digits, '-' or '_', "
                 "starting with a letter or digit")
+        if alert is not None:
+            _check_alert(alert)
         blob = json.dumps(f.to_dict(), sort_keys=True, ensure_ascii=False)
         limits.check_text("the search", blob, limits.FILTER_CHARS)
         if self.get(key) is None:
@@ -533,9 +557,43 @@ class SavedSearches:
             limits.check_count(n, limits.SEARCHES_MAX, "saved searches (delete one first)")
         with self.db:
             self.db.execute(
-                "INSERT OR REPLACE INTO saved_searches (user_id, name, filter, updated_at) VALUES (?,?,?,?)",
+                "INSERT INTO saved_searches (user_id, name, filter, updated_at) VALUES (?,?,?,?)"
+                " ON CONFLICT (user_id, name) DO UPDATE SET filter = excluded.filter, updated_at = excluded.updated_at",
                 (self.user_id, key, blob, _now_iso()),
             )
+            if alert is not None:
+                self._set_alert(key, alert, now)
+
+    # --- alerts (Phase 9.1, logr.alerts) ---
+
+    def set_alert(self, name: str, alert: str, *, now: datetime | None = None) -> bool:
+        """``off``, ``instant``, ``daily`` or ``weekly`` (else ValueError); False
+        if there's no such search. Turning an alert on starts its window at
+        ``now``: the first digest has only what's first seen after it. Changing
+        between instant, daily and weekly keeps the window; off clears it."""
+        _check_alert(alert)
+        with self.db:
+            return self._set_alert(_norm_name(name), alert, now)
+
+    def _set_alert(self, key: str, alert: str, now: datetime | None) -> bool:
+        at = (now or datetime.now(UTC)).astimezone(UTC).isoformat().replace("+00:00", "Z")
+        # In SET, ``alert`` and ``alert_sent_at`` are the row's values before this update.
+        cur = self.db.execute(
+            "UPDATE saved_searches SET alert = ?, alert_sent_at = CASE WHEN ? = 'off' THEN NULL"
+            " WHEN alert = 'off' OR alert_sent_at IS NULL THEN ? ELSE alert_sent_at END"
+            " WHERE user_id = ? AND name = ?", (alert, alert, at, self.user_id, key))
+        return cur.rowcount > 0
+
+    def alert(self, name: str) -> tuple[str, datetime | None] | None:
+        """(alert, when its window starts), or None if there's no such search."""
+        row = self.db.execute("SELECT alert, alert_sent_at FROM saved_searches WHERE user_id = ? AND name = ?",
+                              (self.user_id, _norm_name(name))).fetchone()
+        return (row[0], _parse_time(row[1])) if row else None
+
+    def alerts(self) -> dict[str, str]:
+        """name -> alert, for every search."""
+        return {r[0]: r[1] for r in self.db.execute(
+            "SELECT name, alert FROM saved_searches WHERE user_id = ? ORDER BY name", (self.user_id,))}
 
     def get(self, name: str) -> Filter | None:
         row = self.db.execute(
@@ -571,6 +629,14 @@ PREF_KEYS: dict[str, str] = {
     "notify_telegram_chat": "Telegram chat id for reminders (message the bot first; numeric id or @channel)",
     "notify_discord_webhook": "Discord webhook URL for reminders (secret: shown masked)",
     "remind_offsets": "when to remind before each deadline, e.g. 7d,1d,3h (default)",
+    # Phase 9.3 — validated by logr.notify.validate_pref
+    "quiet_hours": "hours with no notifications, in your timezone, e.g. 22:00-07:00 "
+                   "(a reminder that would come after its deadline is sent anyway)",
+    "notify_routes": "which channels get which messages, e.g. reminder=email,telegram;digest=email "
+                     "(kinds: reminder, moved, digest, account; unset: every channel gets everything)",
+    "notify_ntfy": "ntfy topic address for notifications, e.g. https://ntfy.sh/your-topic (secret: shown masked)",
+    "notify_webhook": "webhook URL that gets a JSON POST for each notification (secret: shown masked)",
+    "notify_webhook_format": "what the webhook gets: json (default) or slack (Slack-compatible {\"text\": ...})",
     # Phase 8.2-8.3 — validated by logr.discovery.validate_pref. The profile only
     # adds "may not be eligible" badges; it never hides a listing.
     "profile_student": "are you a student? yes or no (only for \"may not be eligible\" badges)",
@@ -582,7 +648,7 @@ PREF_KEYS: dict[str, str] = {
 }
 
 # Pref values that are secrets: display layers show them masked.
-SECRET_PREF_KEYS: frozenset[str] = frozenset({"notify_discord_webhook"})
+SECRET_PREF_KEYS: frozenset[str] = frozenset({"notify_discord_webhook", "notify_ntfy", "notify_webhook"})
 
 
 class Preferences:
