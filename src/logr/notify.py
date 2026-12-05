@@ -85,8 +85,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from logr import emailconfirm, locks, migrations
+from logr import alerts, emailconfirm, locks, migrations
+from logr.catalog import Listings, load_listings
 from logr.dedupe import best_records
+from logr.discovery import NotInterested
 from logr.models import Deadline, Hackathon, Source, in_zone
 from logr.scopes import Scope, recipients, scopes_of
 from logr.searches import Preferences
@@ -96,7 +98,7 @@ from logr.tracking import TERMINAL, Tracker, upcoming
 
 DEFAULT_OFFSETS: tuple[timedelta, ...] = (timedelta(days=7), timedelta(days=1), timedelta(hours=3))
 
-MessageKind = Literal["reminder", "moved", "health", "test", "confirm"]
+MessageKind = Literal["reminder", "moved", "health", "test", "confirm", "digest", "account"]
 
 MAX_OFFSET = timedelta(days=60)
 MAX_OFFSETS = 6
@@ -398,16 +400,21 @@ class Outbox:
 
 
     def _queue_retry(self, user_id: str, msg: Message, channel: str, at: datetime) -> None:
-        blob = json.dumps({"kind": msg.kind, "key": msg.key, "subject": msg.subject, "text": msg.text,
-                           "url": msg.url, "uid": msg.uid})
         with self.db:
-            self.db.execute("INSERT OR IGNORE INTO notify_retry (user_id, key, channel, message, created_at)"
-                            " VALUES (?,?,?,?,?)", (user_id, msg.key, channel, blob, _iso(at)))
+            _enqueue(self.db, user_id, msg, channel, at)
 
 
     def _drop_retry(self, user_id: str, key: str, channel: str) -> None:
         with self.db:
             self.db.execute("DELETE FROM notify_retry WHERE user_id=? AND key=? AND channel=?", (user_id, key, channel))
+
+
+def _enqueue(db: sqlite3.Connection, user_id: str, msg: Message, channel: str, at: datetime) -> None:
+    """Keep ``msg`` for ``channel`` in ``notify_retry`` (in the caller's transaction)."""
+    blob = json.dumps({"kind": msg.kind, "key": msg.key, "subject": msg.subject, "text": msg.text,
+                       "url": msg.url, "uid": msg.uid})
+    db.execute("INSERT OR IGNORE INTO notify_retry (user_id, key, channel, message, created_at)"
+               " VALUES (?,?,?,?,?)", (user_id, msg.key, channel, blob, _iso(at)))
 
 
 def collect(store: Store, user_id: str, now: datetime, *, since: datetime | None) -> list[Message]:
@@ -551,6 +558,51 @@ def run_pass(
         return _run_pass(store, now, config, admins=admins, dry_run=False, channel_factory=channel_factory)
 
 
+def _queued_users(db: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in db.execute("SELECT DISTINCT user_id FROM notify_retry")}
+
+
+def _digest(store: Store, user: str, now: datetime, prefs: Mapping[str, str], channels: list[str],
+            config: NotifierConfig, catalog: dict[str, Listings], *, dry_run: bool) -> Message | None:
+    """The user's saved-search digest (``logr.alerts``). A real pass claims it:
+    in one transaction the due searches' windows move to ``now`` and the
+    message is queued for each of ``channels``, and None is returned (the
+    caller sends what's queued). A dry run claims nothing and returns it."""
+    searches = alerts.alert_searches(store.db, user)
+    if not searches:
+        return None
+    tz = _tz_for(prefs)
+    ready, unstarted = alerts.due(searches, now, tz)
+    if not ready and not unstarted:
+        return None
+    msg = None
+    if ready:
+        if "public" not in catalog:
+            catalog["public"] = load_listings(store)
+        hidden = NotInterested(store.db, user, migrate=False).uids()
+        built = alerts.build(ready, catalog["public"], hidden, now, tz, config.base_url)
+        if built is not None:
+            msg = Message(kind="digest", key=f"digest:{_iso(now)}", subject=built[0], text=built[1])
+    if dry_run:
+        return msg
+    db = store.db
+    if db.in_transaction:
+        db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if not alerts.move_windows(db, user, ready + unstarted, now):
+            db.rollback()  # changed since it was read: the next pass looks again
+            return None
+        if msg is not None:
+            for name in channels:
+                _enqueue(db, user, msg, name, now)
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return None
+
+
 def _tracking_recipients(db: sqlite3.Connection) -> set[str]:
     """Everyone who hears about some scope's tracked hackathons
     (``scopes.recipients``): each user with a personal board, and every member
@@ -572,11 +624,15 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
     outbox = Outbox(store.db)  # makes sure every table exists
     # A disabled account (accounts.set_disabled) gets nothing; local mode's user has no users row.
     disabled = {r[0] for r in store.db.execute("SELECT id FROM users WHERE disabled_at IS NOT NULL")}
-    users = sorted(u for u in _tracking_recipients(store.db) if u not in disabled)
+    # Phase 9.1: also users who track nothing but have a saved-search alert, and
+    # anyone with a message still queued (a digest, a moved alert to retry).
+    visit = _tracking_recipients(store.db) | alerts.users_with_alerts(store.db) | _queued_users(store.db)
+    users = sorted(u for u in visit if u not in disabled)
     admin_set = list(dict.fromkeys(a for a in admins if a and a not in disabled))
     users = list(dict.fromkeys([*users, *admin_set]))
     best = _best_map(store)
     health = health_messages(store, now) if admin_set else []
+    catalog: dict[str, Listings] = {}  # the merged public listings, loaded once if a digest needs them
 
     for user in users:
         report.users += 1
@@ -592,6 +648,10 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
             msgs, suppressed = _collect_user(store, user, now, outbox.last_pass(user), best=best, prefs=prefs)
             if user in admin_set:
                 msgs = msgs + health
+            digest = _digest(store, user, now, prefs, [ch.name for ch in channels], config, catalog,
+                             dry_run=dry_run)
+            if digest is not None:  # a dry run's; a real one is queued, and read back just below
+                msgs.append(digest)
             names = {ch.name for ch in channels}
             # moved alerts that a channel failed to deliver on an earlier pass
             fresh = {m.key for m in msgs}
@@ -703,8 +763,9 @@ def send_test(prefs: Mapping[str, str], config: NotifierConfig, *, channel_facto
 
 def _keep_for_retry(outbox: Outbox, user: str, msg: Message, channel: str, now: datetime) -> None:
     # Reminders and health alerts are re-derived every pass while still relevant;
-    # only moved alerts would be lost once last_pass moves past the change.
-    if msg.kind == "moved":
+    # moved alerts would be lost once last_pass moves past the change, and a
+    # digest once its searches' windows moved (it was queued when claimed).
+    if msg.kind in ("moved", "digest"):
         outbox._queue_retry(user, msg, channel, now)  # type: ignore[attr-defined]
 
 

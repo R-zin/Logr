@@ -1,0 +1,267 @@
+"""Requests to addresses users type in, without letting them reach the server's
+own network (SSRF guard).
+
+On a public server a user can save any URL as a notification channel (ntfy, a
+webhook), and Logr then POSTs to it. Without a guard that is a way to make the
+server talk to things only it can reach: its own admin ports on 127.0.0.1, the
+cloud provider's metadata service at 169.254.169.254 (which hands out
+credentials), a database on the private network. So every such request goes
+through ``post``, which:
+
+- accepts only ``https`` (``http`` only when the caller allows it: an operator
+  setting, for a self-hosted ntfy), no user:password in the URL, a host name;
+- resolves the name once and refuses it if ANY address it resolves to is not a
+  public unicast address (``is_public``: private, loopback, link-local and the
+  metadata addresses, CGNAT, multicast, reserved, documentation, and IPv6 forms
+  that carry an IPv4 address, checked as that address);
+- connects to the address it checked (the URL's host is replaced by the IP; the
+  name goes in ``Host`` and in TLS SNI, so the certificate is still checked
+  against the name). It never looks the name up again, so a DNS answer that
+  changes between the check and the connection (DNS rebinding) can't slip past;
+- follows no redirect (a 3xx is refused), uses no proxy, sends no cookie;
+- gives up after ``TIMEOUT`` seconds in all and reads at most ``MAX_RESPONSE``
+  bytes of the answer.
+
+Errors never include the URL's path or query: for a webhook they are the secret.
+
+Phase 10's URL fetcher reuses this module (docs/PLAN.md 10.2).
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import httpx
+
+TIMEOUT = 5.0  # seconds for the whole request: connect, send, and read the answer
+MAX_RESPONSE = 64 * 1024  # bytes of the answer read at most
+MAX_URL = 2048
+
+Resolver = Callable[[str, int], list[str]]
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+
+class Refused(ValueError):
+    """The URL or the address it leads to isn't allowed. The message is for
+    users and never contains the URL."""
+
+
+class NetError(Exception):
+    """The request was allowed but failed: no connection, a timeout, a broken
+    answer. The message names the error type, never the URL."""
+
+
+# Never public, whatever ipaddress's flags say in a given Python version.
+_BLOCKED_V4 = tuple(ipaddress.IPv4Network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+    "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15",
+    "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",
+))
+_BLOCKED_V6 = tuple(ipaddress.IPv6Network(n) for n in (
+    "::/96",  # unspecified, loopback and the deprecated IPv4-compatible form
+    "64:ff9b:1::/48",  # local-use NAT64
+    "100::/64",  # discard
+    "2001::/23",  # IETF protocol assignments, Teredo among them
+    "2001:db8::/32", "3fff::/20",  # documentation
+    "2002::/16",  # 6to4: carries an IPv4 address and goes through relays
+    "5f00::/16",  # SRv6
+    "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8",  # unique-local, link-local, site-local, multicast
+))
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _embedded_v4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 one stands for: ``::ffff:a.b.c.d`` or NAT64 ``64:ff9b::/96``."""
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip in _NAT64:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
+def listed(address: IPAddress) -> bool:
+    """In one of the blocked ranges above (an IPv6 form of an IPv4 address is
+    looked up as that address). The lists alone refuse every kind of
+    non-public address, in every Python version; ``is_public`` adds
+    ``ipaddress``'s own flags on top, for ranges registered later."""
+    if isinstance(address, ipaddress.IPv4Address):
+        return any(address in net for net in _BLOCKED_V4)
+    v4 = _embedded_v4(address)
+    if v4 is not None:
+        return listed(v4)
+    return bool(address.scope_id) or any(address in net for net in _BLOCKED_V6)
+
+
+def is_public(address: str | IPAddress) -> bool:
+    """A public unicast address a request may go to: not ``listed``, and
+    global by ``ipaddress``'s flags. IPv6 forms that carry an IPv4 address are
+    judged as that address; anything that doesn't parse is not public."""
+    try:
+        ip = ipaddress.ip_address(address) if isinstance(address, str) else address
+    except ValueError:
+        return False
+    if listed(ip):
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        ip = _embedded_v4(ip) or ip
+    site_local = isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_link_local or ip.is_loopback
+                                 or ip.is_private or ip.is_unspecified or site_local)
+
+
+@dataclass(frozen=True)
+class Target:
+    """A checked URL: ``host`` is lower-case ASCII (IDNA), without brackets;
+    ``target`` is the path and query as given (no fragment)."""
+
+    scheme: str
+    host: str
+    port: int
+    target: str
+
+    @property
+    def host_header(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        default = 443 if self.scheme == "https" else 80
+        return host if self.port == default else f"{host}:{self.port}"
+
+    @property
+    def is_ip(self) -> bool:
+        try:
+            ipaddress.ip_address(self.host)
+        except ValueError:
+            return False
+        return True
+
+
+def check_url(url: str, *, allow_http: bool = False) -> Target:
+    """The URL's shape, without any network access: what's checked when a
+    channel is saved. ``post`` checks the addresses it resolves to as well."""
+    if not isinstance(url, str) or not url.strip() or len(url) > MAX_URL:
+        raise Refused("enter a full address starting with https://")
+    url = url.strip()
+    if any(ord(c) < 33 or ord(c) == 127 for c in url):
+        raise Refused("the address can't contain spaces or control characters")
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise Refused("that isn't a valid address") from None
+    scheme = parts.scheme.lower()
+    allowed = ("https", "http") if allow_http else ("https",)
+    if scheme not in allowed:
+        raise Refused("the address must start with https://" if not allow_http
+                      else "the address must start with https:// or http://")
+    if parts.username is not None or parts.password is not None:
+        raise Refused("the address can't contain a user name or password")
+    host = parts.hostname or ""
+    if not host:
+        raise Refused("the address has no host name")
+    try:
+        host = host.encode("idna").decode("ascii").lower().rstrip(".")
+    except UnicodeError:
+        raise Refused("the host name isn't valid") from None
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        raise Refused("the address must be on the public internet")
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    if not 1 <= port <= 65535:
+        raise Refused("the port isn't valid")
+    t = Target(scheme, host, port, (parts.path or "/") + (f"?{parts.query}" if parts.query else ""))
+    if t.is_ip and not is_public(host):
+        raise Refused("the address must be on the public internet")
+    return t
+
+
+def system_resolver(host: str, port: int) -> list[str]:
+    """Every address ``host`` resolves to, in the system resolver's order."""
+    out: list[str] = []
+    for *_, sockaddr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP):
+        addr = str(sockaddr[0])
+        if addr not in out:
+            out.append(addr)
+    return out
+
+
+def resolve_public(t: Target, resolver: Resolver | None = None) -> str:
+    """The address to connect to: the first one ``t.host`` resolves to, when
+    every one of them is public (one private answer among public ones is how
+    DNS rebinding tricks a check, so it refuses them all)."""
+    if t.is_ip:
+        return t.host
+    try:
+        addrs = (resolver or system_resolver)(t.host, t.port)
+    except (OSError, UnicodeError, ValueError):
+        raise Refused("the host name doesn't resolve") from None
+    if not addrs:
+        raise Refused("the host name doesn't resolve")
+    if not all(is_public(a) for a in addrs):
+        raise Refused("the address must be on the public internet: its host name leads to a private, "
+                      "local or reserved network address")
+    return str(ipaddress.ip_address(addrs[0]))  # normalized; a scope id (fe80::1%eth0) was refused above
+
+
+@dataclass(frozen=True)
+class Reply:
+    status_code: int
+    body: bytes  # at most MAX_RESPONSE bytes
+    headers: Mapping[str, str]
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status_code < 300
+
+
+_monotonic = time.monotonic  # replaced in tests
+
+
+def post(url: str, *, content: bytes, headers: Mapping[str, str] | None = None, allow_http: bool = False,
+         timeout: float = TIMEOUT, max_bytes: int = MAX_RESPONSE, transport: httpx.BaseTransport | None = None,
+         resolver: Resolver | None = None) -> Reply:
+    """POST ``content`` to ``url`` under the rules in the module docstring.
+    Raises ``Refused`` (not allowed, including a redirect) or ``NetError``.
+    ``transport`` and ``resolver`` are for tests (an ``httpx.MockTransport``
+    and a fake lookup): tests never reach the network."""
+    t = check_url(url, allow_http=allow_http)
+    ip = resolve_public(t, resolver)
+    start = _monotonic()
+    host = f"[{ip}]" if ":" in ip else ip
+    extensions: dict = {"timeout": {"connect": timeout, "read": timeout, "write": timeout, "pool": timeout}}
+    if not t.is_ip:
+        extensions["sni_hostname"] = t.host
+    request = httpx.Request("POST", f"{t.scheme}://{host}:{t.port}{t.target}",
+                            headers={**(headers or {}), "Host": t.host_header}, content=content,
+                            extensions=extensions)
+    # A fresh transport per request: a pooled connection made for one name must
+    # never carry a request for another name on the same address.
+    own = transport is None
+    tr = transport if transport is not None else httpx.HTTPTransport(retries=0)
+    try:
+        try:
+            response = tr.handle_request(request)
+        except httpx.HTTPError as exc:
+            raise NetError(f"network error ({type(exc).__name__})") from None
+        try:
+            if 300 <= response.status_code < 400:
+                raise Refused("the address answered with a redirect, which isn't followed")
+            body = bytearray()
+            try:
+                for chunk in response.stream:  # type: ignore[union-attr]
+                    if _monotonic() - start > timeout:
+                        raise NetError(f"the answer took too long (over {timeout:g} s)")
+                    body += chunk[: max_bytes - len(body)]
+                    if len(body) >= max_bytes:
+                        break
+            except httpx.HTTPError as exc:
+                raise NetError(f"network error ({type(exc).__name__})") from None
+            return Reply(response.status_code, bytes(body), dict(response.headers))
+        finally:
+            response.close()
+    finally:
+        if own:
+            tr.close()
