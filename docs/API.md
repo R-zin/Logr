@@ -111,6 +111,31 @@ Two modes, chosen by `LOGR_AUTH`:
 
 Any of these on a uid that isn't tracked returns 404.
 
+### Tracking depth (Phase 9.4) and the portfolio (9.5)
+
+Statuses, in pipeline order: `interested`, `applied`, `waitlisted`, `accepted`, `registered`, `team_formed`, `submitted`, `shortlisted`, then the outcomes `won`, `lost`, `rejected`, `withdrawn` (terminal: no reminders, `next_action` null). `applied`/`waitlisted` still hear about the event's start only once accepted; `accepted` acts like `registered`.
+
+`TrackedOut` gains (all present, null when unset): `demo_url`, `deck_url`, `submission_url` (https only, at most 500 characters, like other user links), `placement`, `prize_won` (one line, at most 200 characters), `payout_status` (`"pending"`|`"paid"`|null), `results_at`, `archived_at`, `deleted_at` (…Z), and `note_entries`: `[{"id", "text", "created_at", "edited_at", "author_id", "can_edit"}]`, the notes one by one (`notes` is the same as one text; a multi-line note is one entry). `next_action` is null for an archived or trashed hackathon.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/tracked?archived=true` | — | archived ones too (by default they're left out) |
+| `GET /api/tracked?trash=true` | — | what's in the trash instead, most recently untracked first |
+| `PATCH /api/tracked/{uid}` | also `{"demo_url"?, "deck_url"?, "submission_url"?, "placement"?, "prize_won"?, "payout_status"?, "results_at"?, "archived"?: bool}`; null clears a field | `TrackedOut`; 400/422 if any field is bad, and then nothing in the request is saved |
+| `DELETE /api/tracked/{uid}` | — | 204: **moved to the trash**, with its notes, team and to-dos; `?forever=true` deletes it now (from the trash too) |
+| `POST /api/tracked/{uid}/restore` | — | `TrackedOut`; 404 if it isn't in the trash; 400 if it would go over the tracking limit |
+| `POST /api/tracked` | as before | for a uid in the trash: 200, restored as it was (the `status` given is ignored) |
+| `POST /api/tracked/archive-finished` | — | `{"archived": [uid]}`: every active one whose status is an outcome or whose hackathon is over (its latest end, start, submission or round date is past) |
+| `PATCH /api/tracked/{uid}/notes/{id}` | `{"text"}` | `TrackedOut`; 400 if empty; 404 if that note isn't on this hackathon; 403 in a workspace unless you wrote it or own the workspace |
+| `DELETE /api/tracked/{uid}/notes/{id}` | — | `TrackedOut`; 404/403 as above |
+| `PATCH /api/tracked/{uid}/todos/{id}` | `{"done"?, "text"?, "due_at"?}` (`due_at: null` clears it) | `TrackedOut`; 400 if `text` is empty |
+| `DELETE /api/tracked/{uid}/team?name=…` | — | `TrackedOut`: any name, "AC/DC" included. `DELETE /api/tracked/{uid}/team/{name}` takes a "/" in the name too. |
+| `GET /api/portfolio?format=json\|md` | — | `{"items": [{"uid", "title", "url", "organizer", "source", "date", "status", "placement", "prize_won", "payout_status", "results_at", "links": {"repo"?, "demo"?, "deck"?, "submission"?}, "team", "archived"}]}`, newest first: finished hackathons you took part in (archived ones included, the trash not). `format=md`: the same as a Markdown table (`text/markdown`), escaped so it's safe to paste into a README. |
+
+Archived hackathons are left out of the default list, reminders, "moved" alerts, the calendar and the feed; nothing is deleted. The trash keeps a hackathon `retention.trash_days` days (`GET /api/site`), then `logr prune` (run after every scheduled sync) deletes it; it holds at most as many as the tracking limit (the oldest goes first). Hackathons in the trash don't count toward the tracking limit and are left out everywhere, except the data download.
+
+Two reminders (kind `reminder`, to everyone the board reaches): **prize not received** once `payout_status` has been `pending` for 30 days after `results_at` (once; archived hackathons count), and **results are out** when a tracked listing's `winners_announced` turns true within the last 14 days, after you tracked it and before you set a results date (once). Both are sent once per user and hackathon.
+
 ## Saved searches and preferences (signed in)
 | Method & path | Body | Response |
 |---|---|---|
@@ -268,7 +293,7 @@ Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
 
 | Method & path | Auth | Response |
 |---|---|---|
-| `GET /api/site` | public | `{"operator": {"name", "contact_email", "grievance_name", "grievance_email"}, "sources": [str], "sign_in": [str], "channels": {"email": bool, "telegram": bool, "discord": bool}, "retention": {"session_idle_days", "session_max_days", "sent_log_days", "detail_cache_days", "delisted_listing_days", "email_link_hours", "retry_days", "invite_days"}}`. The Privacy, Terms and Contact pages read it. `operator` comes from `LOGR_OPERATOR_NAME`, `LOGR_CONTACT_EMAIL` and `LOGR_GRIEVANCE_*` (null when unset; grievance defaults to the operator); `sources` are the enabled sources; `sign_in` the configured providers (empty in local mode); `channels` whether the server can send email and Telegram messages; `retention` the periods the code uses, read on every request. Nothing in it is secret. |
+| `GET /api/site` | public | `{"operator": {"name", "contact_email", "grievance_name", "grievance_email"}, "sources": [str], "sign_in": [str], "channels": {"email": bool, "telegram": bool, "discord": bool}, "retention": {"session_idle_days", "session_max_days", "sent_log_days", "detail_cache_days", "delisted_listing_days", "email_link_hours", "retry_days", "invite_days", "trash_days"}}`. The Privacy, Terms and Contact pages read it. `operator` comes from `LOGR_OPERATOR_NAME`, `LOGR_CONTACT_EMAIL` and `LOGR_GRIEVANCE_*` (null when unset; grievance defaults to the operator); `sources` are the enabled sources; `sign_in` the configured providers (empty in local mode); `channels` whether the server can send email and Telegram messages; `retention` the periods the code uses, read on every request. Nothing in it is secret. |
 
 **Turned-off sources (`LOGR_SOURCES`).** The filter is one function, `logr.store.source_enabled` (`Store.is_enabled`); `Store.all()` applies it in SQL, so every list built from it (`GET /api/hackathons`, `GET /api/calendar?scope=all`, the CLI's `list` and `search`) leaves the source out. Cross-source merging runs after the filter: a hackathon listed on a turned-off source and an enabled one shows only the enabled listing, and one listed only on turned-off sources disappears. `GET /api/hackathons/{uid}` and `POST /api/track` return 404 for a turned-off source's listing unless the user already tracks it; tracked ones stay visible to that user, with their reminders and calendar feed. `GET /api/sync/status`, `GET /api/health` and the admins' sync alerts leave turned-off sources out, so they never count as stale.
 

@@ -16,12 +16,16 @@ export type Source =
 export type Mode = "online" | "offline" | "hybrid" | "unknown";
 export type Status =
   | "interested"
+  | "applied"
+  | "waitlisted"
+  | "accepted"
   | "registered"
   | "team_formed"
   | "submitted"
   | "shortlisted"
   | "won"
   | "lost"
+  | "rejected"
   | "withdrawn";
 export type RoundKind = "registration" | "submission" | "judging" | "results" | "event" | "other";
 export type EventKind = "deadline" | "round_end" | "start" | "end" | "todo";
@@ -31,8 +35,18 @@ export type Provider = "local" | "github" | "google";
 
 export const SOURCES: Source[] = ["devpost", "devfolio", "unstop", "hack2skill", "luma"];
 export const MODES: Mode[] = ["online", "offline", "hybrid"];
-export const PIPELINE: Status[] = ["interested", "registered", "team_formed", "submitted", "shortlisted"];
-export const TERMINAL: Status[] = ["won", "lost", "withdrawn"];
+export const PIPELINE: Status[] = [
+  "interested",
+  "applied",
+  "waitlisted",
+  "accepted",
+  "registered",
+  "team_formed",
+  "submitted",
+  "shortlisted",
+];
+/** Outcomes: nothing left to act on (Phase 9.4 adds rejected). */
+export const TERMINAL: Status[] = ["won", "lost", "rejected", "withdrawn"];
 export const STATUSES: Status[] = [...PIPELINE, ...TERMINAL];
 
 export interface User {
@@ -234,6 +248,65 @@ export interface TrackedOut {
   next_action: Deadline | null;
   history: StatusChange[];
   hackathon: ListingOut | null;
+  // Phase 9.4: submission links, the outcome, housekeeping
+  demo_url?: string | null;
+  deck_url?: string | null;
+  submission_url?: string | null;
+  placement?: string | null;
+  prize_won?: string | null;
+  payout_status?: PayoutStatus | null;
+  results_at?: string | null;
+  /** Put away: out of the active list, reminders and the calendar feed. */
+  archived_at?: string | null;
+  /** In the trash since (untracked); it can be restored for the trash period. */
+  deleted_at?: string | null;
+  /** The notes one by one (`notes` is the same as one text). */
+  note_entries?: NoteOut[];
+}
+
+// --- Phase 9.4: tracking depth; 9.5: portfolio --------------------------------
+
+export type PayoutStatus = "pending" | "paid";
+
+export interface NoteOut {
+  id: number;
+  text: string;
+  created_at: string;
+  edited_at: string | null;
+  author_id: string;
+  /** In a workspace only the note's author or an owner may edit or delete it. */
+  can_edit: boolean;
+}
+
+/** What PATCH /tracked/{uid} takes besides status and repo_url (null clears a field). */
+export interface TrackedDepthPatch {
+  demo_url?: string | null;
+  deck_url?: string | null;
+  submission_url?: string | null;
+  placement?: string | null;
+  prize_won?: string | null;
+  payout_status?: PayoutStatus | null;
+  results_at?: string | null;
+  archived?: boolean;
+}
+
+export interface PortfolioItem {
+  uid: string;
+  title: string;
+  url: string | null;
+  organizer: string | null;
+  source: string;
+  /** When it ended (or the results date); null if unknown. */
+  date: string | null;
+  status: Status;
+  placement: string | null;
+  prize_won: string | null;
+  payout_status: PayoutStatus | null;
+  results_at: string | null;
+  /** repo, demo, deck, submission → URL */
+  links: Record<string, string>;
+  team: string[];
+  archived: boolean;
 }
 
 export interface HackathonDetail extends ListingOut {
@@ -509,12 +582,27 @@ export const api = {
   untrack: (uid: string) => request<void>("DELETE", `/tracked/${enc(uid)}`),
   addNote: (uid: string, text: string) => request<TrackedOut>("POST", `/tracked/${enc(uid)}/notes`, { body: { text } }),
   addTeammate: (uid: string, name: string) => request<TrackedOut>("POST", `/tracked/${enc(uid)}/team`, { body: { name } }),
-  removeTeammate: (uid: string, name: string) => request<TrackedOut>("DELETE", `/tracked/${enc(uid)}/team/${enc(name)}`),
+  // the name as a query parameter: any name works, "AC/DC" too (Phase 9.4)
+  removeTeammate: (uid: string, name: string) => request<TrackedOut>("DELETE", `/tracked/${enc(uid)}/team`, { query: { name } }),
   addTodo: (uid: string, text: string, due_at?: string | null) =>
     request<TrackedOut>("POST", `/tracked/${enc(uid)}/todos`, { body: due_at ? { text, due_at } : { text } }),
   setTodoDone: (uid: string, id: number, done: boolean) =>
     request<TrackedOut>("PATCH", `/tracked/${enc(uid)}/todos/${id}`, { body: { done } }),
   deleteTodo: (uid: string, id: number) => request<TrackedOut>("DELETE", `/tracked/${enc(uid)}/todos/${id}`),
+  // Phase 9.4: archive, the trash, links and outcome, editing notes and to-dos
+  trackedArchived: () => request<TrackedOut[]>("GET", "/tracked", { query: { archived: "true" } }),
+  trash: () => request<TrackedOut[]>("GET", "/tracked", { query: { trash: "true" } }),
+  restore: (uid: string) => request<TrackedOut>("POST", `/tracked/${enc(uid)}/restore`),
+  deleteForever: (uid: string) => request<void>("DELETE", `/tracked/${enc(uid)}`, { query: { forever: "true" } }),
+  archiveFinished: () => request<{ archived: string[] }>("POST", "/tracked/archive-finished"),
+  updateDepth: (uid: string, body: TrackedDepthPatch) => request<TrackedOut>("PATCH", `/tracked/${enc(uid)}`, { body }),
+  editNote: (uid: string, id: number, text: string) =>
+    request<TrackedOut>("PATCH", `/tracked/${enc(uid)}/notes/${id}`, { body: { text } }),
+  deleteNote: (uid: string, id: number) => request<TrackedOut>("DELETE", `/tracked/${enc(uid)}/notes/${id}`),
+  editTodo: (uid: string, id: number, body: { text?: string; due_at?: string | null }) =>
+    request<TrackedOut>("PATCH", `/tracked/${enc(uid)}/todos/${id}`, { body }),
+  // Phase 9.5: finished hackathons with outcome, links and team
+  portfolio: () => request<{ items: PortfolioItem[] }>("GET", "/portfolio"),
 
   searches: () => request<SavedSearch[]>("GET", "/searches"),
   saveSearch: (name: string, filter: FilterDict) => request<SavedSearch>("PUT", `/searches/${enc(name)}`, { body: { filter } }),

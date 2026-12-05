@@ -214,8 +214,12 @@ def test_untrack_moves_to_the_trash_with_undo(board, clock):
     assert [t.uid for t in board.trash()] == [UID]
     assert board.trash()[0].deleted_at == clock.at
     assert board.untrack(UID) is False  # already in the trash
-    with pytest.raises(KeyError):
-        board.append_note(UID, "into the trash")
+    for change in (lambda: board.append_note(UID, "into the trash"), lambda: board.set_status(UID, Status.WON),
+                   lambda: board.set_repo(UID, "https://github.com/a/b"), lambda: board.update(UID, {"placement": "1"}),
+                   lambda: board.archive(UID), lambda: board.add_member(UID, "Ravi"),
+                   lambda: board.add_todo(UID, "more")):
+        with pytest.raises(KeyError):  # nothing in the trash changes
+            change()
     t = board.restore(UID)
     assert t.deleted_at is None and t.status is Status.REGISTERED
     assert t.notes.endswith("booked the room") and t.team == ["Asha"] and t.checklist[0].text == "slides"
@@ -451,6 +455,10 @@ def test_the_payout_reminder_fires_once_30_days_after_results(board, store):
     retention.prune(store.db, NOW + timedelta(days=200))  # past the sent log's 90 days
     run_pass(store, NOW + timedelta(days=201), NotifierConfig(), channel_factory=sink.factory)
     assert _payout(sink) == []
+    # once nobody tracks it, the record goes like any other after 90 days
+    assert board.untrack(PAST) and board.purge(PAST)
+    retention.prune(store.db, NOW + timedelta(days=200))
+    assert store.db.execute("SELECT COUNT(*) FROM notify_sent WHERE key LIKE 'payout:%'").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("change", ["paid", "no results date", "unset", "trashed", "archived"])

@@ -1173,14 +1173,17 @@ def _tracker_call(fn, *a, **kw):
 
 
 def cmd_note(args: argparse.Namespace, ctx: Ctx) -> int:
-    text = " ".join(args.text)
-    if args.rm is not None and (args.edit is not None or text):
+    edit: list[str] | None = args.edit  # Phase 9.4: [ID, word, ...]
+    text = " ".join([*(edit or [])[1:], *args.text])
+    if args.rm is not None and (edit is not None or text):
         raise CliError("--rm takes no text and no --edit", 2)
     if args.rm is None and not text.strip():
         raise CliError("give the note's text", 2)
+    if edit is not None and not edit[0].isdigit():
+        raise CliError(f"--edit takes the note's id first (got {edit[0]!r}); `logr show UID` lists them", 2)
     ctx.require_tracked(args.uid)
-    if args.edit is not None or args.rm is not None:  # Phase 9.4; on your own board every note is yours
-        nid: int = next(v for v in (args.edit, args.rm) if v is not None)
+    if edit is not None or args.rm is not None:  # on your own board every note is yours
+        nid: int = int(edit[0]) if edit is not None else vars(args)["rm"]
         try:
             if args.rm is not None:
                 ctx.tracker.delete_note(args.uid, nid, others=True)
@@ -1701,7 +1704,9 @@ def build_parser() -> argparse.ArgumentParser:
     no = sub.add_parser("note", help="append a timestamped note (--edit ID / --rm ID change one)")
     no.add_argument("uid")
     no.add_argument("text", nargs="*")
-    no.add_argument("--edit", type=int, metavar="ID", help="replace note ID's text (ids: `logr show UID`)")
+    # nargs="+": `--edit ID new text` (the text after the option; argparse before 3.12 won't
+    # give it to the ``text`` positional)
+    no.add_argument("--edit", nargs="+", metavar="ID TEXT", help="replace note ID's text (ids: `logr show UID`)")
     no.add_argument("--rm", type=int, metavar="ID", help="delete note ID")
     no.set_defaults(fn=cmd_note)
 

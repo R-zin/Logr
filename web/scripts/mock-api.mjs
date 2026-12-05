@@ -522,7 +522,19 @@ function listingOut(h) {
 
 function trackedOut(t) {
   const h = byUid.get(t.uid);
-  return { ...t, next_action: nextAction(t), hackathon: h ? listingOut(h) : null };
+  return { ...t, next_action: nextAction(t), hackathon: h ? listingOut(h) : null, note_entries: noteEntries(t.notes) };
+}
+
+// Phase 9.4: the notes one by one, as the API gives them (here: one per "[... UTC]" line)
+function noteEntries(notes) {
+  return (notes || "")
+    .split("\n")
+    .filter(Boolean)
+    .map((line, i) => {
+      const m = /^\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC\]\s*(.*)$/.exec(line);
+      const created_at = m ? `${m[1]}T${m[2]}:00Z` : at(-1);
+      return { id: i + 1, text: m ? m[3] : line, created_at, edited_at: null, author_id: "local", can_edit: true };
+    });
 }
 
 function detailOut(h) {
@@ -782,7 +794,7 @@ async function api(req, res, url) {
     const t = tracked.get(uid);
     if (!t) return err(res, 404, "not tracked");
     const sub = mm[2];
-    const arg = mm[3] ? decodeURIComponent(mm[3]) : null;
+    const arg = mm[3] ? decodeURIComponent(mm[3]) : sub === "team" ? url.searchParams.get("name") : null;
     const b = m === "GET" || m === "DELETE" ? {} : await readBody(req);
     const touch = () => (t.updated_at = iso(Date.now()));
     if (!sub && m === "PATCH") {

@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from logr import accounts, userdata
+from logr import accounts, limits, userdata
 from logr.api import create_app, deps
 from logr.auth import SESSION_COOKIE, AuthConfig
 from logr.models import Hackathon, Mode, Source
@@ -123,6 +123,16 @@ def test_bad_links_and_outcomes_get_400_and_change_nothing(client, body):
     assert r.status_code in (400, 422), r.text
     after = client.get("/api/tracked").json()[0]
     assert after["status"] == "interested" and after["demo_url"] is None  # nothing half-done
+
+
+@pytest.mark.parametrize("bad", [{"status_note": "x" * (limits.STATUS_NOTE_CHARS + 1)},
+                                 {"repo_url": "https://github.com/" + "a" * limits.URL_CHARS}])
+def test_a_bad_status_note_or_repo_leaves_the_links_and_outcome_unchanged(client, bad):
+    track(client, OVER)
+    r = patch(client, OVER, status="won", placement="1st", demo_url="https://demo.example/x", **bad)
+    assert r.status_code == 400, r.text
+    after = client.get("/api/tracked").json()[0]
+    assert (after["status"], after["placement"], after["demo_url"]) == ("interested", None, None)
 
 
 # --- trash ---------------------------------------------------------------------------------------

@@ -214,6 +214,89 @@ await admin.getByRole("button", { name: "Sign out everywhere" }).click();
 await admin.waitForURL(B + "/");
 expect((await admin.evaluate(() => fetch("/api/me").then((r) => r.json()))).user === null, "sign out everywhere");
 
+// ==== Phase 9.4-9.5 (tracking depth, portfolio): one block, signed in afresh as the admin ====
+{
+  const p9 = await as("admin", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
+  await p9.goto(B + "/?no_prefs=1");
+  await signIn(p9);
+  const pick = (await getJson(p9, "/api/hackathons?include_closed=true")).items[0];
+  const tracked = async () => (await getJson(p9, "/api/tracked?archived=true")).find((t) => t.uid === pick.uid);
+  await p9.goto(B + "/hackathon/?uid=" + encodeURIComponent(pick.uid));
+  await p9.waitForLoadState("networkidle");
+  await p9.getByRole("button", { name: "Track", exact: true }).first().click();
+  await p9.getByText("Your tracking").waitFor().then(() => ok("9.4: tracked from the detail page"), () => fail("9.4: tracked from the detail page"));
+  // a multi-line note is one entry (it used to show as one entry per line)
+  await p9.getByLabel("New note").fill("line one\nline two");
+  await p9.getByRole("button", { name: "Add note" }).click();
+  await p9.getByTestId("notes").getByText("line two").waitFor().catch(() => {});
+  const notes = p9.getByTestId("notes").locator(":scope > li");
+  expect((await notes.count()) === 1 && /line one\s+line two/.test(await notes.first().innerText()), "9.4: a two-line note shows as one note");
+  await p9.getByRole("button", { name: "Edit note" }).click();
+  await p9.getByLabel("Edit note").fill("line one\nline two, fixed");
+  await p9.getByTestId("notes").getByRole("button", { name: "Save", exact: true }).click();
+  await p9.getByText("(edited)").waitFor().then(() => ok("9.4: note edited"), () => fail("9.4: note edited"));
+  // a teammate's name with "/" in it can be removed
+  await p9.getByLabel("Teammate name").fill("AC/DC");
+  await p9.getByLabel("Teammate name").press("Enter");
+  await p9.getByRole("button", { name: "Remove AC/DC" }).click();
+  await p9.getByRole("button", { name: "Remove AC/DC" }).waitFor({ state: "detached" }).then(() => ok('9.4: "AC/DC" removed from the team'), () => fail('9.4: "AC/DC" removed from the team'));
+  // to-do text edited
+  await p9.getByLabel("New to-do").fill("slides");
+  await p9.getByLabel("New to-do").press("Enter");
+  await p9.getByRole("button", { name: "Edit “slides”" }).click();
+  await p9.getByLabel("To-do text").fill("final slides");
+  await p9.getByTestId("todo-edit").getByRole("button", { name: "Save", exact: true }).click();
+  await p9.getByText("final slides", { exact: true }).waitFor().then(() => ok("9.4: to-do edited"), () => fail("9.4: to-do edited"));
+  // links: https only (asked outside the page, so the expected 400 isn't a console error)
+  const patched = () => p9.waitForResponse((r) => r.url().includes("/api/tracked/") && r.request().method() === "PATCH");
+  const refused = await p9.context().request.patch(B + "/api/tracked/" + encodeURIComponent(pick.uid), {
+    headers: { "X-Requested-With": "logr" },
+    data: { demo_url: "http://plain.example/x" },
+  });
+  expect(refused.status() === 400 && !(await tracked()).demo_url, "9.4: an http:// demo link is refused");
+  await p9.getByLabel("Demo", { exact: true }).fill("https://demo.example/x");
+  await p9.getByRole("button", { name: "Save links" }).click();
+  await p9.getByRole("link", { name: "Open demo" }).waitFor().then(() => ok("9.4: demo link saved"), () => fail("9.4: demo link saved"));
+  // outcome
+  const statusSaved = patched();
+  await p9.getByLabel("Current status").selectOption("won");
+  await statusSaved;
+  await p9.getByLabel("Placement").fill("1st place");
+  await p9.getByLabel("Prize won").fill("$500");
+  await p9.getByLabel("Prize received?").selectOption("pending");
+  const outcomeSaved = patched();
+  await p9.getByRole("button", { name: "Save outcome" }).click();
+  await outcomeSaved;
+  const won = await tracked();
+  expect(won.status === "won" && won.placement === "1st place" && won.payout_status === "pending", "9.4: status won, placement and payout saved");
+  const pf = await getJson(p9, "/api/portfolio");
+  expect(pf.items.some((i) => i.uid === pick.uid && i.placement === "1st place" && i.links.demo === "https://demo.example/x"), "9.5: it's in the portfolio");
+  const md = await p9.evaluate(() => fetch("/api/portfolio?format=md").then((r) => r.text()));
+  expect(md.startsWith("# Hackathons") && md.includes("1st place"), "9.5: the Markdown portfolio");
+  // archive, then unarchive from My hackathons
+  await p9.getByRole("button", { name: "Archive", exact: true }).click();
+  await until(p9, /archived/);
+  await p9.goto(B + "/mine/");
+  await p9.waitForLoadState("networkidle");
+  await p9.getByTestId("archived").locator("summary").click();
+  await p9.getByTestId("archived").getByRole("button", { name: "Unarchive" }).click();
+  await p9.waitForFunction(() => /Archived \(0\)/.test(document.querySelector('[data-testid="archived"] summary')?.textContent || "")).then(() => ok("9.4: archived, then unarchived from My hackathons"), () => fail("9.4: archived, then unarchived from My hackathons"));
+  // untrack: into the trash, with undo
+  await p9.goto(B + "/hackathon/?uid=" + encodeURIComponent(pick.uid));
+  await p9.waitForLoadState("networkidle");
+  await p9.getByRole("button", { name: "Untrack" }).click();
+  await p9.getByRole("button", { name: "Undo" }).click();
+  await p9.getByText("line two, fixed").waitFor().then(() => ok("9.4: untrack, then Undo: back with its notes"), () => fail("9.4: untrack, then Undo: back with its notes"));
+  await p9.getByRole("button", { name: "Untrack" }).click();
+  await p9.goto(B + "/mine/");
+  await p9.waitForLoadState("networkidle");
+  await p9.getByTestId("trash").locator("summary").click();
+  await p9.getByTestId("trash").getByRole("button", { name: "Restore" }).click();
+  await p9.waitForFunction(() => /Trash \(0\)/.test(document.querySelector('[data-testid="trash"] summary')?.textContent || "")).catch(() => {});
+  expect((await tracked())?.deleted_at === null, "9.4: restored from the trash on My hackathons");
+  await p9.context().close();
+}
+
 await browser.close();
 if (problems.length) { console.log("problems:\n  " + [...new Set(problems)].join("\n  ")); process.exitCode = 1; }
 console.log(process.exitCode ? "FAILED" : "all good");
