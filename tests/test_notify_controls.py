@@ -292,8 +292,8 @@ def test_matches_found_during_quiet_hours_come_as_one_digest(store, monkeypatch)
     prefs(notify_email="me@example.com", quiet_hours="22:00-08:00")
     sink = Sink()
     for i, at in enumerate((datetime(2026, 12, 2, 23, tzinfo=UTC), datetime(2026, 12, 3, 2, tzinfo=UTC))):
-        upsert(store, monkeypatch, hk(f"9{i}", f"AI Jam {i}", themes=["AI"], submission_deadline=D + timedelta(days=20)),
-               at)
+        jam = hk(f"9{i}", f"AI Jam {i}", themes=["AI"], submission_deadline=D + timedelta(days=20))
+        upsert(store, monkeypatch, jam, at)
         run_pass(store, at + timedelta(minutes=15), CFG, channel_factory=sink.factory)
     assert sink.sent == []
     run_pass(store, datetime(2026, 12, 3, 8, 0, tzinfo=UTC), CFG, channel_factory=sink.factory)
@@ -773,3 +773,70 @@ def test_the_default_sync_job_reports_how_many_listings_it_added():
                SourceReport(Source.MLH, 4, R(1), None)]  # type: ignore[arg-type]
     assert scheduler.added_by(reports) == 3
     assert scheduler.added_by([]) == 0
+
+
+# --- export, import and account deletion ----------------------------------------------------------------
+
+
+def _alice_with_controls(store, monkeypatch):
+    upsert(store, monkeypatch, hk(registration_closes_at=D), T_TRACK)
+    ws = workspace(store.db, [ALICE])
+    track(store, user_id=ALICE)
+    track(store, scope=ws, user_id=ALICE)
+    set_muted(store.db, ALICE, Scope.user(ALICE), UID, True)
+    set_muted(store.db, ALICE, ws, UID, True)
+    prefs(ALICE, quiet_hours="22:00-07:00", notify_routes="digest=email", notify_ntfy="https://ntfy.sh/t1",
+          notify_webhook="https://hooks.example.com/in/abc", notify_webhook_format="slack")
+    SavedSearches(store.db, ALICE).save("ai", Filter(themes=["AI"]), alert="daily", now=T_TRACK)
+    return ws
+
+
+def test_controls_are_in_the_export_and_import_back(store, monkeypatch):
+    from logr import userdata
+    _alice_with_controls(store, monkeypatch)
+    data = json.loads(json.dumps(userdata.export_user(store.db, ALICE)))
+    assert data["tables"]["tracked_mutes"] == [{"uid": UID}]  # her own board's; the workspace's stays there
+    assert {r["key"]: r["value"] for r in data["tables"]["preferences"]}["quiet_hours"] == "22:00-07:00"
+    counts = userdata.import_user(store.db, data, BOB)
+    assert counts["tracked_mutes"] == 1
+    assert notify.mutes_of(store.db, BOB) == {(Scope.user(BOB).key, UID)}
+    p = Preferences(store.db, BOB).all()
+    assert (p["quiet_hours"], p["notify_routes"], p["notify_webhook_format"]) == ("22:00-07:00", "digest=email",
+                                                                                 "slack")
+    assert SavedSearches(store.db, BOB).alerts() == {"ai": "daily"}
+
+
+def _set_pref(d, key, value):
+    for r in d["tables"]["preferences"]:
+        if r["key"] == key:
+            r["value"] = value
+
+
+@pytest.mark.parametrize("edit", [
+    lambda d: d["tables"]["tracked_mutes"].append({"uid": 5}),
+    lambda d: d["tables"]["tracked_mutes"].append({"uid": UID, "scope_id": "w:1"}),
+    lambda d: _set_pref(d, "notify_webhook", "https://10.0.0.1/x"),
+    lambda d: _set_pref(d, "quiet_hours", "9-5"),
+])
+def test_an_edited_export_is_checked_like_the_settings(store, monkeypatch, edit):
+    from logr import userdata
+    _alice_with_controls(store, monkeypatch)
+    data = json.loads(json.dumps(userdata.export_user(store.db, ALICE)))
+    edit(data)
+    with pytest.raises(userdata.BadExport):
+        userdata.import_user(store.db, data, BOB)
+
+
+def test_too_many_mutes_in_a_file_are_refused(store, monkeypatch):
+    from logr import userdata
+    monkeypatch.setattr(notify.limits, "MUTES_MAX", 2)
+    data = {"format": "logr-export", "version": 2, "tables": {"tracked_mutes": [{"uid": f"x:{i}"} for i in range(3)]}}
+    with pytest.raises(userdata.BadExport, match="muted"):
+        userdata.import_user(store.db, data, BOB)
+
+
+def test_deleting_the_account_deletes_every_mute(store, monkeypatch):
+    from logr import userdata
+    _alice_with_controls(store, monkeypatch)
+    userdata.delete_user(store.db, ALICE)
+    assert store.db.execute("SELECT COUNT(*) FROM tracked_mutes").fetchone()[0] == 0

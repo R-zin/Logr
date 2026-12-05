@@ -442,7 +442,7 @@ def test_searches_crud(client):
     r = client.put("/api/searches/AI-Online", json={"filter": {"modes": ["online"], "themes": ["AI"]}}, headers=H)
     assert r.status_code == 200
     assert r.json() == {"name": "ai-online", "filter": {"modes": ["online"], "themes": ["AI"]},
-                        "description": "online · themes AI", "is_default": False}
+                        "description": "online · themes AI", "is_default": False, "alert": "off"}
     assert client.put("/api/searches/bad name!", json={"filter": {"modes": ["online"]}}, headers=H).status_code == 400
     assert client.put("/api/searches/empty", json={"filter": {}}, headers=H).status_code == 400
     assert client.put("/api/searches/x", json={"filter": {"colour": "red"}}, headers=H).status_code == 400

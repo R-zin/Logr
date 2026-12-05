@@ -228,15 +228,25 @@ class SyncStarted(BaseModel):
 # --- searches & prefs -----------------------------------------------------------
 
 
+AlertLevel = Literal["off", "instant", "daily", "weekly"]
+
+
 class SearchOut(BaseModel):
     name: str
     filter: dict[str, Any]
     description: str
     is_default: bool
+    # Phase 9.1: email/chat digests of new matches (off, after each sync, daily, weekly)
+    alert: AlertLevel = "off"
 
 
 class SearchIn(BaseModel):
     filter: dict[str, Any]
+    alert: AlertLevel | None = None  # None: keep the saved search's alert as it is
+
+
+class AlertIn(BaseModel):
+    alert: AlertLevel
 
 
 class PrefOut(BaseModel):
@@ -272,10 +282,29 @@ class ChannelOut(BaseModel):
     confirmation: Literal["confirmed", "pending", "bounced", "unconfirmed"] | None = None
 
 
+ChannelKey = Literal["email", "telegram", "discord", "ntfy", "webhook"]
+RouteKind = Literal["reminder", "moved", "digest", "account"]
+
+
 class NotifyOut(BaseModel):
-    channels: dict[Literal["email", "telegram", "discord"], ChannelOut]
+    channels: dict[ChannelKey, ChannelOut]
     remind_offsets: str
     last_pass_at: UTCDateTime | None
+    # Phase 9.3
+    quiet_hours: str | None = None  # "22:00-07:00" in the user's timezone
+    routes: dict[RouteKind, list[ChannelKey]] = {}  # which channels get each kind (all, unless set)
+    webhook_format: Literal["json", "slack"] = "json"
+
+
+class MuteOut(BaseModel):
+    uid: str
+    workspace_id: int | None
+    muted: bool
+
+
+class UnsubscribeOut(BaseModel):
+    kind: RouteKind
+    done: bool
 
 
 class NotifyTestOut(BaseModel):

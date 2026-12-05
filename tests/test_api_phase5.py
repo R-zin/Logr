@@ -182,12 +182,17 @@ def test_calendar_ics_oauth_without_cookie(oauth):
 
 
 def test_notify_empty(client):
+    every = ["email", "telegram", "discord", "ntfy", "webhook"]
     assert client.get("/api/notify").json() == {
-        "channels": {name: {"configured": False, "available": name == "discord", "destination": None,
-                            "confirmation": None}
-                     for name in ("email", "telegram", "discord")},
+        "channels": {name: {"configured": False, "available": name in ("discord", "ntfy", "webhook"),
+                            "destination": None, "confirmation": None}
+                     for name in every},
         "remind_offsets": "7d,1d,3h",
         "last_pass_at": None,
+        # Phase 9.3: no quiet hours, every kind to every channel
+        "quiet_hours": None,
+        "routes": {kind: every for kind in ("reminder", "moved", "digest", "account")},
+        "webhook_format": "json",
     }
 
 

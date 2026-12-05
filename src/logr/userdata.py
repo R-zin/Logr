@@ -17,8 +17,9 @@ exported, not the workspaces they're in. Not exported: the calendar-feed token
 (a credential; import issues none, the user makes a new one) and notification
 bookkeeping (``notify_*``: state, not the user's data).
 
-Version 2 (Phase 9) has notes as rows (``tracked_notes``) and the tracking
-depth columns of ``tracked``. A version-1 file (Phase 8) still imports: its
+Version 2 (Phase 9) has notes as rows (``tracked_notes``), the tracking
+depth columns of ``tracked``, saved searches' ``alert`` and the hackathons muted
+on the user's own board (``tracked_mutes``). A version-1 file (Phase 8) still imports: its
 ``tracked.notes`` text is split into entries as migration step 7 does
 (``migrations.split_legacy_notes``).
 
@@ -61,7 +62,7 @@ READS = (1, 2)  # versions import_user accepts
 
 # What an export holds, in import order.
 EXPORT_TABLES = ("tracked", "tracked_status_history", "tracked_team", "tracked_checklist", "tracked_notes",
-                 "saved_searches", "preferences", "not_interested")
+                 "saved_searches", "preferences", "not_interested", "tracked_mutes")
 _STATUS_COLUMNS = {"tracked": ("status",), "tracked_status_history": ("old_status", "new_status")}
 # Columns an export row never carries: whose the row is (the importer's), ids, bookkeeping.
 _NOT_EXPORTED = frozenset({"user_id", "scope_id", "id", "author_id", "assignee_id", "alert_sent_at"})
@@ -71,7 +72,7 @@ _V2_COLUMNS = {
                           "results_at", "archived_at", "deleted_at"}),
     "saved_searches": frozenset({"alert"}),
 }
-_V2_TABLES = frozenset({"tracked_notes"})
+_V2_TABLES = frozenset({"tracked_notes", "tracked_mutes"})
 _LINKS = ("demo_url", "deck_url", "submission_url")
 _TIMES = {"tracked": ("results_at", "archived_at", "deleted_at"), "tracked_notes": ("created_at", "edited_at")}
 
@@ -94,8 +95,10 @@ def _row_columns(db: sqlite3.Connection, table: str) -> list[str]:
 
 
 def _owner(table: str, user_id: str) -> tuple[str, str]:
-    """The column and value that make a row of ``table`` the user's own."""
-    if table in migrations.SCOPE_TABLES:
+    """The column and value that make a row of ``table`` the user's own. A
+    mute (Phase 9.3) is theirs on their own board: only they hear about it,
+    so its scope says whose it is (an import adds ``user_id``)."""
+    if table in migrations.SCOPE_TABLES or table == "tracked_mutes":
         return "scope_id", Scope.user(user_id).key
     return "user_id", user_id
 
@@ -199,6 +202,9 @@ def _validate(db: sqlite3.Connection, data: Any) -> dict[str, list[dict[str, Any
                 _check_note(i, r)
             elif t == "saved_searches" and r.get("alert", "off") not in ("off", "instant", "daily", "weekly"):
                 raise BadExport(f"saved_searches[{i}].alert: must be off, instant, daily or weekly")
+            elif t == "tracked_mutes" and (not isinstance(r.get("uid"), str) or not r["uid"].strip()
+                                           or len(r["uid"]) > 200):
+                raise BadExport(f"tracked_mutes[{i}]: uid must be a listing's uid")
             for col in _TIMES.get(t, ()):
                 if col in r or col == "created_at":
                     r[col] = _time(f"{t}[{i}].{col}", r.get(col), required=col == "created_at")
@@ -206,6 +212,8 @@ def _validate(db: sqlite3.Connection, data: Any) -> dict[str, list[dict[str, Any
         tables = _notes_from_v1(tables)
     if len(tables.get("not_interested") or []) > limits.NOT_INTERESTED_MAX:
         raise BadExport(f"not_interested: at most {limits.NOT_INTERESTED_MAX} hidden listings")
+    if len(tables.get("tracked_mutes") or []) > limits.MUTES_MAX:
+        raise BadExport(f"tracked_mutes: at most {limits.MUTES_MAX} muted hackathons")
     _check_notes_total(tables.get("tracked_notes") or [])
     return tables
 
@@ -456,6 +464,9 @@ def import_user(db: sqlite3.Connection, data: Any, user_id: str, *, replace: boo
                 vals = [key, *r.values()]
                 if t == "tracked_notes":
                     cols.append("author_id")
+                    vals.append(user_id)
+                if t == "tracked_mutes":
+                    cols.append("user_id")
                     vals.append(user_id)
                 if t == "tracked_team" and "name_key" not in r and "name" in r:
                     cols.append("name_key")
