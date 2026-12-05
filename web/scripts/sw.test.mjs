@@ -276,6 +276,24 @@ test("nothing is kept before /api/me has named a user", async () => {
   assert.equal((await w.dispatch("/api/tracked")).response, "network error");
 });
 
+test("a board the server no longer shows you (removed from a workspace) loses its copy", async () => {
+  const w = boot();
+  server(w, "alice");
+  await w.dispatch("/api/me");
+  await w.dispatch("/api/tracked");
+  await w.dispatch("/api/tracked?workspace_id=3");
+  const net = w.net;
+  for (const status of [403, 404]) {
+    w.net = (url) => (new URL(url).search === "?workspace_id=3" ? json({ detail: "not found" }, status) : net(url));
+    assert.equal((await w.dispatch("/api/tracked?workspace_id=3")).response.status, status);
+    offline(w);
+    assert.equal((await w.dispatch("/api/tracked?workspace_id=3")).response, "network error", `after a ${status}`);
+    assert.equal((await bodyOf((await w.dispatch("/api/tracked")).response))[0].query, "", "the own board stays");
+    w.net = net;
+    await w.dispatch("/api/tracked?workspace_id=3");
+  }
+});
+
 test("each board's list is kept under its own address", async () => {
   const w = boot();
   server(w, "alice");

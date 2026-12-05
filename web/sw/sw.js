@@ -17,6 +17,7 @@
 //   user's copy is deleted; when it names nobody (signed out), all of them.
 // - A list is kept only if /api/me named the same user before the request and
 //   after its answer arrived: an answer that raced a sign-in elsewhere is dropped.
+// - A 403 or 404 for one board (removed from a workspace) deletes that board's copy.
 // - A 401 from /api/tracked deletes the copies too. The dashboard deletes them
 //   itself when you sign out (lib/offline.ts), without waiting for any of this.
 // - Nothing else under /api is touched: those requests, every write and every
@@ -92,6 +93,13 @@ async function onTracked(request) {
   }
   if (response.status === 401) {
     await serial(() => setUser(null));
+  } else if (response.status === 403 || response.status === 404) {
+    // this board isn't yours to read any more (removed from a workspace, or it's gone)
+    await serial(async () => {
+      for (const name of await caches.keys()) {
+        if (name.startsWith(DATA_PREFIX)) await (await caches.open(name)).delete(request.url);
+      }
+    });
   } else if (response.status === 200 && before) {
     const body = await response.clone().arrayBuffer();
     await serial(async () => {
