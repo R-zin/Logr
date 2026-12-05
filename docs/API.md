@@ -130,19 +130,21 @@ Statuses, in pipeline order: `interested`, `applied`, `waitlisted`, `accepted`, 
 | `DELETE /api/tracked/{uid}/notes/{id}` | — | `TrackedOut`; 404/403 as above |
 | `PATCH /api/tracked/{uid}/todos/{id}` | `{"done"?, "text"?, "due_at"?}` (`due_at: null` clears it) | `TrackedOut`; 400 if `text` is empty |
 | `DELETE /api/tracked/{uid}/team?name=…` | — | `TrackedOut`: any name, "AC/DC" included. `DELETE /api/tracked/{uid}/team/{name}` takes a "/" in the name too. |
-| `GET /api/portfolio?format=json\|md` | — | `{"items": [{"uid", "title", "url", "organizer", "source", "date", "status", "placement", "prize_won", "payout_status", "results_at", "links": {"repo"?, "demo"?, "deck"?, "submission"?}, "team", "archived"}]}`, newest first: finished hackathons you took part in (archived ones included, the trash not). `format=md`: the same as a Markdown table (`text/markdown`), escaped so it's safe to paste into a README. |
+| `GET /api/portfolio?workspace_id=&format=json\|md` | — | Per board, like the Stats page: your own, or with `workspace_id` a workspace's (any member). `{"items": [{"uid", "title", "url", "organizer", "source", "date", "status", "placement", "prize_won", "payout_status", "results_at", "links": {"repo"?, "demo"?, "deck"?, "submission"?}, "team", "archived"}]}`, newest first: finished hackathons you took part in (archived ones included, the trash not). `format=md`: the same as a Markdown table (`text/markdown`), escaped so it's safe to paste into a README. |
 
 Archived hackathons are left out of the default list, reminders, "moved" alerts, the calendar and the feed; nothing is deleted. The trash keeps a hackathon `retention.trash_days` days (`GET /api/site`), then `logr prune` (run after every scheduled sync) deletes it; it holds at most as many as the tracking limit (the oldest goes first). Hackathons in the trash don't count toward the tracking limit and are left out everywhere, except the data download.
 
 Two reminders (kind `reminder`, to everyone the board reaches): **prize not received** once `payout_status` has been `pending` for 30 days after `results_at` (once; archived hackathons count), and **results are out** when a tracked listing's `winners_announced` turns true within the last 14 days, after you tracked it and before you set a results date (once). Both are sent once per user and hackathon.
 
-**A workspace's board (Phase 9.2).** Every `/api/tracked` route above (Phase 9.4's archive, trash, restore, note and to-do edits included), and `GET /api/hackathons`,
-`GET /api/hackathons/{uid}` and `GET /api/calendar`, take an optional
+**A workspace's board (Phase 9.2).** Every `/api/tracked` route above (Phase 9.4's archive, trash, restore, note and to-do edits included), `GET /api/hackathons`,
+`GET /api/hackathons/{uid}`, `GET /api/calendar`, `GET /api/stats` and `GET /api/portfolio` take an optional
 `?workspace_id=`: they then act on that workspace's board instead of your own
 (reading needs any role; anything else an editor or the owner). It's checked
 before the body is read: signed out, 401; not a member (or no such workspace, or
 workspaces off), 404 `{"detail": "no such workspace"}`, the same for all three;
-a viewer's write, 403. On a workspace's board, `TrackedOut` has
+a viewer's write, 403. Muting (`/api/tracked/{uid}/mute`) is each member's own, so a viewer may mute
+too. A note is changed by its author (an editor) or an owner; `can_edit` says which notes the caller
+may change. On a workspace's board, `TrackedOut` has
 `"workspace_id": int` (null on your own) and `"note_entries": [{"id", "text",
 "created_at", "edited_at", "author_id", "can_edit"}]`, and each to-do an `"assignee_id"`.
 
@@ -152,7 +154,7 @@ a viewer's write, 403. On a workspace's board, `TrackedOut` has
 | `PUT /api/tracked/{uid}/todos/{id}/assignee` | `{"assignee_id": str\|null}` | `TrackedOut`; null: for everyone. A to-do reminder goes to its assignee, or to every member if it has none. |
 
 ## Stats (Phase 9.5)
-`GET /api/stats?workspace_id=&months=12&tz=` (signed in): the record behind the Stats page and `logr stats`. Without `workspace_id` it counts your own board; with it, that workspace's board (any member; anyone else, or `LOGR_WORKSPACES=off`, gets 404). `months` is 1-60; `tz` defaults to your timezone preference, then UTC (an unknown zone is 400). Trashed rows aren't counted.
+`GET /api/stats?workspace_id=&months=12&tz=` (signed in): the record behind the Stats page and `logr stats`. Without `workspace_id` it counts your own board; with it, that workspace's board (any member; anyone else, or `LOGR_WORKSPACES=off`, gets the same 404 `{"detail": "no such workspace"}` as every tracking route). `months` is 1-60; `tz` defaults to your timezone preference, then UTC (an unknown zone is 400). Trashed rows aren't counted.
 
 ```json
 {"scope": "user"|"workspace", "workspace_id": int|null, "tz": str, "total": int,
@@ -364,7 +366,7 @@ Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
 | `GET /api/notify` | signed in | `{"channels": {"email": Ch, "telegram": Ch, "discord": Ch, "ntfy": Ch, "webhook": Ch}, "remind_offsets": "7d,1d,3h", "last_pass_at": "…Z"\|null, "quiet_hours": "22:00-07:00"\|null, "routes": {"reminder"\|"moved"\|"digest"\|"account": [channel, ...]}, "webhook_format": "json"\|"slack"}`. `routes` lists every kind with the channels that get it (all five unless `notify_routes` says otherwise). The ntfy and webhook addresses are masked like the Discord webhook. `Ch` = `{"configured": bool, "available": bool, "destination": str\|null}`: `configured` means the user set the pref, `available` means the server has the credentials needed (SMTP, bot token; always true for Discord), and `destination` is the address or chat id. The Discord webhook is masked with `notify.mask_secret`. Email also has `confirmation`: `"confirmed"`, `"pending"` (a link is out), `"bounced"` or `"unconfirmed"`, or null where nothing needs confirming (local mode). |
 | `POST /api/notify/test` | signed in | `{"results": {"email": "ok" \| "<error>", ...}}` from `notify.send_test`. An email address that isn't confirmed isn't sent to; its result says so. 400 if the user has no channel configured; 429 after 5 in an hour. |
 | `POST /api/notify/email/resend` | signed in | 200 `{"detail"}`: a new confirmation link for the current `notify_email`. 400 if there's no address, it's confirmed, or the server has no SMTP; 429 after 3 confirmation emails in an hour. |
-| `GET /api/tracked/{uid}/mute?workspace_id=` | signed in | `{"uid", "workspace_id", "muted": bool}` for the caller (Phase 9.3). 404 if the board doesn't track it or the caller isn't a member of the workspace. |
+| `GET /api/tracked/{uid}/mute?workspace_id=` | signed in | `{"uid", "workspace_id", "muted": bool}` for the caller (Phase 9.3). 404 if the board doesn't track it; a workspace the caller isn't a member of is the same 404 `{"detail": "no such workspace"}` as every tracking route. |
 | `PUT /api/tracked/{uid}/mute?workspace_id=` | signed in | Mutes it for the caller only: no reminders or moved alerts about it from that board, and no calendar alarms. Other members of a workspace still get theirs; any member may mute, viewers too. 404 as above; 400 past `limits.MUTES_MAX`. |
 | `DELETE /api/tracked/{uid}/mute?workspace_id=` | signed in | Unmutes (also a hackathon no longer tracked there). |
 | `POST /api/unsubscribe?token=…` | the token is the credential (no cookie, no CSRF header) | One-click unsubscribe (RFC 8058, Phase 9.3): stops email for the token's kind of message (`reminder`, `moved`, `digest` or `account`) by taking email out of that kind's `notify_routes`; other channels keep it. 200 `{"kind", "done": true}`, also when repeated; 400 for a token this server didn't make. The token is the user id and kind, encrypted and signed with a key derived from `LOGR_SESSION_SECRET` (`logr.unsubscribe`): it can't be guessed or altered and doesn't show the user id. Mail programs POST the form body `List-Unsubscribe=One-Click`. |

@@ -14,7 +14,7 @@ from logr.auth import User
 from logr.catalog import Listings, ListingsCache
 from logr.dedupe import Listing
 from logr.models import Deadline, Hackathon, Source, owner_key, utcnow
-from logr.scopes import Role, Scope, scope_for
+from logr.scopes import Role, Scope, access
 from logr.searches import Preferences, SavedSearches, prize_usd
 from logr.sources import images_allowed
 from logr.store import Store
@@ -89,7 +89,8 @@ class View:
     Everything per user is applied on top here and never cached."""
 
     def __init__(self, store: Store, user: User | None, now: datetime | None = None,
-                 cache: ListingsCache | None = None, scope: Scope | None = None) -> None:
+                 cache: ListingsCache | None = None, scope: Scope | None = None,
+                 role: Role | None = None) -> None:
         self.store = store
         self.user = user
         self.now = now or utcnow()
@@ -97,6 +98,7 @@ class View:
         # Phase 9.2: whose board tracking reads and writes (None: the user's own),
         # already authorized by ``tracking_scope``
         self.scope = scope
+        self._role = role  # the caller's role there, when ``tracking_scope`` looked it up
         self._sets: dict[catalog.Key, Listings] = {}
 
     # --- per-user stores (only when signed in) ---
@@ -318,16 +320,27 @@ class View:
     # Phase 9.4: who may edit or delete a note (``Tracker.edit_note``)
 
     @cached_property
-    def owns_board(self) -> bool:
-        """The caller may change anyone's note on this board: it's their own,
-        or they own the workspace. One query, for a workspace only."""
+    def board_role(self) -> Role:
+        """The caller's role on this board: owner of their own; on a workspace's,
+        their membership (one query, for a workspace only; ``scope_for`` let
+        them in already, so they are a member)."""
         scope = self.tracker.scope
         if not scope.is_workspace:
-            return True
-        return scopes.role_of(self.store.db, self.user_id, scope.workspace_id) is Role.OWNER
+            return Role.OWNER
+        if self._role is not None:
+            return self._role
+        return scopes.role_of(self.store.db, self.user_id, scope.workspace_id) or Role.VIEWER
+
+    @property
+    def owns_board(self) -> bool:
+        """The caller may change anyone's note on this board: it's their own,
+        or they own the workspace."""
+        return self.board_role is Role.OWNER
 
     def can_edit_note(self, n: Note) -> bool:
-        return (self.tracker.scope.is_workspace and n.author_id == self.user_id) or self.owns_board
+        """What the routes allow (Phase 9.2 + 9.4): a viewer changes nothing;
+        an editor their own notes; an owner anyone's."""
+        return self.owns_board or (self.board_role is Role.EDITOR and n.author_id == self.user_id)
 
     def _tracked_out(self, t: Tracked, history: list[StatusChange]) -> TrackedOut:
         put_away = t.archived_at is not None or t.deleted_at is not None  # nothing to act on
@@ -352,12 +365,12 @@ class View:
 
 def get_view(request: Request, store: StoreDep, user: MaybeUser) -> View:
     return View(store, user, cache=getattr(request.app.state, "listings", None),
-                scope=getattr(request.state, "scope", None))
+                scope=getattr(request.state, "scope", None), role=getattr(request.state, "role", None))
 
 
 def get_user_view(request: Request, store: StoreDep, user: UserDep) -> View:
     return View(store, user, cache=getattr(request.app.state, "listings", None),
-                scope=getattr(request.state, "scope", None))
+                scope=getattr(request.state, "scope", None), role=getattr(request.state, "role", None))
 
 
 # --- Phase 9.2: which board a tracking request is about -----------------------------
@@ -381,7 +394,7 @@ def tracking_scope(request: Request, store: StoreDep, user: MaybeUser,
     if user is None:
         raise HTTPException(401, "login required")
     need = Role.VIEWER if request.method in SAFE_METHODS else Role.EDITOR
-    request.state.scope = scope_for(store.db, user.id, workspace_id, need)
+    request.state.scope, request.state.role = access(store.db, user.id, workspace_id, need)
 
 
 TrackingScope = Depends(tracking_scope)

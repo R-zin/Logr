@@ -10,26 +10,24 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import RedirectResponse
 
 from logr import notify, unsubscribe
-from logr.scopes import Forbidden, NotFound, Role, Scope, scope_for
+from logr.scopes import Role, Scope, scope_for
 from logr.tracking import Tracker
 
-from .deps import StoreDep, UserViewDep, View, bad_request, not_found
+from .deps import MAX_ID, StoreDep, UserViewDep, View, bad_request, not_found
 from .feeds import notifier_config
 from .schemas import MuteOut, UnsubscribeOut
 
 router = APIRouter(prefix="/api")
 
-WorkspaceQ = Annotated[int | None, Query(description="the workspace's board; leave out for your own")]
+WorkspaceQ = Annotated[int | None, Query(ge=1, le=MAX_ID, description="the workspace's board; leave out for your own")]
 
 
 def _scope(view: View, workspace_id: int | None) -> Scope:
-    # Muting is personal, so a viewer may mute a workspace's hackathon too.
-    try:
-        return scope_for(view.store.db, view.user_id, workspace_id, Role.VIEWER)
-    except NotFound as exc:
-        raise not_found(str(exc)) from None
-    except Forbidden as exc:  # pragma: no cover - every member is at least a viewer
-        raise not_found(str(exc)) from None
+    """Muting is personal, so a viewer may mute a workspace's hackathon too
+    (``deps.tracking_scope`` would ask an editor for a PUT). A workspace the
+    caller can't see raises ``scopes.NotFound``, which the app answers with the
+    one 404 of every workspace route (Phase 9.2), never naming the id."""
+    return scope_for(view.store.db, view.user_id, workspace_id, Role.VIEWER)
 
 
 def _tracked(view: View, scope: Scope, uid: str) -> bool:

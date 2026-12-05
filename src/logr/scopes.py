@@ -166,14 +166,21 @@ def scope_for(db: sqlite3.Connection, user_id: str, workspace_id: int | None, ne
     """THE authorization check for tracking. ``workspace_id`` None is the user's
     own board (they may do anything there); otherwise the user must be a member
     (else ``NotFound``) whose role is at least ``need`` (else ``Forbidden``)."""
+    return access(db, user_id, workspace_id, need)[0]
+
+
+def access(db: sqlite3.Connection, user_id: str, workspace_id: int | None, need: Role) -> tuple[Scope, Role]:
+    """``scope_for`` that also says the caller's role (owner of their own
+    board), from the same one query: the API needs it to say who may change a
+    note without asking again."""
     if workspace_id is None:
-        return Scope.user(user_id)
+        return Scope.user(user_id), Role.OWNER
     role = role_of(db, user_id, workspace_id)
     if role is None:
         raise NotFound(f"no workspace {workspace_id}")
     if role < need:
         raise Forbidden(f"this needs the {need.value} role in the workspace; you are a {role.value}")
-    return Scope.workspace(workspace_id)
+    return Scope.workspace(workspace_id), role
 
 
 def members_of(db: sqlite3.Connection, workspace_id: int) -> list[tuple[str, Role]]:

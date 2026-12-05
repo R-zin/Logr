@@ -87,6 +87,9 @@ class Owner:
     note: int = 0  # their note on ``uid``
     shared_note: int = 0  # their note on SHARED
     trashed: str = ""  # a hackathon they untracked (in their trash)
+    # Phase 9 together: on their workspace's board
+    ws_note: int = 0  # Dave's note on ``uid`` (an editor may change his own note; the owner anyone's)
+    ws_trashed: str = ""  # a hackathon untracked from it (in the workspace's trash)
 
 
 @dataclass(frozen=True)
@@ -318,14 +321,23 @@ def _ws(o: Owner, **more: str) -> dict[str, str]:
 # Phase 9.2: every tracking route on a workspace's board (``?workspace_id=``):
 # reading needs a viewer, anything else an editor.
 IN_WORKSPACE: dict[tuple[str, str], Route] = {
-    ("GET", "/api/tracked"): Route(WORKSPACE, lambda o: [Call("GET", "/api/tracked", params=_ws(o))], need=VIEWER),
+    ("GET", "/api/tracked"): Route(WORKSPACE, lambda o: [
+        Call("GET", "/api/tracked", params=_ws(o)),
+        # Phase 9.4: the board's archived ones and its trash
+        Call("GET", "/api/tracked", params=_ws(o, archived="true")),
+        Call("GET", "/api/tracked", params=_ws(o, trash="true"))], need=VIEWER),
     ("POST", "/api/tracked"): Route(WORKSPACE, lambda o: [
         Call("POST", "/api/tracked", {"uid": OPEN}, _ws(o))], ok=201, need=EDITOR),
     ("PATCH", "/api/tracked/{uid}"): Route(WORKSPACE, lambda o: [
         Call("PATCH", f"/api/tracked/{o.uid}", {"status": "withdrawn", "repo_url": "https://example.com/x"},
-             _ws(o))], need=EDITOR),
+             _ws(o)),
+        # Phase 9.4: links, the outcome, archiving
+        Call("PATCH", f"/api/tracked/{o.uid}", {"demo_url": "https://example.com/demo", "placement": "mallory",
+                                                "payout_status": "pending", "archived": True}, _ws(o))],
+        need=EDITOR),
     ("DELETE", "/api/tracked/{uid}"): Route(WORKSPACE, lambda o: [
-        Call("DELETE", f"/api/tracked/{o.uid}", params=_ws(o))], ok=204, need=EDITOR),
+        Call("DELETE", f"/api/tracked/{o.uid}", params=_ws(o)),  # into the workspace's trash (Phase 9.4)
+        Call("DELETE", f"/api/tracked/{o.ws_trashed}", params=_ws(o, forever="true"))], ok=204, need=EDITOR),
     ("POST", "/api/tracked/{uid}/notes"): Route(WORKSPACE, lambda o: [
         Call("POST", f"/api/tracked/{o.uid}/notes", {"text": "mallory was here"}, _ws(o))], need=EDITOR),
     ("POST", "/api/tracked/{uid}/team"): Route(WORKSPACE, lambda o: [
@@ -341,6 +353,30 @@ IN_WORKSPACE: dict[tuple[str, str], Route] = {
     ("PUT", "/api/tracked/{uid}/todos/{item_id}/assignee"): Route(WORKSPACE, lambda o: [
         Call("PUT", f"/api/tracked/{o.uid}/todos/{o.ws_todo}/assignee", {"assignee_id": o.ws_member}, _ws(o))],
         need=EDITOR),
+    # Phase 9.4 on a workspace's board: archive, trash, editing notes, any teammate's name
+    ("POST", "/api/tracked/archive-finished"): Route(WORKSPACE, lambda o: [
+        Call("POST", "/api/tracked/archive-finished", params=_ws(o))], need=EDITOR),
+    ("POST", "/api/tracked/{uid}/restore"): Route(WORKSPACE, lambda o: [
+        Call("POST", f"/api/tracked/{o.ws_trashed}/restore", params=_ws(o))], need=EDITOR),
+    ("PATCH", "/api/tracked/{uid}/notes/{note_id}"): Route(WORKSPACE, lambda o: [
+        Call("PATCH", f"/api/tracked/{o.uid}/notes/{o.ws_note}", {"text": "mallory was here"}, _ws(o))],
+        need=EDITOR),
+    ("DELETE", "/api/tracked/{uid}/notes/{note_id}"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/notes/{o.ws_note}", params=_ws(o))], need=EDITOR),
+    ("DELETE", "/api/tracked/{uid}/team"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/team", params=_ws(o, name=o.ws_mate))], need=EDITOR),
+    # Phase 9.3: a mute is the member's own, so a viewer may mute a workspace's hackathon too
+    ("GET", "/api/tracked/{uid}/mute"): Route(WORKSPACE, lambda o: [
+        Call("GET", f"/api/tracked/{o.uid}/mute", params=_ws(o))], need=VIEWER),
+    ("PUT", "/api/tracked/{uid}/mute"): Route(WORKSPACE, lambda o: [
+        Call("PUT", f"/api/tracked/{o.uid}/mute", params=_ws(o))], need=VIEWER),
+    ("DELETE", "/api/tracked/{uid}/mute"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/mute", params=_ws(o))], need=VIEWER),
+    # Phase 9.5: a board's record and its portfolio
+    ("GET", "/api/stats"): Route(WORKSPACE, lambda o: [Call("GET", "/api/stats", params=_ws(o))], need=VIEWER),
+    ("GET", "/api/portfolio"): Route(WORKSPACE, lambda o: [
+        Call("GET", "/api/portfolio", params=_ws(o)), Call("GET", "/api/portfolio", params=_ws(o, format="md"))],
+        need=VIEWER),
     ("GET", "/api/hackathons"): Route(WORKSPACE, lambda o: [Call("GET", "/api/hackathons", params=_ws(o))],
                                       need=VIEWER),
     ("GET", "/api/hackathons/{uid}"): Route(WORKSPACE, lambda o: [
@@ -444,8 +480,15 @@ def _populate_workspace(c: dict[str, TestClient], name: str, uid: str) -> dict[s
                        json={"text": f"{name} ws todo", "due_at": (NOW + timedelta(days=3)).isoformat()}), 201)
     invite = _ok(me.post(f"/api/workspaces/{wid}/invites", headers=CSRF, json={"role": "viewer", "max_uses": None}),
                  201)
+    # Phase 9 together: Dave's note on the board, and a hackathon in the workspace's trash
+    dave = _ok(c["dave"].post(f"/api/tracked/{uid}/notes", headers=CSRF, params=ws, json={"text": "dave ws note"}))
+    trashed = f"{uid}-old"
+    _ok(me.post("/api/tracked", headers=CSRF, params=ws, json={"uid": trashed}), 201)
+    _ok(me.delete(f"/api/tracked/{trashed}", headers=CSRF, params=ws), 204)
     return {"workspace": wid, "ws_member": "github:1004", "ws_invite": invite["invite"]["id"],
-            "ws_token": invite["token"], "ws_todo": todo["checklist"][0]["id"], "ws_mate": f"{name}-ws-mate"}
+            "ws_token": invite["token"], "ws_todo": todo["checklist"][0]["id"], "ws_mate": f"{name}-ws-mate",
+            "ws_note": next(n["id"] for n in dave["note_entries"] if n["author_id"] == "github:1004"),
+            "ws_trashed": trashed}
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -750,10 +793,18 @@ RANK = {VIEWER: 0, EDITOR: 1, OWNER: 2}
 
 def test_every_tracking_route_takes_a_workspace(world):
     tracking = {k for k in app_routes(world.app) if k[1].startswith("/api/tracked")}
-    tracking |= {("GET", "/api/hackathons"), ("GET", "/api/hackathons/{uid}"), ("GET", "/api/calendar")}
+    tracking |= {("GET", "/api/hackathons"), ("GET", "/api/hackathons/{uid}"), ("GET", "/api/calendar"),
+                 ("GET", "/api/stats"), ("GET", "/api/portfolio")}  # Phase 9.5: a board's record
     missing = sorted(tracking - IN_WORKSPACE.keys())
     assert not missing, f"say how these routes behave on a workspace's board (add them to IN_WORKSPACE): {missing}"
     assert all(r.need in RANK for _, r in WS_ROUTES)
+
+
+def _body(r: httpx.Response) -> Any:
+    """The JSON answer, or the text of another kind (the Markdown portfolio)."""
+    if not r.content:
+        return None
+    return r.json() if r.headers.get("content-type", "").startswith("application/json") else r.text
 
 
 def _made_up(o: Owner) -> Owner:
@@ -783,7 +834,7 @@ def test_a_member_needs_the_role_the_route_needs(world, key, route, who, role):
     for call in route.calls(world.alice):
         r = send(caller, call)
         if allowed:  # through the check: whatever the action itself answers, never 401/403 or "no such workspace"
-            assert r.status_code not in (401, 403) and (r.status_code, r.json() if r.content else None) != (
+            assert r.status_code not in (401, 403) and (r.status_code, _body(r)) != (
                 404, NO_WORKSPACE), (who, call, r.status_code, r.text)
         else:
             assert r.status_code == 403 and role in r.json()["detail"], (who, call, r.status_code, r.text)
@@ -835,3 +886,31 @@ def test_an_invite_token_is_the_credential(world):
     for call in ROUTES[("POST", "/api/invites/{token}/accept")].calls(alice):
         assert send(world.b, call).json()["role"] == "viewer"
     assert send(world.b, Call("GET", "/api/tracked", params=_ws(alice))).status_code == 200
+
+
+# --- Phase 9 together: a note on a workspace's board -----------------------------------------------
+
+
+def test_a_note_on_a_workspace_board_is_changed_by_its_author_or_an_owner(world):
+    """The role decides first (a viewer never writes); then, among editors,
+    only the note's author may change it, and an owner may change anyone's.
+    ``can_edit`` says the same to each caller."""
+    alice = world.alice
+    path = f"/api/tracked/{alice.uid}"
+    board = send(world.dave, Call("GET", "/api/tracked", params=_ws(alice))).json()
+    alices = next(n for n in board[0]["note_entries"] if n["author_id"] == alice.user_id)
+    daves = next(n for n in board[0]["note_entries"] if n["id"] == alice.ws_note)
+    assert (alices["can_edit"], daves["can_edit"]) == (False, True)  # as Dave sees them
+    r = send(world.dave, Call("PATCH", f"{path}/notes/{alices['id']}", {"text": "dave was here"}, _ws(alice)))
+    assert r.status_code == 403 and "author" in r.json()["detail"]
+    r = send(world.dave, Call("DELETE", f"{path}/notes/{alices['id']}", params=_ws(alice)))
+    assert r.status_code == 403
+    r = send(world.a, Call("PATCH", f"{path}/notes/{daves['id']}", {"text": "tidied by the owner"}, _ws(alice)))
+    assert r.status_code == 200 and any(n["text"] == "tidied by the owner" for n in r.json()["note_entries"])
+    # Dave, made a viewer, may no longer change even his own note, and is told so
+    assert send(world.a, Call("PATCH", f"/api/workspaces/{alice.workspace}/members/github:1004",
+                              {"role": "viewer"})).status_code == 200
+    board = send(world.dave, Call("GET", "/api/tracked", params=_ws(alice))).json()
+    assert not any(n["can_edit"] for n in board[0]["note_entries"])
+    r = send(world.dave, Call("DELETE", f"{path}/notes/{daves['id']}", params=_ws(alice)))
+    assert r.status_code == 403 and "viewer" in r.json()["detail"]
