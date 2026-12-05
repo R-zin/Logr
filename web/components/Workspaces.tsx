@@ -205,7 +205,15 @@ function describe(e: WsEvent, name: (id: string | null) => string): string {
     case "tracked":
       return "added it to the board";
     case "untracked":
-      return "took it off the board";
+      return "moved it to the trash";
+    case "restored":
+      return "brought it back from the trash";
+    case "deleted":
+      return "deleted it for good";
+    case "archived":
+      return "archived it";
+    case "unarchived":
+      return "took it out of the archive";
     case "moved_in":
       return "moved it here from their own board";
     case "status": {

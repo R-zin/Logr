@@ -370,6 +370,7 @@ class Tracker:
         with self.db:
             self.db.execute("UPDATE tracked SET deleted_at=NULL WHERE scope_id=? AND uid=?", (self.scope_id, uid))
             self._touch(uid)
+            self._log(uid, "restored")
         return self._get_or_raise(uid)
 
     def purge(self, uid: str) -> bool:
@@ -377,6 +378,8 @@ class Tracker:
         if there was nothing to delete."""
         with self.db:
             n = delete_rows(self.db, self.scope_id, uid)
+            if n:
+                self._log(uid, "deleted")
         return n > 0
 
     def get(self, uid: str) -> Tracked | None:
@@ -582,16 +585,21 @@ class Tracker:
         again keeps the first date."""
         self._require(uid)
         with self.db:
-            self.db.execute("UPDATE tracked SET archived_at=coalesce(archived_at, ?) WHERE scope_id=? AND uid=?",
-                            (_iso(utcnow()), self.scope_id, uid))
+            cur = self.db.execute("UPDATE tracked SET archived_at=? WHERE scope_id=? AND uid=? AND archived_at IS NULL",
+                                  (_iso(utcnow()), self.scope_id, uid))
             self._touch(uid)
+            if cur.rowcount:  # archiving again isn't news
+                self._log(uid, "archived")
         return self._get_or_raise(uid)
 
     def unarchive(self, uid: str) -> Tracked:
         self._require(uid)
         with self.db:
-            self.db.execute("UPDATE tracked SET archived_at=NULL WHERE scope_id=? AND uid=?", (self.scope_id, uid))
+            cur = self.db.execute("UPDATE tracked SET archived_at=NULL WHERE scope_id=? AND uid=?"
+                                  " AND archived_at IS NOT NULL", (self.scope_id, uid))
             self._touch(uid)
+            if cur.rowcount:
+                self._log(uid, "unarchived")
         return self._get_or_raise(uid)
 
     def archive_finished(self, listing_of: Callable[[str], Hackathon | None], now: datetime) -> list[str]:
@@ -605,6 +613,8 @@ class Tracker:
                 self.db.executemany(
                     "UPDATE tracked SET archived_at=?, updated_at=? WHERE scope_id=? AND uid=? AND archived_at IS NULL",
                     [(stamp, stamp, self.scope_id, uid) for uid in done])
+                for uid in done:
+                    self._log(uid, "archived")
         return done
 
     def add_member(self, uid: str, name: str) -> Tracked:
@@ -738,7 +748,8 @@ class Tracker:
         """Record a change on a workspace's board in its activity log
         (``workspace_events``), inside the change's transaction. A personal
         board has no log; a workspace Tracker without an actor (a reader) logs
-        nothing."""
+        nothing. Phase 9.4's housekeeping is logged too: untracked (into the
+        trash), restored, deleted (for good), archived, unarchived."""
         if not self.scope.is_workspace or self.actor_id is None:
             return
         self.db.execute("INSERT INTO workspace_events (workspace_id, uid, actor_id, kind, detail, at)"

@@ -932,6 +932,11 @@ export type WsEventKind =
   | "role"
   | "owner"
   | "moved_in"
+  // Phase 9.4's housekeeping on a workspace's board
+  | "restored"
+  | "deleted"
+  | "archived"
+  | "unarchived"
   | string;
 
 export interface WsEvent {

@@ -640,7 +640,8 @@ class EventOut(BaseModel):
     id: int
     uid: str | None
     actor_id: str
-    kind: str  # tracked, untracked, status, note, todo_done, joined, left, removed, role, owner, moved_in
+    kind: str  # tracked, untracked, status, note, todo_done, joined, left, removed, role, owner, moved_in,
+    # and Phase 9.4's restored, deleted, archived, unarchived
     detail: str | None  # status: "old>new"; todo_done: the to-do; removed, role, owner: the member's user id
     at: UTCDateTime
 

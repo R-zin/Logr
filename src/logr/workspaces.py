@@ -49,7 +49,8 @@ _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")
 _EMAIL_CHARS = 254
 
 EventKind = Literal["tracked", "untracked", "status", "note", "todo_done", "joined", "left", "removed", "role",
-                    "owner", "moved_in"]
+                    "owner", "moved_in",
+                    "restored", "deleted", "archived", "unarchived"]  # Phase 9.4 on a workspace's board
 InviteStatus = Literal["open", "used", "expired", "revoked"]
 
 
@@ -518,16 +519,23 @@ def accept(db: sqlite3.Connection, user_id: str, token: str) -> Workspace:
 def move(db: sqlite3.Connection, user_id: str, uid: str, workspace_id: int) -> Tracked:
     """Move a hackathon from the user's own board into a workspace, with its
     status history, team, to-dos, notes and the user's mute: one transaction.
-    Needs the editor role; KeyError if the user doesn't track it themselves;
-    Conflict if the workspace already does."""
+    Needs the editor role; KeyError if the user doesn't track it themselves
+    (one in their trash is not on their board: Phase 9.4); Conflict if the
+    workspace already does, or has it in its trash (restore that one: moving
+    another in would hide it)."""
     scope = scope_for(db, user_id, workspace_id, Role.EDITOR)
     mine = Scope.user(user_id).key
     with _tx(db):
-        if db.execute("SELECT 1 FROM tracked WHERE scope_id = ? AND uid = ?", (mine, uid)).fetchone() is None:
+        if db.execute("SELECT 1 FROM tracked WHERE scope_id = ? AND uid = ? AND deleted_at IS NULL",
+                      (mine, uid)).fetchone() is None:
             raise KeyError(uid)
-        if db.execute("SELECT 1 FROM tracked WHERE scope_id = ? AND uid = ?", (scope.key, uid)).fetchone():
+        there = db.execute("SELECT deleted_at FROM tracked WHERE scope_id = ? AND uid = ?", (scope.key, uid)).fetchone()
+        if there is not None and there[0] is not None:
+            raise Conflict("this workspace has that hackathon in its trash: restore it there instead")
+        if there is not None:
             raise Conflict("this workspace already tracks that hackathon")
-        n = int(db.execute("SELECT COUNT(*) FROM tracked WHERE scope_id = ?", (scope.key,)).fetchone()[0])
+        n = int(db.execute("SELECT COUNT(*) FROM tracked WHERE scope_id = ? AND deleted_at IS NULL",
+                           (scope.key,)).fetchone()[0])
         limits.check_count(n, limits.TRACKED_MAX, "tracked hackathons in a workspace")
         for table in migrations.SCOPE_TABLES:
             db.execute(f"UPDATE {table} SET scope_id = ? WHERE scope_id = ? AND uid = ?", (scope.key, mine, uid))
