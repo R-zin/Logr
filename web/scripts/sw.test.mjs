@@ -11,7 +11,9 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import vm from "node:vm";
+import ts from "typescript";
 import { buildServiceWorker, inject, precacheList } from "./sw-build.mjs";
 
 const ORIGIN = "https://logr.test";
@@ -398,4 +400,91 @@ test("the build writes out/sw.js with a version that changes with the files", ()
   writeFileSync(join(out, "mine/index.html"), "mine, changed");
   assert.notEqual(buildServiceWorker(out, SOURCE).version, first.version);
   assert.throws(() => inject("no marker here", first), /marker/);
+});
+
+// --- the page's side: which board's list it asks for (lib/offline.ts) -----------------------------
+// lib/api.ts and lib/offline.ts, compiled as they are (types stripped) into a
+// fresh folder, so each test gets its own module state; fetch and
+// sessionStorage are stand-ins for the browser's.
+
+async function pageLib() {
+  const dir = mkdtempSync(join(tmpdir(), "logr-lib-"));
+  for (const name of ["api", "offline"]) {
+    const src = readFileSync(new URL(`../lib/${name}.ts`, import.meta.url), "utf8");
+    const { outputText } = ts.transpileModule(src, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    });
+    writeFileSync(join(dir, `${name}.mjs`), outputText.replaceAll('from "./api"', 'from "./api.mjs"'));
+  }
+  const offline = await import(pathToFileURL(join(dir, "offline.mjs")).href);
+  return { ...offline, lib: await import(pathToFileURL(join(dir, "api.mjs")).href) };
+}
+
+async function asPage({ picked, mine = [5], online = true }, fn) {
+  const store = new Map(picked ? [["logr_ws", String(picked)]] : []);
+  const asked = [];
+  const saved = { fetch: globalThis.fetch, sessionStorage: globalThis.sessionStorage };
+  globalThis.sessionStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => void store.set(k, String(v)),
+    removeItem: (k) => void store.delete(k),
+  };
+  globalThis.fetch = async (url) => {
+    asked.push(String(url));
+    if (url === "/api/workspaces") {
+      if (!online) throw new TypeError("Failed to fetch");
+      return json({ enabled: true, workspaces: mine.map((id) => ({ id, name: `ws ${id}`, role: "viewer", members: 2, created_at: "" })) });
+    }
+    // the worker answers /api/tracked offline from the copy it kept for that address
+    return json([{ uid: `devpost:${url}` }], 200, online ? {} : { "X-Logr-Saved-At": "2026-12-01T00:00:00Z" });
+  };
+  try {
+    await fn(await pageLib(), asked, store);
+  } finally {
+    globalThis.fetch = saved.fetch;
+    if (saved.sessionStorage === undefined) delete globalThis.sessionStorage;
+    else globalThis.sessionStorage = saved.sessionStorage;
+  }
+}
+
+test("My hackathons asks for the board picked in the switcher, so the copy kept is that board's", async () => {
+  await asPage({ picked: 5 }, async ({ loadTracked }, asked) => {
+    const got = await loadTracked();
+    assert.deepEqual(asked, ["/api/workspaces", "/api/tracked?workspace_id=5"]);
+    assert.equal(got.items[0].uid, "devpost:/api/tracked?workspace_id=5");
+    assert.equal(got.savedAt, null);
+    await loadTracked({ archived: true });
+    assert.equal(asked.at(-1), "/api/tracked?archived=true&workspace_id=5", "checked once per page load");
+    assert.equal(asked.length, 3);
+  });
+  await asPage({ picked: null }, async ({ loadTracked }, asked) => {
+    await loadTracked();
+    assert.deepEqual(asked, ["/api/tracked"], "your own board: no workspace to check");
+  });
+});
+
+test("offline, the picked board's kept copy is asked for; a board you left falls back to your own", async () => {
+  await asPage({ picked: 5, online: false }, async ({ loadTracked }, asked) => {
+    const got = await loadTracked();
+    assert.deepEqual(asked, ["/api/workspaces", "/api/tracked?workspace_id=5"]);
+    assert.equal(got.savedAt, "2026-12-01T00:00:00Z");
+  });
+  await asPage({ picked: 5, mine: [6] }, async ({ loadTracked }, asked, store) => {
+    await loadTracked();
+    assert.deepEqual(asked, ["/api/workspaces", "/api/tracked"]);
+    assert.equal(store.has("logr_ws"), false, "the stale choice is forgotten");
+  });
+});
+
+test("Stats, the portfolio and your mute are the picked board's too (Phase 9.5 and 9.3 on 9.2's switcher)", async () => {
+  await asPage({ picked: 5 }, async ({ lib }, asked) => {
+    await lib.stats.get({ tz: "UTC" });
+    await lib.api.portfolio();
+    assert.deepEqual(asked, ["/api/workspaces", "/api/stats?tz=UTC&workspace_id=5", "/api/portfolio?workspace_id=5"]);
+    await lib.stats.get({ tz: "UTC", workspace_id: undefined });
+    assert.equal(asked.at(-1), "/api/stats?tz=UTC", "a query that names its board keeps it");
+    await lib.api.muted("devpost:x", 5);
+    await lib.api.muted("devpost:x", null);
+    assert.deepEqual(asked.slice(-2), ["/api/tracked/devpost%3Ax/mute?workspace_id=5", "/api/tracked/devpost%3Ax/mute"]);
+  });
 });

@@ -2,7 +2,7 @@
 // service worker (sw/sw.js) keeps the signed-in user's GET /api/tracked answers
 // in Cache Storage and serves them when the network fails, marked with
 // X-Logr-Saved-At; nothing else from the API is kept.
-import { ApiError, buildQuery, type Query, type TrackedOut } from "./api";
+import { ApiError, buildQuery, withWorkspace, type Query, type TrackedOut } from "./api";
 
 /** Cache Storage names holding someone's data (the worker's own files are not). */
 const DATA_CACHES = ["logr-tracked-", "logr-meta-"];
@@ -23,11 +23,14 @@ export async function clearOfflineData(): Promise<void> {
 }
 
 /** GET /api/tracked, saying whether the answer is the offline copy: `savedAt`
- *  is when that copy was saved, null for a live answer. */
+ *  is when that copy was saved, null for a live answer. The board is the one
+ *  picked in the switcher, as for every other tracking request (Phase 9.2):
+ *  each board's copy is kept under its own address. */
 export async function loadTracked(query?: Query): Promise<{ items: TrackedOut[]; savedAt: string | null }> {
+  const q = await withWorkspace("GET", "/tracked", query);
   let res: Response;
   try {
-    res = await fetch(`/api/tracked${buildQuery(query)}`, { headers: { Accept: "application/json" }, credentials: "same-origin" });
+    res = await fetch(`/api/tracked${buildQuery(q)}`, { headers: { Accept: "application/json" }, credentials: "same-origin" });
   } catch {
     throw new ApiError(0, "Can't reach the Logr server, and there's no copy of your list saved on this device yet.");
   }

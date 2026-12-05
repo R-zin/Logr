@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { EmptyState, ErrorState, PageHeader, PageSection, RequireUser, Skeleton, cx, useDocTitle } from "@/components/ui";
 import { ApiError, stats as statsApi, type Source, type Status, type StatsOut } from "@/lib/api";
 import { SOURCE_LABEL, STATUS_LABEL } from "@/lib/labels";
 import { useSession } from "@/lib/session";
+import { useWorkspace } from "@/lib/workspace";
 import { formatDate } from "@/lib/time";
 
 // Every number on this page is written out as text; the bars beside them are
@@ -249,19 +249,20 @@ function StatsView({ s, tz }: { s: StatsOut; tz: string }) {
 
 function StatsPage() {
   const { tz } = useSession();
-  const sp = useSearchParams();
-  const ws = Number(sp?.get("workspace_id") || "") || null;
+  // The board picked in the switcher (Phase 9.2), like My hackathons: the
+  // request carries it (lib/api.ts), and picking another remounts this page.
+  const { current } = useWorkspace();
   const [data, setData] = useState<StatsOut | null>(null);
   const [error, setError] = useState<unknown>(null);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      setData(await statsApi.get({ workspace_id: ws, tz }));
+      setData(await statsApi.get({ tz }));
     } catch (e) {
       setError(e);
     }
-  }, [ws, tz]);
+  }, [tz]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -274,7 +275,11 @@ function StatsPage() {
     <>
       <PageHeader
         title="Stats"
-        subtitle={ws ? "This workspace's record, from its shared board." : "Your record, from the hackathons on your own board."}
+        subtitle={
+          data?.scope === "workspace"
+            ? `${current?.name ? `“${current.name}”` : "This workspace"}'s record, from its shared board.`
+            : "Your record, from the hackathons on your own board."
+        }
         actions={
           <Link href="/mine/" className="btn-secondary">
             My hackathons

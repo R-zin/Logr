@@ -84,7 +84,7 @@ export function TrackingPanel({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1">
-          <MuteToggle uid={t.uid} /> {/* Phase 9.3 */}
+          <MuteToggle uid={t.uid} workspaceId={t.workspace_id ?? null} /> {/* Phase 9.3: yours, on this board */}
           <ArchiveButton t={t} busy={busy} mutate={mutate} />
           <button
             type="button"

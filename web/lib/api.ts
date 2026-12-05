@@ -796,6 +796,7 @@ export interface StatsOut {
 }
 
 export const stats = {
+  /** The board picked in the switcher unless `workspace_id` says which. */
   get: (q: { workspace_id?: number | null; months?: number; tz?: string }) =>
     request<StatsOut>("GET", "/stats", { query: q }),
 };
@@ -844,11 +845,18 @@ function checkedWorkspace(): Promise<number | null> {
   return checked;
 }
 
-/** Tracking requests, and reading listings and the calendar, go to the
- * picked workspace's board (`?workspace_id=`); everything else is per user. */
-async function withWorkspace(method: string, path: string, query?: Query): Promise<Query | undefined> {
+/** Reads that show the picked board: listings (what it tracks), the calendar,
+ * and Phase 9.5's stats and portfolio. */
+const BOARD_READS = ["/hackathons", "/calendar", "/stats", "/portfolio"];
+
+/** Tracking requests, and reading listings, the calendar, stats and the
+ * portfolio, go to the picked workspace's board (`?workspace_id=`); everything
+ * else is per user. A query that names `workspace_id` itself (even as
+ * undefined: your own board) keeps it. Exported for the offline copy
+ * (lib/offline.ts), which must ask for the same board. */
+export async function withWorkspace(method: string, path: string, query?: Query): Promise<Query | undefined> {
   if (query && "workspace_id" in query) return query;
-  const read = method === "GET" && (path === "/hackathons" || path.startsWith("/hackathons/") || path === "/calendar");
+  const read = method === "GET" && BOARD_READS.some((p) => path === p || path.startsWith(p + "/"));
   if (!read && !path.startsWith("/tracked")) return query;
   const id = await checkedWorkspace();
   return id ? { ...query, workspace_id: id } : query;
