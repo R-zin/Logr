@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from logr import limits, migrations
+from logr import limits, migrations, scopes
 from logr.models import Deadline, Hackathon, RoundKind, to_utc, utcnow
 from logr.scopes import Scope
 
@@ -82,6 +82,7 @@ class ChecklistItem:
     text: str
     done: bool = False
     due_at: datetime | None = None  # tz-aware UTC
+    assignee_id: str | None = None  # Phase 9.2: a workspace member it's for; None = everyone
 
 
 @dataclass
@@ -221,6 +222,7 @@ class Tracker:
                         "INSERT INTO tracked_status_history (scope_id, uid, old_status, new_status, changed_at, note)"
                         " VALUES (?,?,NULL,?,?,NULL)",
                         (self.scope_id, uid, status.value, now))
+                    self._log(uid, "tracked")
         return self._get_or_raise(uid)
 
     def untrack(self, uid: str) -> bool:
@@ -230,6 +232,8 @@ class Tracker:
             for table in ("tracked_status_history", "tracked_team", "tracked_checklist", "tracked_notes",
                           "tracked_mutes"):
                 self.db.execute(f"DELETE FROM {table} WHERE scope_id=? AND uid=?", (self.scope_id, uid))
+            if cur.rowcount:
+                self._log(uid, "untracked")
         return cur.rowcount > 0
 
     def get(self, uid: str) -> Tracked | None:
@@ -251,10 +255,12 @@ class Tracker:
             if uid in team:  # the user-wide query also returns rows filtered out
                 team[uid].append(name)
         checklist: dict[str, list[ChecklistItem]] = {u: [] for u in uids}
-        for uid, i, text, done, due in self.db.execute(
-                f"SELECT uid, id, text, done, due_at FROM tracked_checklist WHERE {where} ORDER BY id", args):
+        for uid, i, text, done, due, assignee in self.db.execute(
+                f"SELECT uid, id, text, done, due_at, assignee_id FROM tracked_checklist WHERE {where} ORDER BY id",
+                args):
             if uid in checklist:
-                checklist[uid].append(ChecklistItem(id=int(i), text=text, done=bool(done), due_at=_dt_opt(due)))
+                checklist[uid].append(ChecklistItem(id=int(i), text=text, done=bool(done), due_at=_dt_opt(due),
+                                                    assignee_id=assignee))
         out = []
         for row in rows:
             uid, status, added_at, updated_at, repo_url, notes = tuple(row)
@@ -306,6 +312,7 @@ class Tracker:
                 "DELETE FROM tracked_status_history WHERE scope_id=? AND uid=? AND id NOT IN"
                 " (SELECT id FROM tracked_status_history WHERE scope_id=? AND uid=? ORDER BY id DESC LIMIT ?)",
                 (self.scope_id, uid, self.scope_id, uid, limits.HISTORY_MAX))
+            self._log(uid, "status", f"{cur.status.value}>{status.value}")
         return self._get_or_raise(uid)
 
     def history(self, uid: str) -> list[StatusChange]:
@@ -343,6 +350,7 @@ class Tracker:
             self.db.execute("INSERT INTO tracked_notes (scope_id, uid, author_id, text, created_at) VALUES (?,?,?,?,?)",
                             (self.scope_id, uid, author, text, _iso(when)))
             self._touch(uid)
+            self._log(uid, "note")
         return self._get_or_raise(uid)
 
     def set_repo(self, uid: str, url: str | None) -> Tracked:
@@ -385,32 +393,37 @@ class Tracker:
             self._touch(uid)
         return self._get_or_raise(uid)
 
-    def add_todo(self, uid: str, text: str, due_at: datetime | None = None) -> ChecklistItem:
-        """Empty text raises ValueError; naive due_at raises ValueError."""
+    def add_todo(self, uid: str, text: str, due_at: datetime | None = None,
+                 assignee_id: str | None = None) -> ChecklistItem:
+        """Empty text raises ValueError; naive due_at raises ValueError.
+        ``assignee_id`` (Phase 9.2): a member of the workspace (ValueError otherwise)."""
         text = (text or "").strip()
         if not text:
             raise ValueError("todo text is empty")
         limits.check_text("a to-do", text, limits.TODO_CHARS)
         due = _aware_utc(due_at, "due_at")
+        assignee_id = self._assignee(assignee_id)
         self._require(uid)
         n = self.db.execute("SELECT COUNT(*) FROM tracked_checklist WHERE scope_id=? AND uid=?",
                             (self.scope_id, uid)).fetchone()[0]
         limits.check_count(n, limits.TODOS_MAX, "to-dos per hackathon")
         with self.db:
             cur = self.db.execute(
-                "INSERT INTO tracked_checklist (scope_id, uid, text, done, due_at) VALUES (?,?,?,0,?)",
-                (self.scope_id, uid, text, _iso_opt(due)))
+                "INSERT INTO tracked_checklist (scope_id, uid, text, done, due_at, assignee_id) VALUES (?,?,?,0,?,?)",
+                (self.scope_id, uid, text, _iso_opt(due), assignee_id))
             self._touch(uid)
         assert cur.lastrowid is not None
-        return ChecklistItem(id=cur.lastrowid, text=text, done=False, due_at=due)
+        return ChecklistItem(id=cur.lastrowid, text=text, done=False, due_at=due, assignee_id=assignee_id)
 
     def set_todo_done(self, uid: str, item_id: int, done: bool = True) -> Tracked:
         """Raises KeyError if the item doesn't belong to ``uid``."""
         self._require_item(uid, item_id)
         with self.db:
-            self.db.execute("UPDATE tracked_checklist SET done=? WHERE scope_id=? AND uid=? AND id=?",
-                            (int(bool(done)), self.scope_id, uid, item_id))
+            cur = self.db.execute("UPDATE tracked_checklist SET done=? WHERE scope_id=? AND uid=? AND id=? AND done!=?",
+                                  (int(bool(done)), self.scope_id, uid, item_id, int(bool(done))))
             self._touch(uid)
+            if cur.rowcount and done:
+                self._log(uid, "todo_done", self._todo_text(item_id))
         return self._get_or_raise(uid)
 
     def remove_todo(self, uid: str, item_id: int) -> Tracked:
@@ -421,6 +434,48 @@ class Tracker:
                             (self.scope_id, uid, item_id))
             self._touch(uid)
         return self._get_or_raise(uid)
+
+    # --- Phase 9.2: to-do assignees and the workspace activity log ----------
+
+    def set_todo_assignee(self, uid: str, item_id: int, assignee_id: str | None) -> Tracked:
+        """Assign a to-do to a member of the workspace (None: to everyone).
+        Raises KeyError if the item doesn't belong to ``uid``."""
+        assignee_id = self._assignee(assignee_id)
+        self._require_item(uid, item_id)
+        with self.db:
+            self.db.execute("UPDATE tracked_checklist SET assignee_id=? WHERE scope_id=? AND uid=? AND id=?",
+                            (assignee_id, self.scope_id, uid, item_id))
+            self._touch(uid)
+        return self._get_or_raise(uid)
+
+    def _assignee(self, assignee_id: str | None) -> str | None:
+        """Who a to-do is for: a current member of this workspace. On your own
+        board there is nobody else, so only yourself (stored as None)."""
+        if assignee_id is None:
+            return None
+        if not self.scope.is_workspace:
+            if assignee_id != self.scope.user_id:
+                raise ValueError("only a to-do on a workspace's board can be assigned to someone else")
+            return None
+        if scopes.role_of(self.db, assignee_id, self.scope.workspace_id) is None:
+            raise ValueError("a to-do can only be assigned to a member of the workspace")
+        return assignee_id
+
+    def _todo_text(self, item_id: int) -> str | None:
+        row = self.db.execute("SELECT text FROM tracked_checklist WHERE scope_id=? AND id=?",
+                              (self.scope_id, item_id)).fetchone() if self.scope.is_workspace else None
+        return row[0] if row else None
+
+    def _log(self, uid: str, kind: str, detail: str | None = None) -> None:
+        """Record a change on a workspace's board in its activity log
+        (``workspace_events``), inside the change's transaction. A personal
+        board has no log; a workspace Tracker without an actor (a reader) logs
+        nothing."""
+        if not self.scope.is_workspace or self.actor_id is None:
+            return
+        self.db.execute("INSERT INTO workspace_events (workspace_id, uid, actor_id, kind, detail, at)"
+                        " VALUES (?,?,?,?,?,?)",
+                        (self.scope.workspace_id, uid, self.actor_id, kind, detail, _iso(utcnow())))
 
 
 def upcoming(h: Hackathon | None, t: Tracked, now: datetime) -> list[Deadline]:

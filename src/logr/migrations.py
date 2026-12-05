@@ -621,7 +621,9 @@ SCOPE_TABLES = ("tracked", "tracked_status_history", "tracked_team", "tracked_ch
 USER_GONE = "(deleted)"
 USER_REFS = (("tracked_notes", "author_id", USER_GONE), ("tracked_checklist", "assignee_id", None),
              ("workspaces", "created_by", USER_GONE), ("workspace_invites", "created_by", USER_GONE),
-             ("workspace_events", "actor_id", USER_GONE))
+             ("workspace_events", "actor_id", USER_GONE),
+             # Phase 9.2: the member an owner removed, made an owner, or changed the role of
+             ("workspace_events", "detail", USER_GONE))
 # Listings a user added by hand are rows of ``hackathons`` with ``owner =
 # models.owner_key(user_id)``: export, import and account deletion cover them too.
 

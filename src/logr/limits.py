@@ -5,6 +5,8 @@ that the API answers with 400 and the CLI with exit code 2."""
 
 from __future__ import annotations
 
+import os
+
 TRACKED_MAX = 500  # hackathons tracked by one user
 NOTE_CHARS = 2_000  # one note
 NOTES_TOTAL = 50_000  # all notes on one tracked hackathon
@@ -43,3 +45,28 @@ SUGGESTIONS_DAY_MAX = 20  # suggestions one user makes in any 24 hours (rejected
 SKILLS_MAX = 20  # skills in one profile
 SKILL_CHARS = 40  # one skill
 NOT_INTERESTED_MAX = 2_000  # listings one user has hidden
+
+# Phase 9.2: shared workspaces (docs/PLAN.md §4). The two counts can be changed
+# per deployment (LOGR_WORKSPACES_PER_USER, LOGR_WORKSPACE_MEMBERS); they're read
+# when used, and ``logr serve``/``logr daemon`` refuse a bad value at start.
+WORKSPACES_PER_USER = 10  # workspaces one user is a member of
+WORKSPACE_MEMBERS = 20  # members of one workspace
+WORKSPACE_NAME_CHARS = 80
+WORKSPACE_OPEN_INVITES = 50  # invites of one workspace that can still be used
+
+
+def _setting(name: str, default: int) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError(f"{name} must be a whole number of at least 1, not {raw!r}")
+    return int(raw)
+
+
+def workspaces_per_user() -> int:
+    return _setting("LOGR_WORKSPACES_PER_USER", WORKSPACES_PER_USER)
+
+
+def workspace_members() -> int:
+    return _setting("LOGR_WORKSPACE_MEMBERS", WORKSPACE_MEMBERS)

@@ -92,7 +92,7 @@ from logr.scopes import Scope, recipients, scopes_of
 from logr.searches import Preferences
 from logr.sources import CONNECTORS
 from logr.store import DATE_CHANGE_SQL, Store
-from logr.tracking import TERMINAL, Tracker, upcoming
+from logr.tracking import TERMINAL, Tracked, Tracker, upcoming
 
 DEFAULT_OFFSETS: tuple[timedelta, ...] = (timedelta(days=7), timedelta(days=1), timedelta(hours=3))
 
@@ -921,7 +921,8 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     # Their own board and every workspace they're in (the fan-out: each member
     # collects a workspace's reminders for themselves; keys are per user, so a
     # hackathon on two of their boards yields one message).
-    tracked = [t for scope in scopes_of(store.db, user_id) for t in Tracker(store.db, scope, migrate=False).all()]
+    tracked = [_for_member(t, user_id)
+               for scope in scopes_of(store.db, user_id) for t in Tracker(store.db, scope, migrate=False).all()]
     for t in tracked:
         h = best.get(t.uid) or store.get_for(t.uid, user_id)
         for d in upcoming(h, t, now):
@@ -966,6 +967,14 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     for *_, m in items:
         messages.setdefault(m.key, m)  # the same key from two boards is one message
     return list(messages.values()), list(dict.fromkeys(suppressed))
+
+
+def _for_member(t: Tracked, user_id: str) -> Tracked:
+    """What one member is reminded of on a tracked hackathon (Phase 9.2): a
+    to-do assigned to someone goes to its assignee only; an unassigned one to
+    every member. Personal boards have no assignees, so nothing changes there."""
+    mine = [i for i in t.checklist if i.assignee_id is None or i.assignee_id == user_id]
+    return t if len(mine) == len(t.checklist) else replace(t, checklist=mine)
 
 
 def _with_dashboard(msg: Message, base_url: str | None) -> Message:

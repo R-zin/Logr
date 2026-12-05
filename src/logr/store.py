@@ -13,6 +13,7 @@ from typing import Any
 
 from logr import migrations
 from logr.models import DATE_FIELDS, USER_SOURCES, Hackathon, Source, owner_key, utcnow
+from logr.scopes import workspaces_enabled
 from logr.sources import CONNECTORS, DEFAULT_OFF
 
 TRACKED_DATES = DATE_FIELDS
@@ -358,11 +359,33 @@ class Store:
 
     def get_for(self, uid: str, user_id: str | None) -> Hackathon | None:
         """A listing by uid as ``user_id`` may see it: one someone else added by
-        hand is None. Doesn't check ``is_enabled`` (see ``source_enabled``)."""
+        hand is None, unless a workspace the user is a member of tracks it
+        (``shared_with``). Doesn't check ``is_enabled`` (see ``source_enabled``)."""
         h = self.get(uid)
-        if h is not None and h.owner is not None and (user_id is None or h.owner != owner_key(user_id)):
+        if h is not None and h.owner is not None and (
+                user_id is None or (h.owner != owner_key(user_id) and not self.shared_with(uid, user_id))):
             return None
         return h
+
+    # Phase 9.2: a listing added by hand that a workspace tracks is seen by the
+    # workspace's members (and by nobody else); membership is read every time.
+    _SHARED = ("FROM workspace_members m JOIN tracked t ON t.scope_id = 'w:' || m.workspace_id"
+               " JOIN hackathons h ON h.uid = t.uid WHERE m.user_id = ? AND h.owner IS NOT NULL AND h.owner != ?")
+
+    def shared_with(self, uid: str, user_id: str) -> bool:
+        """Does a workspace ``user_id`` is a member of track ``uid``?"""
+        if not workspaces_enabled():
+            return False
+        return self.db.execute(f"SELECT 1 {self._SHARED} AND h.uid = ? LIMIT 1",
+                               (user_id, owner_key(user_id), uid)).fetchone() is not None
+
+    def shared_listings(self, user_id: str) -> list[Hackathon]:
+        """Listings someone else added by hand that a workspace of ``user_id``
+        tracks (one query)."""
+        if not workspaces_enabled():
+            return []
+        return [Hackathon.model_validate_json(r[0]) for r in self.db.execute(
+            f"SELECT DISTINCT h.data, h.uid {self._SHARED} ORDER BY h.uid", (user_id, owner_key(user_id)))]
 
     def get(self, uid: str) -> Hackathon | None:
         """Any listing by uid, private ones included: code that shows it to a

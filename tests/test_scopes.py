@@ -377,5 +377,6 @@ def test_deleting_the_owner_hands_the_workspace_on(store):
     t = Tracker(store.db, Scope.workspace(wid)).get(UID)
     assert t is not None and [(n.author_id, n.text) for n in t.note_entries] == [("(deleted)", "alice was here")]
     assert [tuple(r) for r in store.db.execute("SELECT assignee_id FROM tracked_checklist")] == [(None,)]
-    assert [tuple(r) for r in store.db.execute("SELECT actor_id FROM workspace_events")] == [("(deleted)",)]
+    # Phase 9.2: the board logs its own changes too (tracked, note), all by her: every row is scrubbed
+    assert {tuple(r) for r in store.db.execute("SELECT actor_id FROM workspace_events")} == {("(deleted)",)}
     assert [tuple(r) for r in store.db.execute("SELECT created_by FROM workspaces")] == [("(deleted)",)]

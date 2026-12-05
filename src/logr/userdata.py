@@ -126,7 +126,15 @@ def export_user(db: sqlite3.Connection, user_id: str) -> dict[str, Any]:
     return {"format": FORMAT, "version": VERSION, "schema_version": migrations.version(db),
             "exported_at": _now_iso(), "user_id": user_id, "user": user, "tables": tables,
             "email_addresses": emails, "hackathons": _own_listings(db, user_id),
-            "suggestions": _suggestions(db, user_id)}
+            "suggestions": _suggestions(db, user_id), "workspaces": _memberships(db, user_id)}
+
+
+def _memberships(db: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:
+    """The workspaces the user is in (Phase 9.2), for them to read; not
+    imported: a membership comes from an invite on that server."""
+    return [{"name": name, "role": role, "joined_at": at} for name, role, at in db.execute(
+        "SELECT w.name, m.role, m.joined_at FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id"
+        " WHERE m.user_id = ? ORDER BY m.joined_at, w.id", (user_id,))]
 
 
 def _own_listings(db: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:
