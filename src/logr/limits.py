@@ -92,3 +92,8 @@ def workspaces_per_user() -> int:
 
 def workspace_members() -> int:
     return _setting("LOGR_WORKSPACE_MEMBERS", WORKSPACE_MEMBERS)
+
+
+# Phase 10.3: Hack2skill rounds (logr.rounds). Each event page read is one
+# extraction, paid from the monthly LLM budget like any other.
+ROUND_CHECKS_PER_RUN = 10  # event pages one round-check run reads at most

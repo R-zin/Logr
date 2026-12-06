@@ -16,7 +16,11 @@ Rules:
 - a job never overlaps itself (a per-job non-blocking lock); an exception in a
   run is logged and the job is rescheduled as usual, other jobs are unaffected;
 - a sync that added listings (its job returns how many) makes the notify job
-  due at once, for instant saved-search alerts.
+  due at once, for instant saved-search alerts;
+- Phase 10.3: with ``rounds_fn`` (``logr serve --schedule`` and ``logr daemon``
+  pass ``default_rounds_fn``), a third job reads the rounds of tracked
+  Hack2skill events (``logr.rounds``) every ``rounds_every``; it does nothing
+  while the LLM extractor isn't set up.
 """
 
 from __future__ import annotations
@@ -38,6 +42,8 @@ log = logging.getLogger("logr.scheduler")
 DEFAULT_SYNC_EVERY = timedelta(hours=6)
 DEFAULT_NOTIFY_EVERY = timedelta(minutes=15)
 DEFAULT_INITIAL_SYNC_DELAY = timedelta(minutes=1)
+DEFAULT_ROUNDS_EVERY = timedelta(hours=1)  # each listing is read weekly; a run reads at most a few pages
+DEFAULT_INITIAL_ROUNDS_DELAY = timedelta(minutes=5)
 MAX_WAIT_SECONDS = 60.0  # the loop re-checks at least this often (clock jumps, suspend)
 
 JobFn = Callable[[datetime], object]
@@ -169,6 +175,27 @@ def default_notify_fn(db_path: str | Path) -> JobFn:
     return run_notify
 
 
+def default_rounds_fn(db_path: str | Path) -> JobFn:
+    """Phase 10.3: read the rounds of tracked Hack2skill events that are due."""
+    def run_rounds(now: datetime) -> None:
+        from logr import rounds
+        from logr.store import Store
+
+        store = Store(db_path)
+        try:
+            rep = rounds.run_scheduled(store, now)
+        finally:
+            store.close()
+        if rep is None or rep.busy:
+            return
+        failed = sum(c.outcome in rounds.FAILED for c in rep.checks)
+        if rep.checks or rep.paused:
+            log.info("rounds: %d event page(s) read, %d failed, %d waiting%s", len(rep.checks), failed, rep.waiting,
+                     f"; paused: {rep.paused}" if rep.paused else "")
+
+    return run_rounds
+
+
 # --- persisted state ----------------------------------------------------------
 
 
@@ -234,6 +261,8 @@ class Scheduler:
         sync_fn: JobFn | None = None,
         notify_fn: JobFn | None = None,
         state: SchedulerState | None = None,
+        rounds_fn: JobFn | None = None,
+        rounds_every: timedelta = DEFAULT_ROUNDS_EVERY,
     ) -> None:
         if sync_every <= timedelta(0) or notify_every <= timedelta(0):
             raise ValueError("intervals must be positive")
@@ -250,6 +279,8 @@ class Scheduler:
             Job("notify", notify_every, notify_fn or default_notify_fn(db_path)),
             Job("sync", sync_every, sync_fn or default_sync_fn(db_path), initial_delay=initial_sync_delay),
         ]
+        if rounds_fn is not None:  # Phase 10.3
+            self.jobs.append(Job("rounds", rounds_every, rounds_fn, initial_delay=DEFAULT_INITIAL_ROUNDS_DELAY))
         self._thread: threading.Thread | None = None
         self._init_lock = threading.Lock()
 

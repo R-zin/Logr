@@ -56,7 +56,7 @@ await check("discover", "/?no_prefs=1", (t) => /\d+ hackathons?/.test(t));
 const apiGet = (path) => page.evaluate((p) => fetch(p).then((r) => r.json()), path);
 await check("discover: sorts, filters, not interested", "/?no_prefs=1", async () => {
   const sorts = await page.getByLabel("Sort by").locator("option").allInnerTexts();
-  if (sorts.join("|") !== "Deadline|Prize|Newest|Starts soonest|Most participants") throw new Error(`sort options: ${sorts}`);
+  if (sorts.join("|") !== "Deadline|For you|Prize|Newest|Starts soonest|Most participants") throw new Error(`sort options: ${sorts}`);
   await page.getByRole("button", { name: /More filters/ }).click();
   for (const name of ["Ideathon", "Free to enter", "Include invite-only", "Show hidden"])
     await page.getByText(name, { exact: true }).waitFor();

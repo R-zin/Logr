@@ -733,6 +733,30 @@ expect(/My hackathons/.test(await main(ada)), "her dashboard falls back to her o
 }
 // ===== end of Phase 10.1-10.2 (p10b) =====
 
+// --- Phase 10.4 (agent p10d): "For you" ---------------------------------------------------------
+{
+  const fy = await as("ada", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
+  await fy.goto(B + "/?no_prefs=1");
+  await signIn(fy);
+  const put = await fy.evaluate(() => fetch("/api/prefs/skills", { method: "PUT", headers: { "X-Requested-With": "logr", "Content-Type": "application/json" }, body: JSON.stringify({ value: "python, ai, web3" }) }).then((r) => r.status));
+  expect(put === 200, "for you: Ada saves her skills");
+  const list = await getJson(fy, "/api/hackathons?sort=for_you&no_prefs=1");
+  expect(list.items.length > 0 && list.sort_note == null && list.items.every((i) => i.reasons.length >= 1 && i.reasons.length <= 3),
+    "for you: every listing comes with one to three reasons");
+  await fy.goto(B + "/?no_prefs=1");
+  await fy.waitForLoadState("networkidle");
+  await fy.getByLabel("Sort by").selectOption("for_you");
+  await fy.waitForURL(/sort=for_you/);
+  await fy.getByTestId("for-you-reasons").first().waitFor().then(() => ok("for you: the sort menu shows the reasons on each row"), () => fail("for you: the sort menu shows the reasons on each row"));
+  const anon = await (await browser.newContext()).newPage();
+  await anon.route((url) => !url.href.startsWith(B), (route) => route.abort());
+  await anon.goto(B + "/?sort=for_you");
+  await until(anon, /sign in/i);
+  expect(/Sorted by deadline: sign in/.test(await main(anon)), "for you: signed out, the deadline order with a note");
+  await anon.context().close();
+  await fy.context().close();
+}
+
 await browser.close();
 if (problems.length) { console.log("problems:\n  " + [...new Set(problems)].join("\n  ")); process.exitCode = 1; }
 console.log(process.exitCode ? "FAILED" : "all good");

@@ -54,6 +54,7 @@ from logr import (
     migrations,
     notify,
     portfolio,
+    recommend,
     retention,
     scopes,
     stats,
@@ -63,7 +64,7 @@ from logr import (
 )
 from logr.dedupe import Listing, group
 from logr.models import Hackathon, Kind, Links, Mode, Prize, Source, in_zone, owner_key, to_utc, utcnow
-from logr.scheduler import Scheduler, luma_scope, resolve_admins
+from logr.scheduler import Scheduler, default_rounds_fn, luma_scope, resolve_admins
 from logr.scopes import Role, Scope
 from logr.searches import (
     ALERTS,
@@ -373,6 +374,13 @@ def _base_filter(args: argparse.Namespace, ctx: Ctx) -> tuple[str | None, Filter
     return name, f
 
 
+def _taste(ctx: Ctx, own: list[tuple[Hackathon, str]], prefs: dict[str, str]) -> recommend.Taste:
+    """Phase 10.4: the local user's taste (``recommend.taste_of``)."""
+    records = {h.uid: h for h in ctx.store.all(include_delisted=True)} | {h.uid: h for h, _ in own}
+    return recommend.taste_of(ctx.tracked_map().values(), records.get,
+                              discovery.NotInterested(ctx.store.db).uids(), prefs)
+
+
 def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
     now = utcnow()
     saved_name, base = _base_filter(args, ctx)
@@ -390,7 +398,13 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
     if not args.include_hidden:
         rows = discovery.without_hidden(rows, discovery.NotInterested(ctx.store.db).uids())
     first_seen = ChainMap({h.uid: seen for h, seen in own}, ctx.store.first_seen())  # your own count too
-    rows = discovery.sort_listings(rows, args.sort, now, first_seen)
+    reasons: dict[str, list[str]] = {}
+    sort_note = None
+    if args.sort in ("for-you", "for_you"):  # Phase 10.4
+        ranked = recommend.rank(rows, _taste(ctx, own, prefs), now)
+        rows, reasons, sort_note = ranked.rows, ranked.reasons, ranked.note
+    else:
+        rows = discovery.sort_listings(rows, args.sort, now, first_seen)
     since = discovery.last_visit(prefs)
     new = {id(lst) for lst in rows if discovery.is_new(lst, first_seen, since)}
     if args.new:
@@ -423,6 +437,7 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
                 "tracked_status": t.status.value if t else None,
                 "eligibility_warnings": warnings_of(lst),
                 "new": id(lst) in new,
+                "reasons": reasons.get(h.uid, []),
             })
         json.dump(out, sys.stdout, indent=2)
         print()
@@ -444,6 +459,8 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
         return 0
 
     tz = ctx.tz
+    if sort_note:
+        print(sort_note)
     using = f"Saved search '{saved_name}': {base.describe()}." if saved_name and base is not None else ""
     if not rows:
         print("No hackathons match. Run `logr sync` first, or widen the filters.")
@@ -460,6 +477,8 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
         marks = [m for m, on in (("★", tracked_of(lst)), ("•", id(lst) in new), ("!", warnings_of(lst))) if on]
         title = "".join(f"{m} " for m in marks) + h.title
         print(f"{when:<22} {left:>8}  {_src_label(lst):<16} {h.mode:<7} {_clip(title, 60)}")
+        if reasons.get(h.uid):
+            print(f"{'':<50}for you: {' · '.join(reasons[h.uid])}")
         if args.verbose:
             kind = nd.label if nd else "no deadline published"
             print(f"{'':<50}{kind} · {h.uid} · {h.url}")
@@ -713,7 +732,8 @@ def _make_scheduler(args: argparse.Namespace) -> Scheduler:
     _notifier_config()  # fail fast on a bad LOGR_SMTP_PORT etc.
     _admins()
     return Scheduler(args.db, sync_every=timedelta(hours=args.sync_every),
-                     notify_every=timedelta(minutes=args.notify_every))
+                     notify_every=timedelta(minutes=args.notify_every),
+                     rounds_fn=default_rounds_fn(args.db))  # Phase 10.3: does nothing until LOGR_LLM_* is set
 
 
 def _wait_for_shutdown() -> None:
@@ -979,6 +999,45 @@ def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
           f"{p.api_tokens} access tokens revoked or expired > {limits.API_TOKEN_GONE_DAYS} days ago, "
           f"{p.round_checks} round checks of listings that are gone.")
     return 0
+
+
+# --- Phase 10.3: Hack2skill rounds --------------------------------------------------------------
+
+
+def cmd_rounds_check(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Read the rounds of tracked Hack2skill events now: those due, or UID."""
+    from logr import extract, rounds
+
+    if args.uid is not None:
+        try:
+            rounds.checkable(ctx.store, args.uid)
+        except ValueError as exc:
+            raise CliError(str(exc), 2) from None
+    try:
+        extractor = extract.get_extractor(ctx.store.db)
+    except extract.ExtractorUnavailable as exc:
+        raise CliError(f"{exc} Rounds are read by the LLM extractor: set LOGR_LLM_PROVIDER, LOGR_LLM_MODEL and "
+                       "the others in docs/DEPLOY.md.", 1) from None
+    now = utcnow()
+    rep = rounds.run(ctx.store, now, extractor, uids=[args.uid] if args.uid else None)
+    if rep.busy:
+        raise CliError("another round check is running; try again in a minute", 1)
+    for c in rep.checks:
+        mark = "✗" if c.outcome in rounds.FAILED else "✓"
+        what = {"ok": f"{c.rounds} round(s)", "no_rounds": f"no rounds on the page ({c.rounds} kept)"}.get(
+            c.outcome, f"{c.outcome}: {c.message}")
+        when = f" · next {_fmt_dt(c.next_check_at, ctx.tz)}" if c.next_check_at else ""
+        print(f"  {mark} {c.uid}  {what}{when}")
+        for _, field, old, new in c.changes:
+            print(f"      ↳ {field}: {old or '—'} → {new or '—'}")
+    if not rep.checks and not rep.paused:
+        print("Nothing to check: no tracked Hack2skill event is due.")
+    if rep.waiting:
+        print(f"{rep.waiting} more due: the next run reads them (at most {limits.ROUND_CHECKS_PER_RUN} pages a run).")
+    if rep.paused:
+        print(f"Stopped: {rep.message}", file=sys.stderr)
+        return 1
+    return 1 if rep.checks and all(c.outcome in rounds.FAILED for c in rep.checks) else 0
 
 
 def cmd_feed_url(args: argparse.Namespace, ctx: Ctx) -> int:
@@ -2027,8 +2086,9 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--format", "-f", choices=["table", "json", "csv"], default="table")
     ls.add_argument("--verbose", "-v", action="store_true", help="show uid, url and other listings")
     # Phase 8.3
-    ls.add_argument("--sort", choices=list(discovery.SORTS), default="deadline",
-                    help="deadline (default), prize, newest (first seen), starts (soonest) or participants")
+    ls.add_argument("--sort", choices=[x.replace("_", "-") for x in discovery.SORTS], default="deadline",
+                    help="deadline (default), prize, newest (first seen), starts (soonest), participants, or "
+                         "for-you (your skills, what you track and hide; with reasons)")
     ls.add_argument("--include-hidden", action="store_true", help="also show listings marked not interested")
     ls.add_argument("--new", action="store_true", help="only listings new since you last looked (--mark-seen)")
     ls.add_argument("--mark-seen", action="store_true",
@@ -2123,6 +2183,13 @@ def build_parser() -> argparse.ArgumentParser:
     pn = sub.add_parser("prune", help="delete old data (also runs after every scheduled sync)")
     pn.add_argument("--dry-run", action="store_true", help="only say what would be removed")
     pn.set_defaults(fn=cmd_prune)
+
+    # Phase 10.3
+    rd = sub.add_parser("rounds", help="Hack2skill rounds, read from tracked events' pages by the LLM extractor")
+    rds = rd.add_subparsers(dest="rounds_cmd", required=True)
+    rc = rds.add_parser("check", help="read the rounds of tracked Hack2skill events now (those due, or UID)")
+    rc.add_argument("uid", nargs="?", help="one tracked Hack2skill listing, read even if it isn't due")
+    rc.set_defaults(fn=cmd_rounds_check)
 
     fu = sub.add_parser("feed-url", help="calendar subscription URL (Google/Apple/Outlook)")
     fu.add_argument("--rotate", action="store_true", help="replace the secret token; the old URL stops working")
