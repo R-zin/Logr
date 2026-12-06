@@ -103,12 +103,16 @@ logr feed-url                                   # subscribe in Google/Apple Cale
 | `logr list` | Open hackathons sorted by next deadline, with duplicates merged. Flags: `-s SOURCE`, `-m online\|offline\|hybrid`, `-w DAYS`, `-q TEXT`, `--theme T`, `--region R`, `--min-prize USD`, `--team-size N`, `--saved NAME`, `--no-prefs`, `-a` (include closed and delisted), `--no-merge`, `-n N`, `-f table\|json\|csv`, `-v` (show uid, url and other listings) |
 | `logr show <uid>` | Full details, the round timeline, other listings and the history of date changes |
 | `logr status` | Result of the last sync for each source, including detail pages fetched and listings delisted |
-| `logr track UID [--status S]` / `logr untrack UID` | Start or stop tracking a hackathon. Untracking deletes its notes, team and checklist. |
-| `logr mark UID STATUS [--note TEXT]` | Move through `interested`, `registered`, `team_formed`, `submitted`, `shortlisted`, `won`, `lost`, `withdrawn` |
+| `logr track UID [--status S]` / `logr untrack UID [--forever]` | Start or stop tracking a hackathon. Untracking moves it to the trash for 30 days, with its notes, team and to-dos (`logr trash`, `logr restore UID`). |
+| `logr mark UID STATUS [--note TEXT]` | Move through `interested`, `applied`, `waitlisted`, `accepted`, `registered`, `team_formed`, `submitted`, `shortlisted`, `won`, `lost`, `rejected`, `withdrawn` |
+| `logr links UID` · `logr outcome UID` · `logr archive UID\|--finished` | Demo, deck and submission links; placement, prize and payout (a reminder if a prize is still pending 30 days after results); put finished hackathons away |
+| `logr portfolio [-f md\|json]` · `logr stats [--json]` | Your finished hackathons as a portfolio (Markdown safe to paste in a README), and your record: entered, submitted, wins and prizes |
 | `logr mine [--status S] [--all]` | Your tracked hackathons, sorted by next action. Won, lost and withdrawn are hidden unless you pass `--all`. |
 | `logr note UID TEXT` · `logr repo UID URL\|--clear` · `logr team UID add\|rm NAME` | Notes (timestamped), project repo, teammates |
 | `logr todo UID add TEXT [--due DATE]` · `done\|undo\|rm ID` | Checklist. `--due` takes `YYYY-MM-DD` (23:59 that day) or `YYYY-MM-DD HH:MM`, in your display timezone. |
-| `logr search save NAME [filters]` · `ls` · `rm NAME` | Saved searches. Use one with `logr list --saved NAME`. |
+| `logr search save NAME [filters] [--alert A]` · `ls` · `rm NAME` · `alert NAME A` | Saved searches. Use one with `logr list --saved NAME`. An alert (`off`, `instant`, `daily`, `weekly`) sends one digest of new matches per period. |
+| `logr mute UID` | Stop reminders about one hackathon (per person, per board) |
+| `logr ws ls\|create\|rename\|invite\|join\|leave\|members` | Shared workspaces (`LOGR_WORKSPACES`, on with accounts): a team board with owner, editor and viewer roles. `--ws NAME` on any tracking command uses that board. Only a workspace's owner can delete a hackathon for good. |
 | `logr prefs` · `prefs set KEY VALUE` · `prefs unset KEY` | Preferences: `tz`, `luma_near`, `default_search` |
 | `logr serve [--host H] [--port P] [--static DIR] [--schedule] [--allow-remote]` | Run the web dashboard and JSON API. Serves `web/out` if it has been built. `--schedule` also runs syncs and reminders. In local auth mode a non-loopback `--host` needs `--allow-remote` (there is no sign-in). |
 | `logr daemon [--sync-every H] [--notify-every M]` | Run the scheduler (syncs and reminders) without the web server |

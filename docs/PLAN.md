@@ -588,6 +588,56 @@ Status of Phase 8: built by four agents in parallel on the 8.1 contract, then me
 - The 30-day payout reminder fires.
 - Lighthouse reports the dashboard as installable.
 
+**Status of Phase 9:** built by a contract agent, then four agents in parallel, then a merge agent that wired the parts together; reviewed by two adversarial reviewers, whose findings a fixer agent fixed. Every test was seen failing before its fix and checked by reverting the fix (the agents' own reverts, and 21 more by the lead).
+- **9.0 contract:** migration step 7 holds all of Phase 9's schema; tracking rows belong to a scope (`u:<user>` or `w:<workspace>`); `scopes.scope_for` is the one authorization check (a non-member gets 404, never 403). The export format is version 2, and version 1 files still import.
+- **9.1 + 9.3 alerts and channels:**
+  - saved-search alerts off/instant/daily/weekly, sent as one digest per period (08:00 local time; weekly on Monday), none when nothing matches;
+  - quiet hours that never hold a reminder past its deadline, per-member mute, routing by kind;
+  - HTML email with one-click unsubscribe (RFC 8058);
+  - ntfy and webhooks through `logr.netguard`, an SSRF guard Phase 10 reuses.
+- **9.2 workspaces:** owner/editor/viewer roles, invites by link or email, "Move to workspace…", to-do assignees, an activity log, the switcher, `logr ws` and `--ws` on every tracking command.
+- **9.4 tracking depth:** statuses applied/waitlisted/accepted/rejected, submission links, outcome, archive, a 30-day trash with restore, editable notes and to-dos, payout and "results are out" alerts (each once), `logr portfolio`.
+- **9.5:** a Stats page and `logr stats`; an installable app whose service worker keeps each user's "My hackathons" for offline reading and deletes it on sign-out, on a change of user, or when the server refuses the board.
+- **Merging found:**
+  - muted hackathons still sent payout alerts;
+  - a removed member kept a board's offline copy;
+  - an empty cache left after sign-out made the browser test fail 1 run in 3;
+  - the offline loader ignored the switcher.
+- **The review found (proved, then fixed):**
+  - one member could wipe a workspace's tracking of a listing they had added by hand. Such a listing now belongs to the workspace once it tracks it, and deleting a listing never deletes another board's tracking;
+  - a slow server could hold a webhook request for hours: there is now a hard deadline over the whole request, including DNS and TLS;
+  - owner checks ran outside their transaction;
+  - a removed member could rejoin through an old link;
+  - queued alerts went out after a mute, untrack or removal;
+  - editors could delete a hackathon for good: that now needs the workspace's owner;
+  - invitation emails had no per-recipient cap;
+  - unsubscribe tokens leaked their kind by length;
+  - the calendar feed dropped a workspace's copy of a hackathon also tracked personally;
+  - the feed alarmed for other members' to-dos;
+  - new members got "moved" alerts from before they joined;
+  - "results are out" missed non-Devpost copies;
+  - editing a to-do re-sent its reminder;
+  - quiet hours ended early in a repeated DST hour;
+  - a workspace board went over its statement budget;
+  - the portfolio's Markdown let GitHub auto-link titles;
+  - a digest that couldn't be delivered still used up its period.
+- **Budgets:** a personal tracked list is 9 statements and a workspace board 10 (limit 10); stats are 7 (8 for a workspace).
+- **Not verified:**
+  - real SMTP, ntfy, Slack and DNS (all mocked);
+  - how mail clients render the HTML part or act on the unsubscribe headers;
+  - Lighthouse (not installed; `web/scripts/pwa-check.mjs` checks the installable criteria instead);
+  - mobile layout.
+- **Owner decisions:**
+  - digest time (08:00, Monday);
+  - private addresses are refused for ntfy and webhooks even with `LOGR_NOTIFY_ALLOW_HTTP`;
+  - a hand-added listing becomes the workspace's once it tracks it (the person who added it loses it from their own board if they leave);
+  - one owner per workspace;
+  - the activity log is never pruned;
+  - payout and results alerts still come for archived hackathons;
+  - results alerts rarely fire because Devpost is synced only for open and upcoming events;
+  - no dashboard editor yet for workspace-owned listings (API and CLI only);
+  - rate-limit counters stay in memory.
+
 ### Phase 10: Ingestion and recommendations
 
 **10.1 Extractor** (design in §5)
