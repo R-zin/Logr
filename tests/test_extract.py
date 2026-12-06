@@ -470,3 +470,12 @@ def test_get_extractor_is_unavailable_until_llm_settings_are_given(tmp_path, mon
     assert extract.available(None) is False
     cfg = load({"LOGR_LLM_PROVIDER": "openrouter", "LOGR_LLM_API_KEY": "k", "LOGR_LLM_MODEL": "m"})
     assert extract.available(cfg) is True
+
+
+def test_changing_what_an_extraction_holds_means_bumping_the_schema_version_that_keys_the_cache():
+    """Cached answers (llm_cache) are keyed by SCHEMA_VERSION, so an answer cached before a field
+    was added (rounds, Phase 10.3) can't be served as if it had it. If this fails: you changed
+    ``Extraction``; bump ``SCHEMA_VERSION`` and put the new pair here."""
+    import hashlib
+    shape = hashlib.sha256(json.dumps(extract.Extraction.model_json_schema(), sort_keys=True).encode()).hexdigest()[:16]
+    assert (extract.SCHEMA_VERSION, shape) == ("2", "a2c4948410fc7f0e")

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ingestApi, type Confidence, type DraftField, type IngestDraft, type ListingIn } from "@/lib/api";
 import { MODE_LABEL } from "@/lib/labels";
@@ -199,6 +199,9 @@ export function IngestPanel({ tz, now }: { tz: string; now: Date }) {
   const [draft, setDraft] = useState<IngestDraft | null>(null);
   const [waiting, setWaiting] = useState<IngestDraft[]>([]);
   const on = !!site?.extraction;
+  // /add/?draft=ID is where the link in a forwarded-email notice and the browser extension send people
+  const wanted = Number(useSearchParams().get("draft")) || null;
+  const [opened, setOpened] = useState<{ id: number; note: string } | null>(null);
 
   const reload = useCallback(() => {
     ingestApi.drafts("pending").then(
@@ -209,6 +212,21 @@ export function IngestPanel({ tz, now }: { tz: string; now: Date }) {
   useEffect(() => {
     if (on) reload();
   }, [on, reload]);
+  useEffect(() => {
+    if (!on || wanted === null) return;
+    let live = true;
+    ingestApi.get(wanted).then(
+      (d) => {
+        if (!live) return;
+        if (d.status === "pending") setDraft(d);
+        else setOpened({ id: wanted, note: `That draft was already ${d.status}.` });
+      },
+      () => live && setOpened({ id: wanted, note: "Logr has no such draft of yours: it may have been deleted." }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [on, wanted]);
   if (!on) return null;
 
   const read = async () => {
@@ -313,6 +331,11 @@ export function IngestPanel({ tz, now }: { tz: string; now: Date }) {
               ))}
           </ul>
         </div>
+      )}
+      {opened && !draft && wanted === opened.id && (
+        <p className="mt-4 rounded-lg bg-warm-soft px-4 py-2.5 text-sm text-warm" role="status">
+          {opened.note}
+        </p>
       )}
       {draft && draft.status === "pending" && (
         <DraftReview

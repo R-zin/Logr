@@ -163,7 +163,9 @@ export default function PrivacyPage() {
             announcements to and keeps its secret part until you turn it off or delete your account. For each email
             that arrives there, it keeps the email&apos;s message id and when it came, so that no email is read twice,
             for <Period k="ingest_message_days" />. The email itself is read and not kept; what it says becomes a draft
-            (above).
+            (above). Logr reads only mail sent from one of your confirmed email addresses; anything else sent to your
+            address is dropped unread. Attachments are never read, and each email is deleted from the server&apos;s
+            mailbox once it has been read. You can turn the address off or change it in Settings.
           </li>
           <li>
             <strong>Access tokens.</strong> If you create one (for the browser extension or your own scripts): the name
@@ -171,7 +173,8 @@ export default function PrivacyPage() {
             tell your tokens apart, when it was created and last used, and when it expires or was revoked. You can
             revoke a token in Settings at any time; a revoked or expired one is deleted{" "}
             <Period k="api_token_gone_days" /> later. Token names are in your data download, never the fingerprints.
-            Deleted with your account.
+            Deleted with your account. A token can only send text or a page to Logr, read the drafts that makes and see
+            who it belongs to; it can&apos;t read your tracked hackathons, change your settings or delete anything.
           </li>
           <li>
             <strong>Use of the AI provider.</strong> Each time Logr asks the AI provider (below) to read a text for you:
@@ -209,7 +212,7 @@ export default function PrivacyPage() {
           <li>
             <strong>Server logs.</strong> The web server logs every request: your IP address, the time, the address
             requested and the response code. Secret parts of addresses (calendar tokens, sign-in codes, invite codes)
-            are blanked first. To limit abuse, the server also keeps a timestamp per IP address in its memory only; it is
+            are blanked first, and so are access tokens and the secret part of your forwarding address. To limit abuse, the server also keeps a timestamp per IP address in its memory only; it is
             never written to disk. Logs are kept for <ForOperator>how long your logs are kept, e.g. two weeks</ForOperator>.
           </li>
         </ul>
@@ -333,6 +336,14 @@ export default function PrivacyPage() {
             account here, and also when someone else signs in on this browser or the server says your session has ended.
             Nothing else from your account is kept this way. To remove it yourself at any time, sign out, or clear this
             site&apos;s data in your browser&apos;s settings.
+          </li>
+          <li>
+            <strong>The browser extension.</strong> If you install the &ldquo;Save to Logr&rdquo; extension, it keeps
+            your Logr server&apos;s address and your access token in the extension&apos;s own storage in that browser
+            (<code>chrome.storage.local</code>), and nothing else. It reads a tab only when you click it, and sends Logr
+            the page&apos;s address or, if you selected text, only that text; on LinkedIn it sends only text you
+            selected, never the page&apos;s address. It has no analytics and sends nothing anywhere but your Logr
+            server. Removing the extension deletes what it kept.
           </li>
         </ul>
         <p>

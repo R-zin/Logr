@@ -17,7 +17,7 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 
 from logr import auth, notify
-from logr.api import create_app
+from logr.api import create_app, ratelimit
 from logr.auth import AuthConfig
 
 USERS = {"admin": {"id": 42, "login": "admin", "name": "Admin"}, "ada": {"id": 7, "login": "ada", "name": "Ada"}}
@@ -57,6 +57,9 @@ class FakeSMTP:
 
 notify.smtplib.SMTP = FakeSMTP  # type: ignore[misc]
 db, static, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+# The browser test signs in about 20 times from one address; the real limit (30 per 10 minutes, so 15 sign-ins) is
+# checked by its own tests, and would stop this script a few steps from the end.
+ratelimit.AUTH = ratelimit.Limit("auth", 200, 600)
 os.environ.setdefault("LOGR_WORKSPACES", "on")  # Phase 9.2: the two-user workspace steps
 cfg = AuthConfig.from_env({"LOGR_AUTH": "oauth", "LOGR_SESSION_SECRET": "x" * 40, "LOGR_GITHUB_CLIENT_ID": "id",
                            "LOGR_GITHUB_CLIENT_SECRET": "s", "LOGR_ADMINS": "github:42",

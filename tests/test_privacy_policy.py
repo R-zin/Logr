@@ -309,3 +309,28 @@ def test_reading_hackathons_from_text_is_described(privacy, tmp_path):
     from logr.llmconfig import load
     assert load({"LOGR_LLM_PROVIDER": "openrouter", "LOGR_LLM_API_KEY": "k", "LOGR_LLM_MODEL": "m"}
                 ).extra_body["provider"]["data_collection"] == "deny"
+
+
+def test_forwarded_email_tokens_and_the_extension_are_described(privacy):
+    # Phase 10.2 (c): what a token can do, whose mail is read, what the mailbox and
+    # the logs keep, and what the extension keeps in the browser
+    from logr import apitokens, logging_config, mailingest
+    assert apitokens.TOKEN_ROUTES == {("GET", "/api/me"), ("POST", "/api/ingest"), ("GET", "/api/ingest/drafts"),
+                                      ("GET", "/api/ingest/drafts/{draft_id}")}
+    assert "confirmed_at IS NOT NULL" in inspect.getsource(mailingest.senders)
+    assert "\\Deleted" in inspect.getsource(mailingest._done)
+    assert "logr_pat_" in logging_config.SECRET_WORDS.pattern
+    ext = Path(__file__).resolve().parents[1] / "extension"
+    assert "chrome.storage.local" in (ext / "options.js").read_text()
+    assert "localStorage" not in "".join(p.read_text() for p in ext.glob("*.js"))
+    for words in ("A token can only send text or a page to Logr, read the drafts that makes and see who it belongs to",
+                  "it can't read your tracked hackathons, change your settings or delete anything",
+                  "Logr reads only mail sent from one of your confirmed email addresses",
+                  "Attachments are never read, and each email is deleted from the server's mailbox once it has "
+                  "been read",
+                  "and so are access tokens and the secret part of your forwarding address",
+                  "<strong>The browser extension.</strong>",
+                  "<code>chrome.storage.local</code>), and nothing else",
+                  "on LinkedIn it sends only text you selected, never the page's address",
+                  "It has no analytics and sends nothing anywhere but your Logr server"):
+        assert words in privacy, words

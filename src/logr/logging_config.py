@@ -8,7 +8,9 @@ can then filter on fields instead of parsing text.
 Either way, credentials that travel in URLs are blanked, in the message, its
 arguments and any exception text: the calendar-feed ``token=`` (polled by
 calendar apps for months), the one-time OAuth ``code=``, invite codes, Telegram
-bot tokens and Discord webhook tokens.
+bot tokens and Discord webhook tokens. Phase 10.2: personal access tokens
+(``logr_pat_...``, wherever they appear) and the secret part of a forwarding
+address (``ingest+<token>@``).
 """
 
 from __future__ import annotations
@@ -36,8 +38,14 @@ SECRET_PATHS = re.compile(r"(/bot)\d+:[A-Za-z0-9_-]+|(/api/webhooks/\d+/)[A-Za-z
                           r"|(/api/invites/)[^/?#\s]+")  # Phase 9.2: a workspace invite token
 
 
+# Phase 10.2: an access token (logr.apitokens.PREFIX) anywhere, say in an
+# Authorization header an error message quotes; a forwarding address's token.
+SECRET_WORDS = re.compile(r"(logr_pat_)[A-Za-z0-9_-]+|(\+)[a-z0-9]{12,}(?=@)", re.I)
+
+
 def redact(text: str) -> str:
     """``text`` with every credential in a URL replaced by ``[redacted]``."""
+    text = SECRET_WORDS.sub(lambda m: f"{m.group(1) or m.group(2)}[redacted]", text)
     text = SECRET_PARAMS.sub(r"\1[redacted]", text)
     return SECRET_PATHS.sub(lambda m: f"{m.group(1) or m.group(2) or m.group(3)}[redacted]", text)
 

@@ -260,3 +260,9 @@ def save(store: Store, user_id: str, draft_id: int, changes: Mapping[str, Any] |
     tracked = tracker.track(h.uid) if tracker is not None else None
     return Saved(get(db, user_id, draft_id), h, suggestion, tracked)
 
+
+
+def review_path(draft_id: int) -> str:
+    """Where the dashboard opens a draft to check and save: the Add page, which
+    loads ``?draft=ID`` into the review panel."""
+    return f"/add/?draft={draft_id}"

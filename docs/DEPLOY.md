@@ -444,6 +444,31 @@ and reports dates right to the minute and timezone, absent dates left null,
 title and link exact, cost and time per sample (targets 95%, 98%, 95%, 95%).
 It costs money and is never run in CI.
 
+### Forwarded email (Phase 10.2)
+
+Off unless set; it also needs the LLM extractor above. Users get a private
+address `ingest+<token>@LOGR_INGEST_DOMAIN` in Settings and forward
+announcements to it. Route all mail for that domain (or at least for
+`ingest+*`, i.e. plus-addressing / subaddressing) to **one mailbox used only by
+Logr**, reachable over IMAP with TLS (port 993; plain IMAP and STARTTLS aren't
+supported). `logr serve` and `logr daemon` poll it every 5 minutes; `logr
+ingest-mail` does one poll by hand. Set all four of the domain, host, user and
+password, or none: a partial or wrong value stops `logr serve` at start with a
+message naming the variable (the password is never shown).
+
+| Variable | What it does |
+|---|---|
+| `LOGR_INGEST_DOMAIN` | The domain of users' addresses, e.g. `in.logr.example.org`. Give it MX records pointing at your mail host, and make sure that host checks SPF/DKIM/DMARC and adds an `Authentication-Results` header: Logr drops mail whose topmost header says `dmarc=fail`. |
+| `LOGR_INGEST_LOCAL_PART` | The part before the `+` (default `ingest`). |
+| `LOGR_INGEST_IMAP_HOST` / `LOGR_INGEST_IMAP_PORT` | The IMAP server (port default `993`, TLS, certificate checked). |
+| `LOGR_INGEST_IMAP_USER` / `LOGR_INGEST_IMAP_PASSWORD` | The mailbox's login. Secret: never logged. Use an app password. |
+| `LOGR_INGEST_IMAP_FOLDER` | The folder read (default `INBOX`). Only unread mail is looked at. |
+| `LOGR_INGEST_IMAP_DONE_FOLDER` | Optional: move read mail here instead of deleting it. The privacy page says forwarded mail is deleted once read: if you set this, empty the folder regularly and change that sentence. |
+
+Logr reads a message only if it is from one of the addressee's confirmed email
+addresses, so users must confirm an address under Notifications first. Mail it
+won't read (unknown address, another sender, over 1 MB) is deleted unread.
+
 ### Logs and error reporting
 
 | Variable | What it does |

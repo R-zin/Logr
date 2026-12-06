@@ -1042,6 +1042,8 @@ export interface IngestSaved {
 export const ingestApi = {
   /** Exactly one of text or url. 403 without a confirmed email; 429/503 at the daily cap or budget. */
   read: (body: { text?: string; url?: string; tz?: string }) => request<IngestDraft>("POST", "/ingest", { body }),
+  /** One of your drafts (the link in a notice or from the browser extension opens it). */
+  get: (id: number) => request<IngestDraft>("GET", `/ingest/drafts/${id}`),
   drafts: (status?: DraftStatus) => request<{ drafts: IngestDraft[] }>("GET", "/ingest/drafts", { query: { status } }),
   /** The confirmation: saved as a hackathon added by hand. `workspaceId` with `track`: on that board. */
   save: (
@@ -1091,4 +1093,44 @@ export interface LLMStatus {
 
 export const llmAdminApi = {
   status: () => request<LLMStatus>("GET", "/admin/llm"),
+};
+
+// --- personal access tokens and the forwarding address (Phase 10.2) -----------
+
+export interface ApiToken {
+  id: number;
+  name: string;
+  /** Its first characters, to tell your tokens apart. */
+  prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  expired: boolean;
+}
+
+export interface ApiTokenCreated {
+  /** Shown once: the server keeps only its hash. */
+  token: string;
+  api_token: ApiToken;
+}
+
+export interface Mailbox {
+  /** This server reads forwarded email. */
+  available: boolean;
+  /** null: turned off */
+  address: string | null;
+  created_at: string | null;
+  /** Mail to the address must come from one of these (your confirmed addresses). */
+  senders: string[];
+}
+
+export const inputsApi = {
+  tokens: () => request<{ tokens: ApiToken[] }>("GET", "/tokens"),
+  createToken: (name: string, expires_days: number | null) =>
+    request<ApiTokenCreated>("POST", "/tokens", { body: { name, expires_days } }),
+  revokeToken: (id: number) => request<void>("DELETE", `/tokens/${id}`),
+  mailbox: () => request<Mailbox>("GET", "/mailbox"),
+  mailboxOn: () => request<Mailbox>("POST", "/mailbox"),
+  mailboxRotate: () => request<Mailbox>("POST", "/mailbox/rotate"),
+  mailboxOff: () => request<void>("DELETE", "/mailbox"),
 };

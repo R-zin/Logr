@@ -21,6 +21,9 @@ Rules:
   pass ``default_rounds_fn``), a third job reads the rounds of tracked
   Hack2skill events (``logr.rounds``) every ``rounds_every``; it does nothing
   while the LLM extractor isn't set up.
+- Phase 10.2: where forwarded email and the extractor are set up, an
+  ``ingest-mail`` job reads the mailbox every ``DEFAULT_INGEST_MAIL_EVERY``;
+  one that made drafts makes the notify job due at once, so their notices go out.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ DEFAULT_NOTIFY_EVERY = timedelta(minutes=15)
 DEFAULT_INITIAL_SYNC_DELAY = timedelta(minutes=1)
 DEFAULT_ROUNDS_EVERY = timedelta(hours=1)  # each listing is read weekly; a run reads at most a few pages
 DEFAULT_INITIAL_ROUNDS_DELAY = timedelta(minutes=5)
+DEFAULT_INGEST_MAIL_EVERY = timedelta(minutes=5)  # Phase 10.2: the forwarding mailbox
 MAX_WAIT_SECONDS = 60.0  # the loop re-checks at least this often (clock jumps, suspend)
 
 JobFn = Callable[[datetime], object]
@@ -196,6 +200,37 @@ def default_rounds_fn(db_path: str | Path) -> JobFn:
     return run_rounds
 
 
+def default_ingest_mail_fn(db_path: str | Path) -> JobFn | None:
+    """Phase 10.2: read the forwarding mailbox; None (no job) unless forwarded
+    email (``LOGR_INGEST_*``) and the extractor (``LOGR_LLM_*``) are both set up.
+    Returns how many notices it queued, so the scheduler sends them at once."""
+    from logr import extract, llmconfig, mailingest
+
+    config = mailingest.MailConfig.from_env()
+    if config is None or not extract.available(llmconfig.load()):
+        return None
+
+    def run_ingest_mail(now: datetime) -> int:
+        from logr import notify
+        from logr.store import Store
+
+        store = Store(db_path)
+        try:
+            try:
+                extractor = extract.get_extractor(store.db)
+            except extract.ExtractorUnavailable as exc:
+                log.info("forwarded email not read: %s", exc)
+                return 0
+            rep = mailingest.poll(store.db, config, extractor, notify.NotifierConfig.from_env(), now=now)
+        finally:
+            store.close()
+        if rep.seen:
+            log.info("forwarded email: %s", rep)
+        return rep.drafts + rep.unreadable
+
+    return run_ingest_mail
+
+
 # --- persisted state ----------------------------------------------------------
 
 
@@ -263,6 +298,8 @@ class Scheduler:
         state: SchedulerState | None = None,
         rounds_fn: JobFn | None = None,
         rounds_every: timedelta = DEFAULT_ROUNDS_EVERY,
+        ingest_mail_fn: JobFn | None = None,
+        ingest_mail_every: timedelta = DEFAULT_INGEST_MAIL_EVERY,
     ) -> None:
         if sync_every <= timedelta(0) or notify_every <= timedelta(0):
             raise ValueError("intervals must be positive")
@@ -281,6 +318,9 @@ class Scheduler:
         ]
         if rounds_fn is not None:  # Phase 10.3
             self.jobs.append(Job("rounds", rounds_every, rounds_fn, initial_delay=DEFAULT_INITIAL_ROUNDS_DELAY))
+        mail_fn = ingest_mail_fn or default_ingest_mail_fn(db_path)  # Phase 10.2: only where it's set up
+        if mail_fn is not None:
+            self.jobs.append(Job("ingest-mail", ingest_mail_every, mail_fn))
         self._thread: threading.Thread | None = None
         self._init_lock = threading.Lock()
 
@@ -331,7 +371,7 @@ class Scheduler:
                     log.exception("scheduled job %r failed", job.name)
                     continue
                 job.last_ok = now
-                if job.name == "sync" and isinstance(result, int) and result > 0:
+                if job.name in ("sync", "ingest-mail") and isinstance(result, int) and result > 0:
                     self._notify_now(now)
                 try:
                     self.state.set_last_run(job.name, now)
@@ -379,3 +419,4 @@ class Scheduler:
     @property
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+

@@ -24,10 +24,12 @@ from . import account, admin, feeds, hackathons, health, llm_admin, searches, se
 from . import controls as controls_routes
 from . import discovery as discovery_routes
 from . import ingest as ingest_routes
+from . import mailbox as mailbox_routes  # Phase 10.2 (c)
 from . import manual as manual_routes
 from . import portfolio as portfolio_routes
 from . import stats as stats_routes
 from . import suggestions as suggestion_routes
+from . import tokens as token_routes  # Phase 10.2 (c)
 from . import workspaces as workspace_routes
 from .bodylimit import BodyLimit
 from .deps import csrf
@@ -100,6 +102,9 @@ def create_app(
     app.include_router(llm_admin.router)  # Phase 10.1: GET /api/admin/llm
     workspace_routes.install(app)  # Phase 9.2: shared workspaces, invites, and their 404/403/409
     app.include_router(ingest_routes.router)  # Phase 10.1-10.2: drafts read from text or a link
+    # Phase 10.2 (c): personal access tokens and the forwarding address
+    app.include_router(token_routes.router)
+    app.include_router(mailbox_routes.router)
 
     if static_dir is not None and Path(static_dir).is_dir():
         app.router.routes.append(_StaticMount("/", app=security.DashboardFiles(directory=static_dir),

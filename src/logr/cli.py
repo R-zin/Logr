@@ -39,6 +39,7 @@ from pydantic import ValidationError
 from logr import (
     accounts,
     alerts,
+    apitokens,
     discovery,
     error_reporting,
     extract,
@@ -50,6 +51,7 @@ from logr import (
     llmconfig,
     locks,
     logging_config,
+    mailingest,
     manual,
     migrations,
     notify,
@@ -695,6 +697,7 @@ def _check_log_format() -> None:
         limits.workspaces_per_user()  # LOGR_WORKSPACES_PER_USER (Phase 9.2)
         limits.workspace_members()  # LOGR_WORKSPACE_MEMBERS
         llmconfig.load()  # LOGR_LLM_* (Phase 10): the message never holds the API key
+        mailingest.MailConfig.from_env()  # LOGR_INGEST_* (Phase 10.2): never shows the IMAP password
     except ValueError as exc:
         raise CliError(str(exc), 2) from None
 
@@ -979,6 +982,67 @@ def cmd_users_disable(args: argparse.Namespace, ctx: Ctx) -> int:
         return 1
     print(f"Disabled {args.user_id} and ended all their sessions." if args.disable else f"Enabled {args.user_id}.")
     return 0
+
+
+# --- Phase 10.2 (c): personal access tokens and forwarded email ---------------------
+
+
+def cmd_tokens_create(args: argparse.Namespace, ctx: Ctx) -> int:
+    info, token = apitokens.create(ctx.store.db, args.user, args.name, days=args.days)
+    until = f"until {_day(info.expires_at)} UTC" if info.expires_at else "until you revoke it"
+    print(f"Access token #{info.id} \"{info.name}\" for {args.user}, {until}:")
+    print(f"  {token}")
+    print("The token is shown only now: paste it into the Logr extension's options (or your script).",
+          file=sys.stderr)
+    return 0
+
+
+def cmd_tokens_ls(args: argparse.Namespace, ctx: Ctx) -> int:
+    rows = apitokens.tokens_of(ctx.store.db, args.user)
+    if not rows:
+        print(f"No access tokens for {args.user}. Make one with `logr tokens create NAME`.")
+        return 0
+    now = accounts.utcnow()
+    for t in rows:
+        state = "expired" if t.expired(now) else (f"expires {_day(t.expires_at)}" if t.expires_at else "no expiry")
+        print(f"  #{t.id:<4} {t.prefix}…  {t.name:<24.24} made {_day(t.created_at)}, "
+              f"last used {_day(t.last_used_at)}, {state}")
+    return 0
+
+
+def cmd_tokens_revoke(args: argparse.Namespace, ctx: Ctx) -> int:
+    if not apitokens.revoke(ctx.store.db, args.user, args.id):
+        raise CliError(f"no access token #{args.id} for {args.user} (or it's revoked already)")
+    print(f"Revoked access token #{args.id}: it stopped working.")
+    return 0
+
+
+def cmd_ingest_mail(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Read the forwarding mailbox once (the scheduler does it every few minutes)."""
+    try:
+        config = mailingest.MailConfig.from_env()
+    except ValueError as exc:
+        raise CliError(str(exc), 2) from None
+    if config is None:
+        raise CliError("forwarded email isn't set up: set LOGR_INGEST_DOMAIN and LOGR_INGEST_IMAP_HOST, "
+                       "LOGR_INGEST_IMAP_USER and LOGR_INGEST_IMAP_PASSWORD (docs/DEPLOY.md)", 2)
+    notifier = _notifier_config()
+    try:
+        extractor = extract.get_extractor(ctx.store.db)
+    except extract.ExtractorUnavailable as exc:
+        raise CliError(f"reading forwarded email needs the extractor (LOGR_LLM_*): {exc}", 2) from None
+    try:
+        rep = mailingest.poll(ctx.store.db, config, extractor, notifier)
+    except (OSError, mailingest.imaplib.IMAP4.error) as exc:
+        raise CliError(f"couldn't read the mailbox on {config.imap_host}: {str(exc)[:200]}") from None
+    if rep.busy:
+        print("Another poll is reading the mailbox; it reads what has arrived.")
+        return 0
+    print(f"Read {rep.seen} message(s): {rep.drafts} draft(s), {rep.duplicates} already read, "
+          f"{rep.unknown_address} to no address that's on, {rep.wrong_sender} not from a confirmed address, "
+          f"{rep.too_big} too big, {rep.unreadable} that couldn't be read (their users were told), "
+          f"{rep.failed} failed (marked read and left in the mailbox).")
+    return 1 if rep.failed else 0
 
 
 def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
@@ -2195,6 +2259,23 @@ def build_parser() -> argparse.ArgumentParser:
     fu.add_argument("--rotate", action="store_true", help="replace the secret token; the old URL stops working")
     fu.add_argument("--base", metavar="URL", help="server URL (default $LOGR_BASE_URL, then http://127.0.0.1:8000)")
     fu.set_defaults(fn=cmd_feed_url)
+
+    # Phase 10.2 (c): personal access tokens (the browser extension's) and forwarded email
+    tk = sub.add_parser("tokens", help="personal access tokens for the browser extension: create, ls, revoke")
+    tks = tk.add_subparsers(dest="tokens_cmd", required=True)
+    tkc = tks.add_parser("create", help="make a token (shown once)")
+    tkc.add_argument("name", help="what it's for, e.g. \"Firefox on my laptop\"")
+    tkc.add_argument("--days", type=_positive_int, default=None, metavar="N",
+                     help=f"stop working after N days (at most {apitokens.MAX_DAYS}; default: until revoked)")
+    tkl = tks.add_parser("ls", help="list tokens (never the tokens themselves)")
+    tkr = tks.add_parser("revoke", help="stop a token at once")
+    tkr.add_argument("id", type=int)
+    for p_, fn in ((tkc, cmd_tokens_create), (tkl, cmd_tokens_ls), (tkr, cmd_tokens_revoke)):
+        p_.add_argument("--user", default=LOCAL_USER, metavar="ID", help="whose (default: local; e.g. github:123)")
+        p_.set_defaults(fn=fn)
+
+    im_ = sub.add_parser("ingest-mail", help="read the forwarding mailbox once: forwarded emails become drafts")
+    im_.set_defaults(fn=cmd_ingest_mail)
 
     # tracking
     tr = sub.add_parser("track", help="start tracking a hackathon")

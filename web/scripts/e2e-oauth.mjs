@@ -726,6 +726,26 @@ expect(/My hackathons/.test(await main(ada)), "her dashboard falls back to her o
   const linked = await wsFetch(p10, "POST", "/api/ingest", { url: "https://www.linkedin.com/posts/club_pasted-hack" });
   expect(linked.status === 400 && linked.body?.paste_instead === true && /LinkedIn/.test(linked.body?.detail || ""),
     "10.2: a LinkedIn link asks for the text instead");
+  // 10.2: what the browser extension does: a token, a POST with Bearer and no cookie, then the review link it opens
+  const made = await wsFetch(p10, "POST", "/api/tokens", { name: "e2e extension" });
+  expect(made.status === 201 && /^logr_pat_/.test(made.body?.token || ""), "10.2: Ada makes an access token");
+  const sent = await fetch(B + "/api/ingest", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${made.body.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Pasted Hack 2027 (from the extension), a thousand dollars in prizes.", source_kind: "extension", source_url: "https://pasted.example.org/news" }),
+  });
+  const extDraft = await sent.json();
+  expect(sent.status === 201 && extDraft.source_kind === "extension" && extDraft.id > 0, "10.2: the extension's request makes an extension draft");
+  await p10.goto(B + `/add/?draft=${extDraft.id}`);
+  await p10.getByRole("heading", { name: "Check what Logr read" }).waitFor()
+    .then(() => ok("10.2: the review link /add/?draft=ID opens that draft"), () => fail("10.2: the review link /add/?draft=ID opens that draft"));
+  await p10.getByTestId("draft-review").getByRole("button", { name: "Save for me" }).waitFor()
+    .then(() => ok("10.2: and it can be saved from there"), () => fail("10.2: and it can be saved from there"));
+  await p10.goto(B + "/add/?draft=999999");
+  await until(p10, /no such draft of yours/);
+  ok("10.2: a link to a draft that isn't there says so");
+  // the browser logs that expected 404 as a console error: take that one out of the list of problems
+  for (let i = problems.length - 1; i >= 0; i--) if (/^ada: console: .*404 \(Not Found\)/.test(problems[i])) problems.splice(i, 1);
   // (the admin's first browser, still signed in: one more sign-in would meet the sign-in rate limit)
   const refused = await wsFetch(admin, "POST", "/api/ingest", { text: announcement });
   expect(refused.status === 403 && /confirm an email address/.test(refused.body?.detail || ""), "10.1: without a confirmed email, extraction is refused");
@@ -755,6 +775,38 @@ expect(/My hackathons/.test(await main(ada)), "her dashboard falls back to her o
   expect(/Sorted by deadline: sign in/.test(await main(anon)), "for you: signed out, the deadline order with a note");
   await anon.context().close();
   await fy.context().close();
+}
+
+// --- Phase 10.2 (c): an access token made and revoked in Settings ---------------
+// (a fresh admin session: Ada's account was disabled above)
+{
+  const ada = await as("admin", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
+  await ada.goto(B + "/?no_prefs=1");
+  await signIn(ada);
+  const myId = (await getJson(ada, "/api/me")).user?.id;
+  await ada.goto(B + "/settings/");
+  await until(ada, /Access tokens/);
+  await ada.getByLabel("Token name").fill("E2E laptop");
+  await ada.getByRole("button", { name: "Create token" }).click();
+  const tokenBox = ada.getByLabel(/Your new token/);
+  await tokenBox.waitFor({ timeout: 10_000 });
+  const token = await tokenBox.inputValue();
+  expect(/^logr_pat_[\w-]{20,}$/.test(token), "tokens: Settings shows the new token once");
+  expect(/E2E laptop/.test(await main(ada)) && /never used/.test(await main(ada)), "tokens: it is listed, never used");
+  const bearer = (path, init = {}) =>
+    fetch(B + path, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init.headers || {}) } });
+  const who = await bearer("/api/me");
+  expect(who.status === 200 && (await who.json()).user?.id === myId && !!myId, "tokens: GET /api/me with the token is its owner");
+  expect((await bearer("/api/tracked")).status === 403, "tokens: the token can't read the tracked list (403)");
+  expect((await bearer("/api/prefs/tz", { method: "PUT", body: JSON.stringify({ value: "UTC" }) })).status === 403,
+    "tokens: nor change a setting, with no CSRF header needed to be refused");
+  await ada.getByRole("button", { name: "Done" }).click();
+  await ada.getByRole("button", { name: "Revoke" }).first().click();
+  await until(ada, /No tokens yet/);
+  expect(!/E2E laptop/.test(await main(ada)), "tokens: revoked in Settings, it is no longer listed");
+  expect((await bearer("/api/me")).status === 401, "tokens: the revoked token gets 401");
+  expect(!/Forward emails to Logr/.test(await main(ada)), "tokens: no forwarding section on a server that doesn't read email");
+  await ada.context().close();
 }
 
 await browser.close();
