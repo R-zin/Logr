@@ -1,4 +1,4 @@
-// node --test extension/  (no browser; chrome.* is faked)
+// node --test extension/test/extension.test.mjs  (no browser; chrome.* is faked)
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";

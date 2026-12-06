@@ -36,4 +36,4 @@ options page, or remove the extension.
 
 ## Tests
 
-`node --test extension/` from the repository root (no browser; `chrome.*` is faked).
+`node --test extension/test/extension.test.mjs` from the repository root (no browser; `chrome.*` is faked).
