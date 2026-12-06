@@ -46,8 +46,8 @@ def list_tracked(request: Request, view: UserViewDep,
 def track(body: TrackIn, view: UserViewDep, response: Response) -> TrackedOut:
     h = view.store.get(body.uid)
     existing = view.tracker.get(body.uid)
-    if h is None or (existing is None and not view.store.is_enabled(h.source)):
-        raise not_found(f"no hackathon {body.uid!r}")  # a source turned off (LOGR_SOURCES) is unlisted
+    if h is None or not view.visible(h):  # someone else's, or a source turned off that you don't track
+        raise not_found(f"no hackathon {body.uid!r}")
     if existing is not None:
         response.status_code = 200
         return view.tracked_out(existing)

@@ -192,7 +192,7 @@ def tracked_events(store: Store, user_id: str, now: datetime,
     events: list[IcsEvent] = []
     used: set[str] = set()
     for t in tracked:
-        h = best.get(t.uid) or store.get(t.uid)
+        h = best.get(t.uid) or store.get_for(t.uid, user_id)
         title = h.title if h else t.uid
         url = h.url if h else None
         base = _uid_part(t.uid)

@@ -9,11 +9,11 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 
-from logr import auth, catalog
+from logr import auth, catalog, discovery
 from logr.auth import User
 from logr.catalog import Listings, ListingsCache
 from logr.dedupe import Listing
-from logr.models import Deadline, Hackathon, Source, utcnow
+from logr.models import Deadline, Hackathon, Source, owner_key, utcnow
 from logr.searches import Preferences, SavedSearches, prize_usd
 from logr.sources import images_allowed
 from logr.store import Store
@@ -96,20 +96,22 @@ class View:
         assert self.user is not None
         return self.user.id
 
+    # migrate=False: ``get_store``'s Store has just migrated this connection
+
     @cached_property
     def tracker(self) -> Tracker:
         assert self.user is not None
-        return Tracker(self.store.db, self.user.id)
+        return Tracker(self.store.db, self.user.id, migrate=False)
 
     @cached_property
     def searches(self) -> SavedSearches:
         assert self.user is not None
-        return SavedSearches(self.store.db, self.user.id)
+        return SavedSearches(self.store.db, self.user.id, migrate=False)
 
     @cached_property
     def prefs(self) -> Preferences:
         assert self.user is not None
-        return Preferences(self.store.db, self.user.id)
+        return Preferences(self.store.db, self.user.id, migrate=False)
 
     @cached_property
     def tracked_map(self) -> dict[str, Tracked]:
@@ -148,24 +150,95 @@ class View:
         lst = self.group_of(uid)
         if lst is not None:
             return next((h for h in lst.all if h.uid == uid), None)
-        return self._turned_off(uid)
+        return self._outside_cache(uid)
 
     def best(self, uid: str) -> Hackathon | None:
         """Record to take deadlines from: the merged primary (see ``cli.Ctx.best``)."""
         lst = self.group_of(uid)
-        return lst.primary if lst is not None else self._turned_off(uid)
+        return lst.primary if lst is not None else self._outside_cache(uid)
 
-    def _turned_off(self, uid: str) -> Hackathon | None:
-        """A listing of a source LOGR_SOURCES turned off isn't in the (public)
-        cached set, but a user who tracks it still sees it: read it by itself,
-        once per request. A uid of an enabled source that isn't in the set isn't
-        in the database, so that costs no query."""
-        if self.store.is_enabled(uid.split(":", 1)[0]):
+    def visible(self, h: Hackathon) -> bool:
+        """THE rule for showing one listing by uid: one added by hand only to its
+        owner; one of a source LOGR_SOURCES turned off only to users who track
+        it; any other to everyone."""
+        if h.owner is not None:
+            return self.user is not None and h.owner == owner_key(self.user.id)
+        return self.store.is_enabled(h.source) or self.tracked_of([h]) is not None
+
+    @cached_property
+    def _own_rows(self) -> list[tuple[Hackathon, str]]:
+        """The listings this user added by hand, with when (one query, when needed)."""
+        if self.user is None:
+            return []
+        return self.store.owned_with_first_seen(owner_key(self.user.id), include_delisted=True)
+
+    @cached_property
+    def own_listings(self) -> dict[str, Hackathon]:
+        """The listings this user added by hand, by uid."""
+        return {h.uid: h for h, _ in self._own_rows}
+
+    @cached_property
+    def own_first_seen(self) -> dict[str, str]:
+        """uid -> when each of them was added, for "newest" and "new since"
+        (the cached ``Listings.first_seen`` holds public listings only)."""
+        return {h.uid: seen for h, seen in self._own_rows}
+
+    # Phase 8.4: the signed-in user's own listings join their lists, each by itself
+    def owns(self, h: Hackathon) -> bool:
+        return h.owner is not None and self.user is not None and h.owner == owner_key(self.user.id)
+
+    def own_groups(self) -> list[Listing]:
+        """The user's listings added by hand, each its own group: never merged
+        with a public twin, so the shared cached groups stay the same for all."""
+        return [Listing(h) for h in self.own_listings.values()]
+
+    def _outside_cache(self, uid: str) -> Hackathon | None:
+        """Listings the (public) cached set leaves out but this user may still
+        see: the ones they added by hand, and ones of a source LOGR_SOURCES
+        turned off that they track, read by itself once per request. A uid of an
+        enabled source that isn't in the set isn't in the database, so that
+        costs no query."""
+        src = uid.split(":", 1)[0]
+        if src == Source.MANUAL.value:
+            return self.own_listings.get(uid)
+        if self.store.is_enabled(src):
             return None
         memo: dict[str, Hackathon | None] = self.__dict__.setdefault("_off_records", {})
         if uid not in memo:
             memo[uid] = self.store.get(uid)
         return memo[uid]
+
+    # --- discovery (Phase 8.2-8.3): per user, applied on top of the shared listings ---
+
+    @cached_property
+    def pref_values(self) -> dict[str, str]:
+        """The user's preferences, read once per request: default search,
+        profile and last visit all come from here. Empty when signed out."""
+        return self.prefs.all() if self.user is not None else {}
+
+    @cached_property
+    def profile(self) -> discovery.Profile:
+        return discovery.Profile.from_prefs(self.pref_values)
+
+    @cached_property
+    def not_interested(self) -> discovery.NotInterested:
+        assert self.user is not None
+        return discovery.NotInterested(self.store.db, self.user.id, migrate=False)
+
+    @cached_property
+    def hidden(self) -> frozenset[str]:
+        """uids this user marked "not interested" (one query, when asked)."""
+        return self.not_interested.uids() if self.user is not None else frozenset()
+
+    def eligibility_warnings(self, h: Hackathon) -> list[str]:
+        """``discovery.eligibility_warnings`` for this user. The profile is read
+        only for a listing whose rules depend on it, so a page without any
+        (and the tracked list's statement budget) costs nothing extra."""
+        e = h.eligibility
+        if e is None:
+            return []
+        asks = e.students_only or e.levels or e.min_age is not None or e.max_age is not None or e.countries
+        return discovery.eligibility_warnings(e, self.profile if asks else discovery.Profile())
 
     # --- shapes ---
 
@@ -182,6 +255,12 @@ class View:
             submission_deadline=h.submission_deadline, starts_at=h.starts_at, ends_at=h.ends_at,
             approx_fields=list(h.approx_fields), next_deadline=deadline_out(h.next_deadline(self.now)),
             tracked_status=t.status if t else None,
+            owned=self.owns(h),
+            kind=h.kind.value if h.kind else None, eligibility=h.eligibility, entry_fee=h.entry_fee,
+            is_free=h.is_free, place=h.place, event_tz=h.event_tz, prizes=list(h.prizes),
+            application_required=h.application_required, links=h.links, winners_announced=h.winners_announced,
+            suggested_by=h.suggested_by,
+            eligibility_warnings=self.eligibility_warnings(h),
         )
 
     def others_of(self, h: Hackathon) -> list[Hackathon]:

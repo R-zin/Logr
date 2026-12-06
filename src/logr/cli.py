@@ -1,7 +1,11 @@
 """Command-line interface.
 
-Discovery: ``logr sync``, ``logr list``, ``logr show``, ``logr status`` (sync status).
+Discovery: ``logr sync``, ``logr list``, ``logr show``, ``logr status`` (sync status),
+``logr not-interested`` (hide a listing; ``--undo``). ``logr list`` filters on
+kind, country, who it's open to and entry fee, sorts five ways, and with
+``--mark-seen`` / ``--new`` tracks what's new since you last looked.
 Tracking: ``logr track/untrack/mark/mine/note/repo/team/todo``.
+Hackathons added by hand: ``logr add``, ``logr edit``, ``logr remove``.
 Saved searches and preferences: ``logr search ...``, ``logr prefs ...``.
 Reminders and calendar: ``logr notify``, ``logr daemon``, ``logr ics``, ``logr feed-url``.
 """
@@ -18,6 +22,7 @@ import signal
 import sqlite3
 import sys
 import threading
+from collections import ChainMap
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta, tzinfo
 from functools import cached_property
@@ -25,12 +30,36 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logr import accounts, error_reporting, ics, limits, locks, logging_config, migrations, notify, retention, userdata
+from pydantic import ValidationError
+
+from logr import (
+    accounts,
+    discovery,
+    error_reporting,
+    ics,
+    limits,
+    locks,
+    logging_config,
+    manual,
+    migrations,
+    notify,
+    retention,
+    userdata,
+)
 from logr.dedupe import Listing, group
-from logr.models import Hackathon, Mode, Source, to_utc, utcnow
+from logr.models import Hackathon, Kind, Links, Mode, Prize, Source, in_zone, owner_key, to_utc, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
-from logr.searches import LOCAL_USER, PREF_KEYS, SECRET_PREF_KEYS, Filter, Preferences, SavedSearches
-from logr.sources import CONNECTORS
+from logr.searches import (
+    LOCAL_USER,
+    OPEN_TO,
+    PREF_KEYS,
+    SECRET_PREF_KEYS,
+    Filter,
+    Preferences,
+    SavedSearches,
+    norm_country,
+)
+from logr.sources import CONNECTORS, DEFAULT_OFF
 from logr.sources.luma import resolve_place
 from logr.store import Store, enabled_sources
 from logr.sync import SyncOptions, sync
@@ -54,7 +83,7 @@ def _tz(name: str | None) -> tzinfo | None:
 def _fmt_dt(dt: datetime | None, tz: tzinfo | None, approx: bool = False) -> str:
     if dt is None:
         return "—"
-    s = dt.astimezone(tz).strftime("%d %b %Y %H:%M")
+    s = in_zone(dt, tz).strftime("%d %b %Y %H:%M")
     return f"~{s}" if approx else s
 
 
@@ -71,11 +100,13 @@ def _clip(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 3] + "..."
 
 
-def _sort_key(h: Hackathon, now: datetime) -> tuple[int, datetime]:
+def _sort_key(h: Hackathon, now: datetime) -> tuple[int, datetime, str]:
+    """Soonest deadline first; ties by uid, so the order never depends on the
+    order rows came out of the database (pages don't shuffle)."""
     nd = h.next_deadline(now)
     if nd:
-        return (0, nd.at)
-    return (1, h.starts_at or h.ends_at or datetime.max.replace(tzinfo=now.tzinfo))
+        return (0, nd.at, h.uid)
+    return (1, h.starts_at or h.ends_at or datetime.max.replace(tzinfo=now.tzinfo), h.uid)
 
 
 def select(
@@ -139,7 +170,12 @@ class Ctx:
     def best(self, uid: str) -> Hackathon | None:
         """The record to take deadlines from for ``uid``: if you tracked the Luma
         copy of a hackathon also on Devfolio, Devfolio's exact dates win."""
-        return self._best_by_uid.get(uid) or self.store.get(uid)
+        return self._best_by_uid.get(uid) or self.listing(uid)
+
+    def listing(self, uid: str) -> Hackathon | None:
+        """A listing by uid as the local user may see it: never one someone
+        else added by hand (``Store.get_for``)."""
+        return self.store.get_for(uid, LOCAL_USER)
 
     @cached_property
     def tracker(self) -> Tracker:
@@ -179,7 +215,7 @@ class Ctx:
         return t
 
 
-def _parse_due(text: str, tz: tzinfo | None) -> datetime:
+def _parse_due(text: str, tz: tzinfo | None, flag: str = "--due") -> datetime:
     """``YYYY-MM-DD`` (23:59 that day) or ``YYYY-MM-DD HH:MM``, in ``tz``
     (None = system local), returned as UTC."""
     text = text.strip()
@@ -192,10 +228,10 @@ def _parse_due(text: str, tz: tzinfo | None) -> datetime:
             dt = dt.replace(hour=23, minute=59)
         try:
             local = dt.replace(tzinfo=tz) if tz is not None else dt.astimezone()
-            return to_utc(local, f"--due {text!r}")
+            return to_utc(local, f"{flag} {text!r}")
         except (OverflowError, ValueError):  # dt.astimezone() can overflow near year 1 too
-            raise CliError(f"--due {text!r} is out of range", 2) from None
-    raise CliError(f"bad --due {text!r}; use YYYY-MM-DD or 'YYYY-MM-DD HH:MM'", 2)
+            raise CliError(f"{flag} {text!r} is out of range", 2) from None
+    raise CliError(f"bad {flag} {text!r}; use YYYY-MM-DD or 'YYYY-MM-DD HH:MM'", 2)
 
 
 def _norm_name(name: str) -> str:
@@ -213,6 +249,9 @@ def _only_enabled(sources: list[Source] | None, ctx: Ctx, verb: str) -> list[Sou
     left = [s for s in wanted if ctx.store.is_enabled(s)]
     if off and sources:
         msg = f"{', '.join(off)} {'is' if len(off) == 1 else 'are'} turned off (LOGR_SOURCES)"
+        if any(Source(s) in DEFAULT_OFF for s in off):  # nobody turned these off: they start off
+            msg += ("; sources awaiting their owners' permission stay off until LOGR_SOURCES names them "
+                    "(see docs/SOURCES.md)")
         if not left:
             raise CliError(f"{msg}; not {verb}", 2)
         print(f"note: {msg}; skipped", file=sys.stderr)
@@ -255,6 +294,8 @@ def cmd_sync(args: argparse.Namespace, ctx: Ctx) -> int:
             extra += f" · {r.enriched} detail pages" + (f" ({r.enrich_errors} failed)" if r.enrich_errors else "")
         if r.delisted:
             extra += f" · {r.delisted} delisted"
+        if r.skipped:
+            extra += f" · {r.skipped} unreadable (skipped)"
         print(f"  ✓ {r.source:<11} {r.fetched:>4} fetched · {res.created} new · {res.updated} updated{extra}")
         for uid, f, old, new in res.date_changes:
             print(f"      ↳ {uid}: {f} {old or '—'} → {new or '—'}")
@@ -262,6 +303,10 @@ def cmd_sync(args: argparse.Namespace, ctx: Ctx) -> int:
 
 
 def _filter_from_args(args: argparse.Namespace) -> Filter:
+    try:
+        country = norm_country(args.country) if args.country else None
+    except ValueError as exc:
+        raise CliError(str(exc), 2) from None
     return Filter(
         sources=[Source(s) for s in args.source] if args.source else None,
         modes=[Mode(m) for m in args.mode] if args.mode else None,
@@ -272,6 +317,11 @@ def _filter_from_args(args: argparse.Namespace) -> Filter:
         region=args.region or None,
         min_prize_usd=args.min_prize,
         team_size=args.team_size,
+        free=args.free,
+        kinds=[Kind(k) for k in args.kind] if args.kind else None,
+        country=country,
+        open_to=args.open_to,
+        include_invite_only=args.include_invite_only,
     )
 
 
@@ -299,12 +349,34 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
         f = base.merged(f)
     rows = select(ctx.store.all(f.sources, include_delisted=f.include_closed), now=now,
                   merge=not args.no_merge, filter=f)
+    # Phase 8.4: plus the ones you added by hand, each by itself
+    own = ctx.store.owned_with_first_seen(owner_key(LOCAL_USER))
+    rows += select_listings([Listing(h) for h, _ in own], now=now, filter=f)
+    rows.sort(key=lambda lst: _sort_key(lst.primary, now))
+    # Phase 8.2-8.3: hidden listings, the order, new since the last visit, the profile
+    prefs = ctx.prefs.all()
+    if not args.include_hidden:
+        rows = discovery.without_hidden(rows, discovery.NotInterested(ctx.store.db).uids())
+    first_seen = ChainMap({h.uid: seen for h, seen in own}, ctx.store.first_seen())  # your own count too
+    rows = discovery.sort_listings(rows, args.sort, now, first_seen)
+    since = discovery.last_visit(prefs)
+    new = {id(lst) for lst in rows if discovery.is_new(lst, first_seen, since)}
+    if args.new:
+        rows = [lst for lst in rows if id(lst) in new]
+    profile = discovery.Profile.from_prefs(prefs)
+
+    def warnings_of(lst: Listing) -> list[str]:
+        return discovery.eligibility_warnings(lst.primary.eligibility, profile)
+
     if args.limit:
         rows = rows[: args.limit]
     tracked = ctx.tracked_map()
 
     def tracked_of(lst: Listing) -> Tracked | None:
         return next((tracked[h.uid] for h in lst.all if h.uid in tracked), None)
+
+    if args.mark_seen:  # after reading the last visit above, so this listing still shows what was new
+        discovery.mark_seen(ctx.prefs, now)
 
     if args.format == "json":
         out = []
@@ -317,6 +389,8 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
                 "next_deadline": nd._asdict() | {"at": nd.at.isoformat()} if nd else None,
                 "also_listed": [{"uid": o.uid, "url": o.url} for o in lst.others],
                 "tracked_status": t.status.value if t else None,
+                "eligibility_warnings": warnings_of(lst),
+                "new": id(lst) in new,
             })
         json.dump(out, sys.stdout, indent=2)
         print()
@@ -343,25 +417,36 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
         print("No hackathons match. Run `logr sync` first, or widen the filters.")
         if using:
             print(using + (" Use --no-prefs to ignore it." if args.saved is None else ""))
+        if args.mark_seen:
+            print("Marked as seen: listings added from now on will show as new.")
         return 0
     print(f"{'NEXT DEADLINE':<22} {'IN':>8}  {'SOURCE':<16} {'MODE':<7} TITLE")
     for lst in rows:
         h = lst.primary
         nd = h.next_deadline(now)
         when, left = (_fmt_dt(nd.at, tz, nd.approximate), _fmt_delta(nd.at, now)) if nd else ("—", "")
-        title = ("★ " if tracked_of(lst) else "") + h.title
+        marks = [m for m, on in (("★", tracked_of(lst)), ("•", id(lst) in new), ("!", warnings_of(lst))) if on]
+        title = "".join(f"{m} " for m in marks) + h.title
         print(f"{when:<22} {left:>8}  {_src_label(lst):<16} {h.mode:<7} {_clip(title, 60)}")
         if args.verbose:
             kind = nd.label if nd else "no deadline published"
             print(f"{'':<50}{kind} · {h.uid} · {h.url}")
             for o in lst.others:
                 print(f"{'':<50}also on {o.source}: {o.url}")
+            if warnings_of(lst):
+                print(f"{'':<50}may not be eligible: {' · '.join(warnings_of(lst))}")
     merged = sum(len(lst.others) for lst in rows)
     note = f" ({merged} duplicate listing(s) merged)" if merged else ""
     star = " '★' = tracked." if any(tracked_of(lst) for lst in rows) else ""
+    if any(id(lst) in new for lst in rows) and since is not None:
+        star += f" '•' = new since you last looked ({_fmt_dt(since, tz)})."
+    if any(warnings_of(lst) for lst in rows):
+        star += " '!' = may not be eligible (-v says why)."
     print(f"\n{len(rows)} hackathon(s){note}. '~' = approximate.{star} Times in {ctx.tz_label}.")
     if using:
         print(using + (" Use --no-prefs to ignore it." if args.saved is None else ""))
+    if args.mark_seen:
+        print("Marked as seen: listings added from now on will show as new.")
     return 0
 
 
@@ -393,9 +478,41 @@ def _print_tracking(t: Tracked, h: Hackathon | None, ctx: Ctx) -> None:
             print(f"      {_fmt_dt(c.changed_at, tz)}  {c.old or '—'} → {c.new}{note}")
 
 
+def _prize_line(p: Prize) -> str:
+    what = f"#{p.rank}" if p.rank else (p.title or "prize")
+    parts = ([f"{p.amount:,.0f} {p.currency or ''}".strip()] if p.amount is not None else []) + [
+        x for x in (p.non_cash,) if x]
+    return f"{what}: {', '.join(parts)}" if parts else what
+
+
+def _v3_facts(h: Hackathon) -> list[tuple[str, str | None]]:
+    """Model v3 facts for ``logr show`` (Phase 8.1-8.3), each once; one the source
+    doesn't give is left out. Fees read as everywhere else (``discovery.describe_fee``)."""
+    e, links = h.eligibility, h.links or Links()
+    open_to: list[str] = []
+    if e:
+        open_to += [w for w, on in (("invite only", e.invite_only), ("students only", e.students_only)) if on]
+        open_to += [lv.value.replace("_", " ") for lv in e.levels]
+        if e.min_age or e.max_age:
+            open_to.append(f"ages {e.min_age or '?'}–{e.max_age or '?'}")
+        open_to += e.countries
+    prizes = [_prize_line(p) for p in h.prizes[:5]] + ([f"{len(h.prizes) - 5} more"] if len(h.prizes) > 5 else [])
+    return [
+        ("Kind", h.kind.value.replace("_", " ") if h.kind else None),
+        ("Entry fee", discovery.describe_fee(h.entry_fee)),
+        ("Open to", ", ".join(open_to) or None),
+        ("Eligibility", e.raw_text if e else None),
+        ("Organizer's zone", h.event_tz),
+        ("Prizes", "; ".join(prizes) or None),
+        ("Applications", "reviewed by the organizer" if h.application_required else None),
+        ("Submit at", links.submission), ("Gallery", links.gallery), ("Participants page", links.participants),
+        ("Winners", "announced" if h.winners_announced else None),
+    ]
+
+
 def cmd_show(args: argparse.Namespace, ctx: Ctx) -> int:
     store = ctx.store
-    h = store.get(args.uid)
+    h = ctx.listing(args.uid)
     t = ctx.tracker.get(args.uid)
     if h and t is None and not store.is_enabled(h.source):
         print(f"{args.uid}: {h.source} is turned off (LOGR_SOURCES), so its listings aren't shown",
@@ -424,13 +541,21 @@ def cmd_show(args: argparse.Namespace, ctx: Ctx) -> int:
         ("Registration closes", d("registration_closes_at")),
         ("Submission due", d("submission_deadline")),
         ("Starts", d("starts_at")), ("Ends", d("ends_at")),
+        *_v3_facts(h),
     ]:
         if val not in (None, "—"):
             print(f"  {label:<20} {val}")
+    # Phase 8.2-8.3: who may take part, checked against your profile
+    warnings = discovery.eligibility_warnings(h.eligibility, discovery.Profile.from_prefs(ctx.prefs.all()))
+    if warnings:
+        print(f"  {'May not be eligible':<20} {' · '.join(warnings)}")
     nd = h.next_deadline()
     if nd:
         when = _fmt_dt(nd.at, tz, nd.approximate)
-        print(f"  {'Next deadline':<20} {nd.label}, {when} (in {_fmt_delta(nd.at, utcnow())})")
+        theirs = ""  # the organizer's own clock, when it reads differently from yours
+        if h.event_tz and _fmt_dt(nd.at, ZoneInfo(h.event_tz)) != _fmt_dt(nd.at, tz):
+            theirs = f"; {_fmt_dt(nd.at, ZoneInfo(h.event_tz), nd.approximate)} organizer's time"
+        print(f"  {'Next deadline':<20} {nd.label}, {when} (in {_fmt_delta(nd.at, utcnow())}){theirs}")
     if h.rounds:
         print("  Timeline:")
         for r in h.rounds:
@@ -443,7 +568,7 @@ def cmd_show(args: argparse.Namespace, ctx: Ctx) -> int:
                 print(f"    {o.source:<11} {o.url}  ({o.uid})")
     hist = store.history(h.uid)
     if hist:
-        print("  Date changes:")
+        print("  Changes (dates, prize, mode, location, team size):")
         for r in hist:
             print(f"    {r['changed_at'][:16]}  {r['field']}: {r['old_value'] or '—'} → {r['new_value'] or '—'}")
     if t:
@@ -841,7 +966,7 @@ def _label(uid: str, h: Hackathon | None) -> str:
 
 
 def cmd_track(args: argparse.Namespace, ctx: Ctx) -> int:
-    h = ctx.store.get(args.uid)
+    h = ctx.listing(args.uid)
     existing = ctx.tracker.get(args.uid)
     if h is not None and existing is None and not ctx.store.is_enabled(h.source):
         raise CliError(f"{args.uid}: {h.source} is turned off (LOGR_SOURCES), so its listings can't be tracked")
@@ -860,7 +985,7 @@ def cmd_track(args: argparse.Namespace, ctx: Ctx) -> int:
 def cmd_untrack(args: argparse.Namespace, ctx: Ctx) -> int:
     if not ctx.tracker.untrack(args.uid):
         raise CliError(f"not tracking {args.uid}")
-    print(f"Stopped tracking {_label(args.uid, ctx.store.get(args.uid))}")
+    print(f"Stopped tracking {_label(args.uid, ctx.listing(args.uid))}")
     return 0
 
 
@@ -871,7 +996,7 @@ def cmd_mark(args: argparse.Namespace, ctx: Ctx) -> int:
         print(f"{args.uid} is already {new}")
         return 0
     ctx.tracker.set_status(args.uid, new, args.note)
-    print(f"{_label(args.uid, ctx.store.get(args.uid))}: {old} → {new}")
+    print(f"{_label(args.uid, ctx.listing(args.uid))}: {old} → {new}")
     return 0
 
 
@@ -894,7 +1019,7 @@ def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
     tz = ctx.tz
     rows = []
     for t in items:
-        h = ctx.store.get(t.uid)
+        h = ctx.listing(t.uid)
         rows.append((t, h, next_action(ctx.best(t.uid) if h else None, t, now)))
     far = datetime.max.replace(tzinfo=UTC)
     rows.sort(key=lambda r: (r[2] is None, r[2].at if r[2] else far))
@@ -966,6 +1091,78 @@ def cmd_todo(args: argparse.Namespace, ctx: Ctx) -> int:
     return 0
 
 
+# --- hackathons added by hand (Phase 8.4) -------------------------------------
+
+_DATE_FLAGS = {"opens": "registration_opens_at", "closes": "registration_closes_at", "due": "submission_deadline",
+               "starts": "starts_at", "ends": "ends_at"}
+_TEXT_FLAGS = ("title", "url", "organizer", "location", "prize")
+_CLEAR = "none"  # `logr edit UID --location none` clears a field
+
+
+def _listing_changes(args: argparse.Namespace, ctx: Ctx) -> dict[str, Any]:
+    """The fields given on the command line (``none`` clears one)."""
+    out: dict[str, Any] = {}
+    for flag in _TEXT_FLAGS:
+        v = getattr(args, flag, None)
+        if v is not None:
+            out[flag] = None if v.strip().lower() == _CLEAR and flag not in ("title", "url") else v
+    for flag, name in _DATE_FLAGS.items():
+        v = getattr(args, flag)
+        if v is not None:
+            out[name] = None if v.strip().lower() == _CLEAR else _parse_due(v, ctx.tz, f"--{flag}")
+    if args.mode is not None:
+        out["mode"] = Mode(args.mode)
+    if args.kind is not None:
+        out["kind"] = None if args.kind == _CLEAR else Kind(args.kind)
+    if args.theme is not None:
+        out["themes"] = [] if args.theme == [_CLEAR] else list(args.theme)
+    for flag, name in (("team_min", "team_size_min"), ("team_max", "team_size_max")):
+        v = getattr(args, flag)
+        if v is not None:
+            out[name] = v or None  # 0 clears it
+    return out
+
+
+def _fields(data: dict[str, Any]) -> manual.ListingFields:
+    try:
+        return manual.ListingFields.model_validate(data)
+    except ValidationError as exc:
+        problems = [(f"{'.'.join(map(str, e['loc']))}: " if e["loc"] else "") + e["msg"].removeprefix("Value error, ")
+                    for e in exc.errors()]
+        raise CliError("; ".join(problems), 2) from None
+
+
+def _own(ctx: Ctx, uid: str) -> Hackathon:
+    try:
+        return manual.get(ctx.store, LOCAL_USER, uid)
+    except manual.NotYours:
+        raise CliError(f"no hackathon {uid!r} that you added (see `logr list -v`)") from None
+
+
+def cmd_add(args: argparse.Namespace, ctx: Ctx) -> int:
+    h = manual.add(ctx.store, LOCAL_USER, _fields(_listing_changes(args, ctx)))
+    print(f"Added {h.title} ({h.uid}). Only you see it; `logr track {h.uid}` for reminders.")
+    return 0
+
+
+def cmd_edit(args: argparse.Namespace, ctx: Ctx) -> int:
+    old = _own(ctx, args.uid)
+    changes = _listing_changes(args, ctx)
+    if not changes:
+        raise CliError("nothing to change; give at least one option (see `logr edit -h`)", 2)
+    fields = _fields(manual.ListingFields.from_hackathon(old).model_dump() | changes)
+    h = manual.edit(ctx.store, LOCAL_USER, args.uid, fields)
+    print(f"Updated {h.title} ({h.uid})")
+    return 0
+
+
+def cmd_remove(args: argparse.Namespace, ctx: Ctx) -> int:
+    _own(ctx, args.uid)
+    h = manual.remove(ctx.store, LOCAL_USER, args.uid)
+    print(f"Removed {h.title} ({h.uid}), with its history and your tracking of it")
+    return 0
+
+
 # --- saved searches & preferences ---------------------------------------------
 
 
@@ -1003,6 +1200,35 @@ def cmd_search_rm(args: argparse.Namespace, ctx: Ctx) -> int:
     if default and _norm_name(default) == name:
         ctx.prefs.unset("default_search")
         print("It was your default_search; that preference is now unset.")
+    return 0
+
+
+def cmd_not_interested(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Hide a listing from your lists, undo that, or (no uid) list what's hidden."""
+    ni = discovery.NotInterested(ctx.store.db)
+    if args.uid is None:
+        if args.undo:
+            raise CliError("which listing? `logr not-interested --undo UID`", 2)
+        rows = ni.all()
+        if not rows:
+            print("Nothing hidden. Hide a listing with `logr not-interested UID`.")
+            return 0
+        for uid, at in rows:
+            h = ctx.store.get_for(uid, LOCAL_USER)
+            print(f"  {_fmt_dt(at, ctx.tz)}  {uid:<40} {h.title if h else '(no longer listed)'}")
+        print(f"\n{len(rows)} hidden. `logr list --include-hidden` shows them; "
+              "`logr not-interested --undo UID` brings one back.")
+        return 0
+    if args.undo:
+        if not ni.remove(args.uid):
+            raise CliError(f"{args.uid} is not hidden")
+        print(f"Showing {args.uid} again.")
+        return 0
+    h = ctx.store.get_for(args.uid, LOCAL_USER)
+    if h is None:
+        raise CliError(f"no hackathon {args.uid}")
+    ni.add(args.uid)
+    print(f"Hidden: {h.title} ({args.uid}). Undo with `logr not-interested --undo {args.uid}`.")
     return 0
 
 
@@ -1046,6 +1272,11 @@ def _validate_pref(key: str, value: str, ctx: Ctx) -> str:
     elif key in NOTIFY_PREF_KEYS:
         try:
             value = notify.validate_pref(key, value)
+        except ValueError as exc:
+            raise CliError(f"{key}: {exc}", 2) from None
+    elif key in discovery.PREF_KEYS:  # the profile and the last look at Discover
+        try:
+            value = discovery.validate_pref(key, value)
         except ValueError as exc:
             raise CliError(f"{key}: {exc}", 2) from None
     return value
@@ -1097,9 +1328,35 @@ def _add_filter_args(p: argparse.ArgumentParser, src_choices: list[str]) -> None
     p.add_argument("--search", "-q", help="text match on title/organizer/location/themes")
     p.add_argument("--all", "-a", action="store_true", help="include closed, past and delisted listings")
     p.add_argument("--theme", action="append", metavar="T", help="match any of these themes (repeatable)")
-    p.add_argument("--region", metavar="R", help="city/region in the location, e.g. bengaluru")
+    p.add_argument("--region", metavar="R", help="city or region (e.g. bengaluru) or a country code (us)")
     p.add_argument("--min-prize", type=float, metavar="USD", help="prize worth at least this many USD (approx.)")
     p.add_argument("--team-size", type=_positive_int, metavar="N", help="hackathons that allow a team of N")
+    # Phase 8.2
+    p.add_argument("--free", action="store_true", help="only events whose entry fee is known to be zero")
+    p.add_argument("--kind", action="append", choices=[k.value for k in Kind],
+                   help="hackathon, ideathon, quiz, case_study or other (repeatable)")
+    p.add_argument("--country", metavar="CC",
+                   help="two-letter country code: held there, or open only to people from a list including it")
+    p.add_argument("--open-to", choices=list(OPEN_TO),
+                   help="leave out events that say they don't admit you (unknown eligibility stays in)")
+    p.add_argument("--include-invite-only", action="store_true", help="also show invite-only events")
+
+
+def _add_listing_args(p: argparse.ArgumentParser) -> None:
+    when = "YYYY-MM-DD (end of day) or 'YYYY-MM-DD HH:MM', display timezone"
+    p.add_argument("--opens", metavar="WHEN", help=f"registration opens: {when}")
+    p.add_argument("--closes", metavar="WHEN", help="registration closes")
+    p.add_argument("--due", metavar="WHEN", help="submission deadline")
+    p.add_argument("--starts", metavar="WHEN", help="the event starts")
+    p.add_argument("--ends", metavar="WHEN", help="the event ends")
+    p.add_argument("--mode", "-m", choices=[m.value for m in Mode])
+    p.add_argument("--kind", choices=[k.value for k in Kind] + [_CLEAR])
+    p.add_argument("--location", metavar="TEXT")
+    p.add_argument("--organizer", metavar="TEXT")
+    p.add_argument("--prize", metavar="TEXT", help='e.g. "$5,000" or "₹50,000"')
+    p.add_argument("--theme", action="append", metavar="T", help="repeatable")
+    p.add_argument("--team-min", type=int, metavar="N")
+    p.add_argument("--team-max", type=int, metavar="N")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1131,7 +1388,19 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--limit", "-n", type=int)
     ls.add_argument("--format", "-f", choices=["table", "json", "csv"], default="table")
     ls.add_argument("--verbose", "-v", action="store_true", help="show uid, url and other listings")
+    # Phase 8.3
+    ls.add_argument("--sort", choices=list(discovery.SORTS), default="deadline",
+                    help="deadline (default), prize, newest (first seen), starts (soonest) or participants")
+    ls.add_argument("--include-hidden", action="store_true", help="also show listings marked not interested")
+    ls.add_argument("--new", action="store_true", help="only listings new since you last looked (--mark-seen)")
+    ls.add_argument("--mark-seen", action="store_true",
+                    help="afterwards, record this as your last look (what's new is measured from it)")
     ls.set_defaults(fn=cmd_list)
+
+    ni = sub.add_parser("not-interested", help="hide a hackathon from your lists (--undo; no UID: list them)")
+    ni.add_argument("uid", nargs="?", help="the listing's uid (`logr list -v` shows it); none: list hidden ones")
+    ni.add_argument("--undo", action="store_true", help="show it in your lists again")
+    ni.set_defaults(fn=cmd_not_interested)
 
     sh = sub.add_parser("show", help="details, timeline, date changes and your tracking for one hackathon")
     sh.add_argument("uid", help="e.g. devfolio:931ca9149c46417bb0526ce1eb44b920")
@@ -1263,6 +1532,22 @@ def build_parser() -> argparse.ArgumentParser:
         x = tds.add_parser(action, help=help_)
         x.add_argument("id", type=int)
     td.set_defaults(fn=cmd_todo)
+
+    # hackathons added by hand
+    ad = sub.add_parser("add", help="add a hackathon by hand (only you see it)")
+    ad.add_argument("title")
+    ad.add_argument("url", help="its page, https:// only")
+    _add_listing_args(ad)
+    ad.set_defaults(fn=cmd_add)
+    ed = sub.add_parser("edit", help="change a hackathon you added (`none` clears a field)")
+    ed.add_argument("uid")
+    ed.add_argument("--title")
+    ed.add_argument("--url")
+    _add_listing_args(ed)
+    ed.set_defaults(fn=cmd_edit)
+    rm = sub.add_parser("remove", help="delete a hackathon you added, with your tracking of it")
+    rm.add_argument("uid")
+    rm.set_defaults(fn=cmd_remove)
 
     # saved searches
     se = sub.add_parser("search", help="saved searches: save, ls, rm")

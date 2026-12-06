@@ -21,6 +21,9 @@ from logr.notify import NotifierConfig
 from logr.store import enabled_sources
 
 from . import account, admin, feeds, hackathons, health, searches, security, site, sync, tracking
+from . import discovery as discovery_routes
+from . import manual as manual_routes
+from . import suggestions as suggestion_routes
 from .bodylimit import BodyLimit
 from .deps import csrf
 from .ratelimit import RateLimiter, RateLimitMiddleware
@@ -79,6 +82,11 @@ def create_app(
     app.include_router(admin.router)
     app.include_router(health.router)
     app.include_router(site.router)  # public: operator details for the privacy/terms/contact pages
+    # Phase 8.4: hackathons added by hand, suggestions for everyone and their review
+    app.include_router(manual_routes.router)
+    app.include_router(suggestion_routes.router)
+    app.include_router(suggestion_routes.admin_router)
+    app.include_router(discovery_routes.router)  # Phase 8.3: not interested, last visit
 
     if static_dir is not None and Path(static_dir).is_dir():
         app.router.routes.append(_StaticMount("/", app=security.DashboardFiles(directory=static_dir),

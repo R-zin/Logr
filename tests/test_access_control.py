@@ -65,6 +65,9 @@ class Owner:
     session_id: int
     feed_token: str
     invite_id: int  # an invite the admin made (for the admin routes)
+    manual_uid: str  # a hackathon they added by hand (Phase 8.4)
+    suggestion_id: int  # their suggestion waiting for review
+    community_uid: str  # a community listing (the admin's own suggestion, approved)
 
 
 @dataclass(frozen=True)
@@ -95,6 +98,12 @@ class Route:
 
 def _one(method: str, path: str, json: Any = None, **params: str) -> Callable[[Owner], list[Call]]:
     return lambda o: [Call(method, path, json, params or None)]
+
+
+def _listing(title: str) -> dict[str, Any]:
+    """A hackathon as a person types it in (Phase 8.4)."""
+    return {"title": title, "url": "https://typed.example.org/", "registration_closes_at": (NOW + timedelta(days=9))
+            .isoformat()}
 
 
 ROUTES: dict[tuple[str, str], Route] = {
@@ -151,6 +160,12 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("GET", "/api/prefs"): Route(PER_USER, _one("GET", "/api/prefs")),
     ("PUT", "/api/prefs/{key}"): Route(KEYED, _one("PUT", "/api/prefs/tz", {"value": "Asia/Kolkata"})),
     ("DELETE", "/api/prefs/{key}"): Route(KEYED, _one("DELETE", "/api/prefs/tz"), ok=204),
+    # discovery (Phase 8.3): each user hid their own hackathon in _populate
+    ("GET", "/api/not-interested"): Route(PER_USER, _one("GET", "/api/not-interested")),
+    ("POST", "/api/not-interested"): Route(PER_USER, _one("POST", "/api/not-interested", {"uid": OPEN}), ok=201),
+    ("DELETE", "/api/not-interested/{uid}"): Route(OWNED, lambda o: [
+        Call("DELETE", f"/api/not-interested/{o.uid}")], ok=204),
+    ("POST", "/api/discover/seen"): Route(PER_USER, _one("POST", "/api/discover/seen")),
     # calendar feed and notifications
     ("GET", "/api/calendar.ics"): Route(TOKEN, lambda o: [
         Call("GET", "/api/calendar.ics", params={"token": o.feed_token})]),
@@ -179,6 +194,30 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("DELETE", "/api/admin/invites/{invite_id}"): Route(ADMIN, lambda o: [
         Call("DELETE", f"/api/admin/invites/{o.invite_id}")], ok=204),
     ("POST", "/api/sync"): Route(ADMIN, _one("POST", "/api/sync"), ok=202),
+    # Phase 8.4: hackathons added by hand (private to whoever added them) and suggestions
+    ("POST", "/api/hackathons"): Route(PER_USER, lambda o: [
+        Call("POST", "/api/hackathons", _listing(f"{o.name} added another"))], ok=201),
+    ("PUT", "/api/hackathons/{uid}"): Route(OWNED, lambda o: [
+        Call("PUT", f"/api/hackathons/{o.manual_uid}", _listing("mallory renamed it"))]),
+    ("DELETE", "/api/hackathons/{uid}"): Route(OWNED, lambda o: [
+        Call("DELETE", f"/api/hackathons/{o.manual_uid}")], ok=204),
+    ("POST", "/api/suggestions"): Route(PER_USER, lambda o: [
+        Call("POST", "/api/suggestions", {"listing": _listing(f"{o.name} suggests more")}),
+        Call("POST", "/api/suggestions", {"uid": o.manual_uid})], ok=201),
+    ("GET", "/api/suggestions"): Route(PER_USER, _one("GET", "/api/suggestions")),
+    ("DELETE", "/api/suggestions/{suggestion_id}/credit"): Route(OWNED, lambda o: [
+        Call("DELETE", f"/api/suggestions/{o.suggestion_id}/credit")]),
+    # admin: the Owner is the user whose suggestion is reviewed
+    ("GET", "/api/admin/suggestions"): Route(ADMIN, lambda o: [
+        Call("GET", "/api/admin/suggestions"), Call("GET", "/api/admin/suggestions", params={"status": "all"})]),
+    ("PUT", "/api/admin/suggestions/{suggestion_id}"): Route(ADMIN, lambda o: [
+        Call("PUT", f"/api/admin/suggestions/{o.suggestion_id}", _listing("corrected by the admin"))]),
+    ("POST", "/api/admin/suggestions/{suggestion_id}/approve"): Route(ADMIN, lambda o: [
+        Call("POST", f"/api/admin/suggestions/{o.suggestion_id}/approve")]),
+    ("POST", "/api/admin/suggestions/{suggestion_id}/reject"): Route(ADMIN, lambda o: [
+        Call("POST", f"/api/admin/suggestions/{o.suggestion_id}/reject", {"reason": "a duplicate"})]),
+    ("POST", "/api/admin/hackathons/{uid}/take-down"): Route(ADMIN, lambda o: [
+        Call("POST", f"/api/admin/hackathons/{o.community_uid}/take-down", {"reason": "spam"})], ok=204),
 }
 
 
@@ -238,6 +277,7 @@ def _populate(c: TestClient, name: str, uid: str, n: int) -> dict[str, Any]:
     shared = _ok(c.post(f"/api/tracked/{SHARED}/todos", headers=CSRF,
                         json={"text": f"{name} shared todo", "due_at": due}), 201)
     _ok(c.put(f"/api/searches/{name}-search", headers=CSRF, json={"filter": {"search": f"{name}query"}}))
+    _ok(c.post("/api/not-interested", headers=CSRF, json={"uid": uid}), 201)
     for key, value in [("tz", "Pacific/Chatham" if name == "alice" else "Europe/Oslo"),
                        ("default_search", f"{name}-search"), ("notify_email", f"{name}@example.com"),
                        ("notify_discord_webhook", f"https://discord.com/api/webhooks/{10000 + n}/{name}{'x' * 30}"),
@@ -245,7 +285,10 @@ def _populate(c: TestClient, name: str, uid: str, n: int) -> dict[str, Any]:
         _ok(c.put(f"/api/prefs/{key}", headers=CSRF, json={"value": value}))
     feed = _ok(c.get("/api/feed"))
     (session,) = _ok(c.get("/api/me/sessions"))["sessions"]
-    return {"todo": next(i["id"] for i in todo["checklist"] if i["text"] == f"{name} todo"),
+    own = _ok(c.post("/api/hackathons", headers=CSRF, json=_listing(f"{name}'s own hackathon")), 201)
+    suggestion = _ok(c.post("/api/suggestions", headers=CSRF, json={"listing": _listing(f"{name} suggests")}), 201)
+    return {"manual_uid": own["uid"], "suggestion_id": suggestion["id"],
+            "todo": next(i["id"] for i in todo["checklist"] if i["text"] == f"{name} todo"),
             "shared_todo": next(i["id"] for i in shared["checklist"] if i["text"] == f"{name} shared todo"),
             "session_id": session["id"], "feed_token": feed["url"].split("token=")[1]}
 
@@ -280,12 +323,14 @@ def template(tmp_path_factory) -> Template:
     app = create_app(db, auth=AuthConfig.from_env(ENV), static_dir=static, api_docs=True)
     clients = {login: TestClient(app, cookies={SESSION_COOKIE: t}) for login, t in tokens.items()}
     invite = _ok(clients["root"].post("/api/admin/invites", headers=CSRF, json={"note": "for dave"}), 201)
+    mine = _ok(clients["root"].post("/api/suggestions", headers=CSRF, json={"listing": _listing("Root's jam")}), 201)
+    community = _ok(clients["root"].post(f"/api/admin/suggestions/{mine['id']}/approve", headers=CSRF))["uid"]
     owners = {}
     for n, (login, uid) in enumerate([("alice", "devpost:a"), ("bob", "devpost:b")]):
         ids = _populate(clients[login], login, uid, n)
         owners[login] = Owner(user_id=f"github:{1001 + n}", name=login, uid=uid, mate=f"{login}-mate",
                               shared_mate=f"{login}-shared-mate", search=f"{login}-search",
-                              invite_id=invite["invite"]["id"], **ids)
+                              invite_id=invite["invite"]["id"], community_uid=community, **ids)
     return Template(db, static, tokens, owners["alice"], owners["bob"])
 
 

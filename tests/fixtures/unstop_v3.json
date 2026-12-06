@@ -1,0 +1,606 @@
+{
+ "_note": "Recorded from unstop.com/api/public/opportunity/search-result on 3 Dec 2026 and trimmed to the fields Logr reads (shapes unchanged). Used by tests/test_parsers_v3.py for model v3.",
+ "data": {
+  "current_page": 1,
+  "last_page": 1,
+  "total": 5,
+  "data": [
+   {
+    "id": 1841214,
+    "public_url": "hackathons/gemini-ai-hackathon-2026-anna-university-au-chennai-1841214",
+    "title": "Gemini AI Hackathon 2026",
+    "type": "hackathons",
+    "subtype": "online_coding_challenge",
+    "regn_open": 1,
+    "region": "online",
+    "seo_url": "https://unstop.com/hackathons/gemini-ai-hackathon-2026-anna-university-au-chennai-1841214",
+    "status": "LIVE",
+    "isPaid": false,
+    "payment_services": [],
+    "prizes": [
+     {
+      "rank": "1",
+      "cash": 10000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     },
+     {
+      "rank": "2",
+      "cash": 5000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     },
+     {
+      "rank": "3",
+      "cash": 1000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     }
+    ],
+    "filters": [
+     {
+      "id": 422,
+      "name": "Engineering Students",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "engineering"
+     },
+     {
+      "id": 424,
+      "name": "Postgraduate",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "postgraduate"
+     },
+     {
+      "id": 426,
+      "name": "Undergraduate",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "undergraduate"
+     },
+     {
+      "id": 4022,
+      "name": "Management",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": null
+     },
+     {
+      "id": 4023,
+      "name": "Medical",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": null
+     },
+     {
+      "id": 4024,
+      "name": "Law",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": null
+     },
+     {
+      "id": 4025,
+      "name": "Arts, Commerce, Sciences & Others",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": null
+     }
+    ],
+    "organisation": {
+     "name": "Anna University (AU), Chennai"
+    },
+    "workfunction": [
+     {
+      "name": "Quizzes & Treasure Hunt"
+     },
+     {
+      "name": "Artificial Intelligence"
+     }
+    ],
+    "end_date": "2027-01-31T07:49:00+05:30",
+    "registerCount": 3,
+    "regnRequirements": {
+     "start_regn_dt": "2026-12-03T00:00:00+05:30",
+     "end_regn_dt": "2026-12-10T09:19:39+05:30",
+     "min_team_size": 1,
+     "max_team_size": 1,
+     "eligibility": "{\"sector\":[\"students\"],\"engineering\":[],\"bSchools\":[],\"arts\":[],\"medicine\":[],\"law\":[],\"others\":[\"all\"],\"experience\":[\"all\"],\"studentPassoutYearsSelected\":[\"all\"],\"fresherPassoutYearsSelected\":[\"all\"],\"schoolFilteredClasses\":[\"all\"],\"minMarks\":{\"high_school_perc\":0,\"high_school_cgpa\":0},\"locations\":[],\"location_type\":\"all\",\"professionalEligibility\":null,\"fresherEligibility\":null}"
+    },
+    "logoUrl2": "https://d8it4huxumps7.cloudfront.net/uploads/images/150x150/6b10f259480b8_University.jpeg",
+    "address_with_country_logo": {
+     "address": "",
+     "city": "",
+     "state": "",
+     "country": null,
+     "zip": null,
+     "lat": null,
+     "lng": null,
+     "state_code": null,
+     "country_code": null
+    }
+   },
+   {
+    "id": 1841253,
+    "public_url": "hackathons/winter-of-code-social-2026-code-social-1841253",
+    "title": "Winter of Code Social 2026",
+    "type": "hackathons",
+    "subtype": "online_coding_challenge",
+    "regn_open": 1,
+    "region": "online",
+    "seo_url": "https://unstop.com/hackathons/winter-of-code-social-2026-code-social-1841253",
+    "status": "LIVE",
+    "isPaid": false,
+    "payment_services": [],
+    "prizes": [],
+    "filters": [
+     {
+      "id": 420,
+      "name": "All",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "all"
+     }
+    ],
+    "organisation": {
+     "name": "Code Social"
+    },
+    "workfunction": [
+     {
+      "name": "Software Development"
+     }
+    ],
+    "end_date": "2027-02-01T00:00:00+05:30",
+    "registerCount": 8,
+    "regnRequirements": {
+     "start_regn_dt": "2026-12-03T00:00:00+05:30",
+     "end_regn_dt": "2027-02-01T00:00:00+05:30",
+     "min_team_size": 1,
+     "max_team_size": 1,
+     "eligibility": null
+    },
+    "logoUrl2": "https://d8it4huxumps7.cloudfront.net/uploads/images/150x150/uploadedManual-6b10e2e85419e_cs-logo.png",
+    "address_with_country_logo": {
+     "address": "",
+     "city": "",
+     "state": "",
+     "country": null,
+     "zip": null,
+     "lat": null,
+     "lng": null,
+     "state_code": null,
+     "country_code": null
+    }
+   },
+   {
+    "id": 1825823,
+    "public_url": "hackathons/hacknexus27-kpr-institution-of-engineering-and-technology-1825823",
+    "title": "HackNexus’27",
+    "type": "hackathons",
+    "subtype": "online_coding_challenge",
+    "regn_open": 1,
+    "region": "offline",
+    "seo_url": "https://unstop.com/hackathons/hacknexus27-kpr-institution-of-engineering-and-technology-1825823",
+    "status": "LIVE",
+    "isPaid": true,
+    "payment_services": [
+     {
+      "id": 768027,
+      "amount": 599,
+      "required": 1
+     }
+    ],
+    "prizes": [
+     {
+      "rank": "1",
+      "cash": 10000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "The best work gets an internship offer",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     },
+     {
+      "rank": "2",
+      "cash": 7500,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "The best work gets an internship offer",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     },
+     {
+      "rank": "3",
+      "cash": 5000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "The best work gets an internship offer",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     }
+    ],
+    "filters": [
+     {
+      "id": 422,
+      "name": "Engineering Students",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "engineering"
+     },
+     {
+      "id": 426,
+      "name": "Undergraduate",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "undergraduate"
+     }
+    ],
+    "organisation": {
+     "name": "KPR Institution of Engineering and Technology"
+    },
+    "workfunction": [
+     {
+      "name": "Conferences"
+     },
+     {
+      "name": "Artificial Intelligence"
+     }
+    ],
+    "end_date": "2027-01-27T00:00:00+05:30",
+    "registerCount": 8,
+    "regnRequirements": {
+     "start_regn_dt": "2026-11-24T00:00:00+05:30",
+     "end_regn_dt": "2027-01-27T00:00:00+05:30",
+     "min_team_size": 2,
+     "max_team_size": 4,
+     "eligibility": "{\"sector\":[\"students\"],\"engineering\":[{\"course\":\"btech\",\"type\":\"engineering\",\"programme\":[\"all\"],\"passoutYear\":[\"all\"],\"specialization\":[\"all\"],\"duration\":4},{\"course\":\"engOthers\",\"type\":\"engineering\",\"programme\":[\"all\"],\"passoutYear\":[\"all\"],\"specialization\":[\"all\"],\"duration\":3}],\"bSchools\":[],\"arts\":[],\"medicine\":[],\"law\":[],\"others\":[\"all\"],\"experience\":[\"all\"],\"studentPassoutYearsSelected\":[\"all\"],\"fresherPassoutYearsSelected\":[\"all\"],\"schoolFilteredClasses\":[\"all\"],\"minMarks\":{\"high_school_perc\":0,\"high_school_cgpa\":0},\"locations\":[],\"location_type\":\"all\",\"professionalEligibility\":null,\"fresherEligibility\":null}"
+    },
+    "logoUrl2": "https://d8it4huxumps7.cloudfront.net/uploads/images/150x150/6b10690aa215b_organisation_image-v5fSrkVjjg47349830WblMiSpdw8.png",
+    "address_with_country_logo": {
+     "address": "KPR Institute of Engineering and Technology is located at Avinashi - Coimbatore Road, Arasur, Coimbatore, Tamil Nadu 641407, India",
+     "city": "Coimbatore",
+     "state": "Tamil Nadu",
+     "country": {
+      "id": 94,
+      "name": "India",
+      "alpha_2": "in",
+      "alpha_3": "ind",
+      "iso": "IN",
+      "iso3": "IND",
+      "numcode": 356
+     },
+     "zip": null,
+     "lat": null,
+     "lng": null,
+     "state_code": null,
+     "country_code": null
+    }
+   },
+   {
+    "id": 1840412,
+    "public_url": "hackathons/ofed-agent-engineering-hackathon-2026-data-evals-optimisation-build-and-measure-ai-agents-ofpeople-foundation-1840412",
+    "title": "OfEd Agent Engineering Hackathon 2026: Data, Evals & Optimisation – Build and Measure AI Agents",
+    "type": "hackathons",
+    "subtype": "online_coding_challenge",
+    "regn_open": 1,
+    "region": "online",
+    "seo_url": "https://unstop.com/hackathons/ofed-agent-engineering-hackathon-2026-data-evals-optimisation-build-and-measure-ai-agents-ofpeople-foundation-1840412",
+    "status": "LIVE",
+    "isPaid": false,
+    "payment_services": [],
+    "prizes": [
+     {
+      "rank": "1",
+      "cash": 10000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "Winner certificate and featured on OfEd and LinkedIn",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     },
+     {
+      "rank": "2",
+      "cash": 6000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "Certificate and featured on OfEd",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     },
+     {
+      "rank": "3",
+      "cash": 4000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "Certificate and featured on OfEd",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     },
+     {
+      "rank": "Best Tamil / Indic-language agent",
+      "cash": 2500,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "Special prize for the best agent that works in Tamil or another Indian language",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     },
+     {
+      "rank": "Best social-impact agent",
+      "cash": 2500,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "Special prize for the agent with the strongest social impact",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     }
+    ],
+    "filters": [
+     {
+      "id": 422,
+      "name": "Engineering Students",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "engineering"
+     },
+     {
+      "id": 424,
+      "name": "Postgraduate",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "postgraduate"
+     },
+     {
+      "id": 426,
+      "name": "Undergraduate",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "undergraduate"
+     },
+     {
+      "id": 679,
+      "name": "Fresher",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "fresher"
+     },
+     {
+      "id": 4022,
+      "name": "Management",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": null
+     },
+     {
+      "id": 4023,
+      "name": "Medical",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": null
+     },
+     {
+      "id": 4024,
+      "name": "Law",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": null
+     },
+     {
+      "id": 4025,
+      "name": "Arts, Commerce, Sciences & Others",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": null
+     }
+    ],
+    "organisation": {
+     "name": "Ofpeople Foundation"
+    },
+    "workfunction": [
+     {
+      "name": "Model Training & Evaluation"
+     },
+     {
+      "name": "Agentic AI Engineer"
+     }
+    ],
+    "end_date": "2026-12-23T18:37:00+05:30",
+    "registerCount": 17,
+    "regnRequirements": {
+     "start_regn_dt": "2026-12-02T00:00:00+05:30",
+     "end_regn_dt": "2026-12-16T00:00:00+05:30",
+     "min_team_size": 1,
+     "max_team_size": 4,
+     "eligibility": "{\"sector\":[\"students\",\"fresher\"],\"engineering\":[],\"bSchools\":[],\"arts\":[],\"medicine\":[],\"law\":[],\"others\":[\"all\"],\"experience\":[\"all\"],\"studentPassoutYearsSelected\":[\"all\"],\"fresherPassoutYearsSelected\":[\"all\"],\"schoolFilteredClasses\":[\"all\"],\"minMarks\":{\"high_school_perc\":0,\"high_school_cgpa\":0},\"locations\":[],\"location_type\":\"all\",\"professionalEligibility\":null,\"fresherEligibility\":null}"
+    },
+    "logoUrl2": "https://d8it4huxumps7.cloudfront.net/uploads/images/150x150/6b1028d44d88e_organisation_image-jAYD8NfLdU1436358579jnb2YZNStd.png",
+    "address_with_country_logo": {
+     "address": "",
+     "city": "",
+     "state": "",
+     "country": null,
+     "zip": null,
+     "lat": null,
+     "lng": null,
+     "state_code": null,
+     "country_code": null
+    }
+   },
+   {
+    "id": 1759192,
+    "public_url": "hackathons/beachhack-season-8-christ-college-of-engineering-irinjalakuda-1759192",
+    "title": "BeachHack Season 8",
+    "type": "hackathons",
+    "subtype": "online_coding_challenge",
+    "regn_open": 1,
+    "region": "offline",
+    "seo_url": "https://unstop.com/hackathons/beachhack-season-8-christ-college-of-engineering-irinjalakuda-1759192",
+    "status": "LIVE",
+    "isPaid": false,
+    "payment_services": [],
+    "prizes": [
+     {
+      "rank": "Main Track - Beachhack",
+      "cash": 100000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     },
+     {
+      "rank": "HackForChrist (Exclusively for Christ College of Engineering students)",
+      "cash": 50000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     },
+     {
+      "rank": "Sponsor Credits",
+      "cash": 750000,
+      "currency": "fa-rupee",
+      "certificate": 1,
+      "others": "",
+      "currencyCode": "INR",
+      "cash_postfix": null,
+      "max_cash": null,
+      "pre_placement_internship": 0,
+      "pre_placement_opportunity": 0,
+      "prize_type": "cash"
+     }
+    ],
+    "filters": [
+     {
+      "id": 422,
+      "name": "Engineering Students",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "engineering"
+     },
+     {
+      "id": 424,
+      "name": "Postgraduate",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "postgraduate"
+     },
+     {
+      "id": 426,
+      "name": "Undergraduate",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": "undergraduate"
+     },
+     {
+      "id": 4022,
+      "name": "Management",
+      "type": "eligible",
+      "subtype": null,
+      "file_name": null
+     }
+    ],
+    "organisation": {
+     "name": "Christ College of Engineering, Irinjalakuda"
+    },
+    "workfunction": [
+     {
+      "name": "Quizzes & Treasure Hunt"
+     }
+    ],
+    "end_date": "2027-02-07T13:00:00+05:30",
+    "registerCount": 19,
+    "regnRequirements": {
+     "start_regn_dt": "2026-12-01T00:00:00+05:30",
+     "end_regn_dt": "2026-12-25T23:59:00+05:30",
+     "min_team_size": 4,
+     "max_team_size": 4,
+     "eligibility": "{\"sector\":[\"students\"],\"engineering\":[{\"course\":\"btech\",\"type\":\"engineering\",\"programme\":[\"all\"],\"passoutYear\":[\"all\"],\"specialization\":[\"all\"],\"duration\":4}],\"bSchools\":[{\"course\":\"mba1\",\"type\":\"bSchools\",\"programme\":[\"all\"],\"passoutYear\":[\"all\"],\"specialization\":[\"all\"],\"duration\":1},{\"course\":\"mba2\",\"type\":\"bSchools\",\"programme\":[\"all\"],\"passoutYear\":[\"all\"],\"specialization\":[\"all\"],\"duration\":2}],\"arts\":[],\"medicine\":[],\"law\":[],\"others\":[\"all\"],\"experience\":[\"all\"],\"studentPassoutYearsSelected\":[\"all\"],\"fresherPassoutYearsSelected\":[\"all\"],\"schoolFilteredClasses\":[\"all\"],\"minMarks\":{\"high_school_perc\":0,\"high_school_cgpa\":0},\"locations\":[],\"location_type\":\"all\",\"professionalEligibility\":null,\"fresherEligibility\":null}"
+    },
+    "logoUrl2": "https://d8it4huxumps7.cloudfront.net/uploads/images/150x150/uploadedManual-6b0bb251560c8_logo_unsto.png",
+    "address_with_country_logo": {
+     "address": "Nidhi Cottage Homestay, Blangad, Chavakkad, Kerala, India",
+     "city": "Thrissur",
+     "state": "Kerala",
+     "country": {
+      "id": 94,
+      "name": "India",
+      "alpha_2": "in",
+      "alpha_3": "ind",
+      "iso": "IN",
+      "iso3": "IND",
+      "numcode": 356
+     },
+     "zip": null,
+     "lat": null,
+     "lng": null,
+     "state_code": null,
+     "country_code": null
+    }
+   }
+  ]
+ }
+}

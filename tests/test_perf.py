@@ -146,7 +146,7 @@ def test_catalog_version_moves_with_every_listing_change_and_only_then(tmp_path)
         raw.execute("DELETE FROM hackathons WHERE uid = ?", (two.uid,))
     raw.close()
     assert s.catalog_version() != v, "deleted (retention)"
-    assert migrations.version(s.db) == 5
+    assert migrations.version(s.db) == migrations.latest()
 
 
 # --- the cache ------------------------------------------------------------------------
@@ -162,7 +162,13 @@ def test_repeat_requests_read_one_version_row_not_every_listing(catalog, sql_log
         assert c.get("/api/hackathons").status_code == 200
         assert c.get("/api/hackathons?q=ai&sort=prize&include_closed=true").status_code == 200
     listing_reads = [q for q in sql_log if "FROM hackathons" in q]
-    assert listing_reads == [], listing_reads
+    # Phase 8.4: a signed-in request also reads that user's own listings added by
+    # hand (never cached: they're private), by the owner index; nothing else.
+    own = [q for q in listing_reads if q.startswith("SELECT data, first_seen_at FROM hackathons WHERE owner = 'u:")]
+    assert listing_reads == own and len(own) == 2 * sum(1 for u in clients if u is not None), listing_reads
+    path, *_ = catalog
+    plan = " ".join(r[3] for r in Store(path).db.execute("EXPLAIN QUERY PLAN " + own[0].replace("'u:", "'x:")))
+    assert "USING INDEX ix_h_owner" in plan, plan
     assert sum("catalog_version" in q for q in sql_log) == 6  # one tiny read per request
 
 

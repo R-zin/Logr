@@ -110,8 +110,8 @@ def _http_for(routes):
     def handler(request: httpx.Request):
         calls.append(request)
         for host, body in routes.items():
-            if request.url.host == host:
-                return httpx.Response(200, json=body)
+            if request.url.host == host:  # a page (str) or a JSON payload
+                return httpx.Response(200, text=body) if isinstance(body, str) else httpx.Response(200, json=body)
         return httpx.Response(404)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -125,6 +125,11 @@ def test_every_connector_fetches_via_transport():
         "unstop.com": load("unstop"),
         "hack2skill.com": load("hack2skill"),
         "api.lu.ma": load("luma"),
+        # Phase 8.5 (tests/test_sources_phase8.py has their parse tests)
+        "hackathons.hackclub.com": load("hackclub"),
+        "www.mlh.com": (FIX / "mlh.html").read_text(),
+        "www.hackquest.io": (FIX / "hackquest.html").read_text(),
+        "www.hackerearth.com": load("hackerearth"),
     })
     for src, cls in CONNECTORS.items():
         items = list(cls(http).fetch())

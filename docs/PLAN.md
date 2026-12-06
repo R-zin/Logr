@@ -427,6 +427,21 @@ winners_announced: bool | None
 - Devpost's invite-only events are kept, flagged, and hidden by default.
 - Indexed columns: `country_code` and `kind`.
 
+Contract, written first (`tests/test_model_v3.py`). Every rule below was checked by reverting it and watching a test fail.
+- **Model.** `logr.models`: `Kind`, `Level`, `Eligibility`, `Money`, `Place`, `Prize`, `Links`.
+  - Country and currency codes are checked. Text copied from a source is capped at 200 characters on one line.
+  - `owner` is set exactly when the source is `manual`; `owner_key(user_id)` gives `"u:<id>"`. A community listing carries `suggested_by` instead.
+- **Schema step 6.** Adds the `owner`, `kind` and `country_code` columns, written by `upsert_many`, plus the `suggestions` and `not_interested` tables (both user data).
+  - The catalog-version triggers ignore private listings, so adding one never rebuilds the public cache.
+- **Privacy.** `Store.all()` returns only public listings (`owner IS NULL`); `Store.owned(owner)` returns a user's own.
+  - Code that shows one listing by uid goes through `View.visible` (API) or `Store.get_for(uid, user_id)` (calendar, reminders).
+  - Found while writing it: the detail endpoint showed anyone a hand-added listing by uid. That is fixed and tested.
+- **Sources.**
+  - `USER_SOURCES` (LinkedIn, manual, community) are never turned off.
+  - Connectors in `DEFAULT_OFF` (MLH, Hack Club, HackQuest, HackerEarth) stay off unless `LOGR_SOURCES` names them.
+  - A source without a registered connector is off.
+- **API and web.** `ListingOut` carries the v3 fields, plus `eligibility_warnings`, `owned` and `suggested_by`, filled in by 8.2 and 8.4. `web/lib/api.ts` has the matching types.
+
 **8.2 Filters and profile**
 - **New filters:** `--free`, `--kind`, `--country`, `--open-to student|professional|high_school` and `--include-invite-only`, in the CLI, the API and saved searches.
 - **Profile prefs:** `profile_student`, `profile_country`, `profile_age` and `skills`.
@@ -453,6 +468,42 @@ winners_announced: bool | None
   - the start is used as an approximate cutoff.
 - **HackerEarth:** optional.
 - **Dedupe:** fixture cases check that MLH and Hack Club events merge with their Devpost and Devfolio twins.
+
+Status of Phase 8: built by four agents in parallel on the 8.1 contract, then merged and tested together. Each test was seen failing before its fix and checked by reverting the fix.
+- **8.1 parsers.**
+  - Unstop: kind, eligibility, entry fee, prizes by rank, place.
+  - Devpost: invite-only events kept and flagged, winners announced, submission and gallery links.
+  - Devfolio: time zone, place, prizes by name.
+  - Hack2skill: age range, free tickets, registrations.
+  - Luma: place, time zone.
+  - A malformed value becomes unknown instead of losing the listing. Old time-zone names are stored under their current names (Asia/Calcutta → Asia/Kolkata).
+- **8.2–8.3 discovery.**
+  - Filters `free`, `kind`, `country`, `open_to` and `include_invite_only` work in the CLI, the API, saved searches and the dashboard. A country can be a code or a name.
+  - Profile preferences produce "may not be eligible" badges; they never hide a listing.
+  - Sorting by newest, starts soonest and most participants.
+  - "New since last visit" moves only when the dashboard or `logr list --mark-seen` says the user looked.
+  - "Not interested", with undo.
+  - Changes to prize, mode, location and team size are recorded; alerts stay about dates.
+  - The organizer's time is shown next to the converted one.
+- **8.4 added by hand and suggestions.**
+  - Hand-added listings are private (`logr add`, the API, the dashboard) and get reminders, the calendar and the feed.
+  - Suggestions are capped per user and go to an admin queue with duplicate warnings, approve, reject with a reason, and take-down.
+  - Export, import and account deletion cover both.
+  - Two leaks were found and fixed: a "deadline moved" alert about someone else's private listing, and `logr show` reading another owner's listing.
+- **8.5 sources.** Hack Club, MLH, HackQuest and HackerEarth are built from pages recorded once on 4 December 2026 (robots.txt checked) and stay off until `LOGR_SOURCES` names them. HackQuest reads only its first page of 9, because robots.txt disallows `/api/`.
+- **Tests.**
+  - The browser test now waits for lists that reload instead of racing them (its steps 4 and 27).
+  - The signed-in listings request stays at 9 SQL statements; the tracked list stays at 10 or fewer.
+- **Not verified:** v3 data on a live sync (only on recorded payloads), and `--free --open-to student` on real data, since `demo.db` has no v3 facts.
+- **Review.** Two adversarial reviewers (security, correctness) proved 16 bugs, each with a test that failed first; a fixer agent fixed them, and each fix was checked by reverting it (the fixer's 52 reverts, and 9 more by the lead). The ones that mattered:
+  - A Google account's login is its email address, and approving its suggestion published that address. Credit is now off unless asked for, shows only a GitHub user name, and can be withdrawn after approval; the model drops anything that isn't a user name.
+  - One malformed event failed its whole source's sync. Each event is now read on its own; one that can't be read is skipped, logged by source and id, and counted.
+  - Two page patterns took time growing with the square of the page (2.8 s for 144 KB). They are linear now, and a response over 10 MiB is refused.
+  - An old time-zone name (HackerEarth's `Canada/Pacific`) could stop the whole catalog loading on a machine without the legacy names. Old names are stored under current ones, and an unknown zone becomes "not stated".
+  - An invite-only event showed by default when its twin from another source was the merged listing's main copy. A merged listing now takes the facts its main copy lacks from its twins, and is invite-only if any copy is.
+  - Also fixed: Unstop "students and freshers" read as professionals only; MLH undergraduate-only also counted graduates; HackerEarth raised a "source broken" alert on days with no hackathon; your own listing sorted last under "newest"; dates at the calendar's ends gave 500s; source text wasn't capped; import kept fields `logr add` refuses and unchecked profile values; the data download left out hidden listings.
+  - `logr.catalog` didn't import on Python 3.11 (a dataclass default 3.11 refuses). The lead's earlier suite runs were on 3.12 and missed it; the suite now runs on 3.11, 3.12 and 3.13.
+- **Owner decisions:** whether a Google user can ever be credited (by display name); a one-off scrub of `suggested_by` if Phase 8.4 ran anywhere before this fix (stored emails are hidden on read but stay in the stored JSON); the 10 MiB response cap and 20 themes per listing.
 
 **Agents:**
 - (a) model v3 and parsers;

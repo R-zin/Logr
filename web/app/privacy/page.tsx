@@ -94,6 +94,29 @@ export default function PrivacyPage() {
             delete your account.
           </li>
           <li>
+            <strong>Your profile, if you fill it in.</strong> It holds whether you are a student, your country, your age
+            and the skills you list. The first three are compared with what a listing says about who may take part, to show
+            you a &ldquo;may not be eligible&rdquo; badge; they never hide a listing and nobody else sees them. Also when
+            you last looked at Discover, so listings that appeared since then can be marked new. Kept until you change
+            or remove them, or delete your account.
+          </li>
+          <li>
+            <strong>Hackathons you add or suggest.</strong> A hackathon you add by hand is stored with the details you
+            type and seen only by you, never by other users or in the public list. It is kept until you remove it or
+            delete your account, and it is in your data download. A hackathon you suggest for everyone waits for an
+            administrator with your account noted, and they can correct its details before deciding. If they approve it,
+            a copy joins the public list, showing your GitHub user name only if you ticked &ldquo;Credit me&rdquo; (it
+            starts unticked). A Google account can&apos;t be credited: its login is your email address, and Logr never
+            shows that. You can take your name off at any time, also after approval, on the &ldquo;Add a
+            hackathon&rdquo; page, and it is removed if you delete your account. If they reject it or take it down,
+            the reason is kept with your suggestion. You see the status of each suggestion on the &ldquo;Add a hackathon&rdquo; page; suggestions are
+            in your data download and kept until you delete your account.
+          </li>
+          <li>
+            <strong>Hackathons you hide.</strong> Which listings you marked &ldquo;Not interested&rdquo;, and when. Kept
+            until you undo it or delete your account; they are in your data download.
+          </li>
+          <li>
             <strong>Email addresses you confirm.</strong> Each address you asked reminders to go to, when you confirmed
             it, and whether mail to it bounced. While a confirmation link is outstanding, a fingerprint of its token;
             the link works for <Period k="email_link_hours" unit="hours" />. An address you never confirmed is dropped
@@ -140,7 +163,9 @@ export default function PrivacyPage() {
         <p>
           Listings are public facts about events, taken from the public pages of <EnabledSources />: the title, dates,
           mode and place, prize, team size, themes, links, and the organiser as the source names them, which for a small
-          event can be a person&apos;s name. Logr does not copy event descriptions. If you are named in a listing and
+          event can be a person&apos;s name. Logr does not copy event descriptions. Listings that users suggested
+          appear only once an administrator approves them, and show the suggester&apos;s GitHub user name only if
+          they asked for credit; never an email address. If you are named in a listing and
           want it removed, see <Link href="/contact/">Contact and takedown</Link>.
         </p>
       </Section>

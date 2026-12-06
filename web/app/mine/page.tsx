@@ -315,9 +315,14 @@ function Board() {
         title="My hackathons"
         subtitle="Drag cards between columns, or use the status menu on each card."
         actions={
-          <Link href="/" className="btn-secondary">
-            Find more
-          </Link>
+          <>
+            <Link href="/add/" className="btn-ghost">
+              Add a hackathon
+            </Link>
+            <Link href="/" className="btn-secondary">
+              Find more
+            </Link>
+          </>
         }
       />
       <p className="sr-only" aria-live="polite">

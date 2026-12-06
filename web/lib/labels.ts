@@ -1,4 +1,4 @@
-import type { EventKind, Mode, RoundKind, Source, Status } from "./api";
+import type { Eligibility, EventKind, Kind, Level, Mode, Money, OpenTo, RoundKind, Sort, Source, Status } from "./api";
 
 export const STATUS_LABEL: Record<Status, string> = {
   interested: "Interested",
@@ -18,6 +18,12 @@ export const SOURCE_LABEL: Record<Source, string> = {
   hack2skill: "Hack2skill",
   luma: "Luma",
   linkedin: "LinkedIn",
+  hackclub: "Hack Club",
+  hackquest: "HackQuest",
+  mlh: "MLH",
+  hackerearth: "HackerEarth",
+  manual: "Added by you",
+  community: "Community",
 };
 
 export const MODE_LABEL: Record<Mode, string> = {
@@ -51,7 +57,64 @@ export const DATE_FIELD_LABEL: Record<string, string> = {
   starts_at: "Starts",
   ends_at: "Ends",
   rounds: "Round timeline",
+  // Phase 8.3: changes to these are recorded too; their values aren't dates
+  prize: "Prize",
+  mode: "Mode",
+  location: "Location",
+  team_size: "Team size",
 };
+
+/** date_changes fields whose values are text, not times. */
+export const TEXT_FIELDS = new Set(["prize", "mode", "location", "team_size"]);
+
+// --- discovery (Phase 8.2-8.3) ---------------------------------------------
+
+export const KIND_LABEL: Record<Kind, string> = {
+  hackathon: "Hackathon",
+  ideathon: "Ideathon",
+  quiz: "Quiz",
+  case_study: "Case study",
+  other: "Other",
+};
+
+export const OPEN_TO_LABEL: Record<OpenTo, string> = {
+  student: "Students",
+  professional: "Professionals",
+  high_school: "High school students",
+};
+
+export const SORT_LABEL: Record<Sort, string> = {
+  deadline: "Deadline",
+  prize: "Prize",
+  newest: "Newest",
+  starts: "Starts soonest",
+  participants: "Most participants",
+};
+
+const LEVEL_LABEL: Record<Level, string> = {
+  high_school: "high school",
+  undergrad: "undergraduate",
+  grad: "graduate",
+  professional: "professional",
+};
+
+/** "Free", "INR 199", or null when the source doesn't say. */
+export function entryFee(m: Money | null): string | null {
+  if (!m) return null;
+  return m.amount === 0 ? "Free" : `${m.currency} ${m.amount.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+}
+
+/** One line of what the source says about who may take part (as `logr show`). */
+export function describeEligibility(e: Eligibility | null): string | null {
+  if (!e) return null;
+  const parts: string[] = [];
+  if (e.invite_only) parts.push("invite only");
+  if (e.students_only) parts.push("students only");
+  if (e.levels.length) parts.push(e.levels.map((l) => LEVEL_LABEL[l] ?? l).join(", "));
+  if (e.min_age != null || e.max_age != null) parts.push(`ages ${e.min_age ?? "?"}–${e.max_age ?? "?"}`);
+  if (e.countries.length) parts.push(`from ${e.countries.join(", ")}`);
+  return parts.length ? capitalize(parts.join("; ")) : e.raw_text;
+}
 
 export function sourceLabel(s: string): string {
   return SOURCE_LABEL[s as Source] ?? s;

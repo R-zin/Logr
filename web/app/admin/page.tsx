@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { SyncPanel } from "@/components/SyncPanel";
 import { ErrorState, InlineError, PageHeader, PageSection, Skeleton, cx, useDocTitle } from "@/components/ui";
@@ -288,7 +289,15 @@ function Admin() {
     );
   return (
     <>
-      <PageHeader title="Admin" subtitle="Accounts, invites and the data sync on this server." />
+      <PageHeader
+        title="Admin"
+        subtitle="Accounts, invites and the data sync on this server."
+        actions={
+          <Link href="/admin/suggestions/" className="btn-secondary">
+            Review suggestions
+          </Link>
+        }
+      />
       {me.auth_mode === "oauth" ? (
         <>
           <Users />

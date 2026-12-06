@@ -27,7 +27,7 @@ from __future__ import annotations
 import threading
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from logr.dedupe import Listing, group
@@ -50,6 +50,9 @@ class Listings:
     records: tuple[Hackathon, ...]
     groups: tuple[Listing, ...]
     by_uid: Mapping[str, Listing]  # every record's uid -> its group
+    # Phase 8.3: uid -> when Logr first saw it ("newest", "new since last visit")
+    # (a factory: before 3.12 a mappingproxy is unhashable, so not a dataclass default)
+    first_seen: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
 
 def load_listings(store: Store, sources: frozenset[Source] | None = None,
@@ -60,7 +63,9 @@ def load_listings(store: Store, sources: frozenset[Source] | None = None,
     listings (a source switched off) belongs in ``Store.all`` or here."""
     records = tuple(store.all(sorted(sources) if sources else None, include_delisted=include_delisted))
     groups = tuple(group(list(records)))
-    return Listings(records, groups, MappingProxyType({h.uid: lst for lst in groups for h in lst.all}))
+    seen = store.first_seen()
+    return Listings(records, groups, MappingProxyType({h.uid: lst for lst in groups for h in lst.all}),
+                    MappingProxyType({h.uid: seen[h.uid] for h in records if h.uid in seen}))
 
 
 class ListingsCache:

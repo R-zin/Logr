@@ -1,6 +1,18 @@
 // Typed client for the Logr HTTP API (docs/API.md). Same origin: `/api/...`.
 
-export type Source = "devpost" | "devfolio" | "unstop" | "hack2skill" | "luma" | "linkedin";
+export type Source =
+  | "devpost"
+  | "devfolio"
+  | "unstop"
+  | "hack2skill"
+  | "luma"
+  | "linkedin"
+  | "hackclub"
+  | "hackquest"
+  | "mlh"
+  | "hackerearth"
+  | "manual"
+  | "community";
 export type Mode = "online" | "offline" | "hybrid" | "unknown";
 export type Status =
   | "interested"
@@ -77,6 +89,78 @@ export interface ListingOut {
   approx_fields: string[];
   next_deadline: Deadline | null;
   tracked_status: Status | null;
+  // model v3 (Phase 8.1): null/empty when the source doesn't say
+  kind: Kind | null;
+  eligibility: Eligibility | null;
+  entry_fee: Money | null;
+  is_free: boolean | null;
+  place: Place | null;
+  event_tz: string | null;
+  prizes: Prize[];
+  application_required: boolean | null;
+  links: Links | null;
+  winners_announced: boolean | null;
+  /** Why the signed-in user may not be eligible: a badge, never a reason to hide. */
+  eligibility_warnings: string[];
+  /** A listing the signed-in user added by hand (only its owner sees one). */
+  owned: boolean;
+  /** The login credited for a community listing. */
+  suggested_by: string | null;
+  // Phase 8.3, per user: first seen by Logr since the user's last look at
+  // Discover (lists only); marked "not interested" (seen with include_hidden).
+  new: boolean;
+  hidden: boolean;
+}
+
+export type Kind = "hackathon" | "ideathon" | "quiz" | "case_study" | "other";
+export const KINDS: Kind[] = ["hackathon", "ideathon", "quiz", "case_study", "other"];
+/** GET /api/hackathons ?open_to= */
+export type OpenTo = "student" | "professional" | "high_school";
+export const OPEN_TO: OpenTo[] = ["student", "professional", "high_school"];
+/** GET /api/hackathons ?sort= */
+export type Sort = "deadline" | "prize" | "newest" | "starts" | "participants";
+export const SORTS: Sort[] = ["deadline", "prize", "newest", "starts", "participants"];
+export type Level = "high_school" | "undergrad" | "grad" | "professional";
+
+export interface Eligibility {
+  invite_only: boolean | null;
+  students_only: boolean | null;
+  levels: Level[];
+  min_age: number | null;
+  max_age: number | null;
+  /** ISO 3166-1 alpha-2; empty = anywhere or unknown */
+  countries: string[];
+  raw_text: string | null;
+}
+
+export interface Money {
+  amount: number;
+  /** ISO 4217 */
+  currency: string;
+}
+
+export interface Place {
+  venue: string | null;
+  city: string | null;
+  region: string | null;
+  country_code: string | null;
+  lat: number | null;
+  lng: number | null;
+}
+
+export interface Prize {
+  rank: number | null;
+  title: string | null;
+  amount: number | null;
+  currency: string | null;
+  non_cash: string | null;
+  sponsor: string | null;
+}
+
+export interface Links {
+  submission: string | null;
+  gallery: string | null;
+  participants: string | null;
 }
 
 /** Filter.to_dict(): unset criteria are omitted. */
@@ -90,6 +174,13 @@ export interface FilterDict {
   region?: string;
   min_prize_usd?: number;
   team_size?: number;
+  // Phase 8.2
+  free?: boolean;
+  kinds?: Kind[];
+  /** ISO 3166-1 alpha-2 */
+  country?: string;
+  open_to?: OpenTo;
+  include_invite_only?: boolean;
 }
 
 export interface HackathonList {
@@ -98,6 +189,9 @@ export interface HackathonList {
   filter: FilterDict;
   saved: string | null;
   now: string;
+  /** What `new` is measured from; null: nothing is new (a first visit). */
+  new_since: string | null;
+  new_count: number;
 }
 
 export interface Round {
@@ -193,7 +287,13 @@ export type PrefKey =
   | "notify_email"
   | "notify_telegram_chat"
   | "notify_discord_webhook"
-  | "remind_offsets";
+  | "remind_offsets"
+  // Phase 8.2-8.3: the profile, and the last look at Discover
+  | "profile_student"
+  | "profile_country"
+  | "profile_age"
+  | "skills"
+  | "discover_seen_at";
 /** GET /api/prefs. Secret keys (the Discord webhook) come back masked. */
 export type Prefs = Record<string, { value: string | null; description: string }>;
 
@@ -285,6 +385,21 @@ export interface InviteCreated {
   /** Shown once: the server keeps only its hash. */
   code: string;
   url: string;
+}
+
+// --- discovery (Phase 8.3) --------------------------------------------------
+
+export interface NotInterestedItem {
+  uid: string;
+  at: string;
+  /** null once the listing is gone */
+  hackathon: ListingOut | null;
+}
+
+/** POST /api/discover/seen */
+export interface SeenOut {
+  previous: string | null;
+  seen_at: string;
 }
 
 // --- transport ------------------------------------------------------------
@@ -417,4 +532,83 @@ export const api = {
   /** Creates the feed token on first call, so only call it when the user asks. */
   feed: () => request<Feed>("GET", "/feed"),
   rotateFeed: () => request<Feed>("POST", "/feed/rotate"),
+
+  // Phase 8.3
+  notInterested: () => request<{ items: NotInterestedItem[] }>("GET", "/not-interested"),
+  hide: (uid: string) => request<{ uid: string; at: string }>("POST", "/not-interested", { body: { uid } }),
+  unhide: (uid: string) => request<void>("DELETE", `/not-interested/${enc(uid)}`),
+  /** Records now as the user's last look at Discover; returns the one before. */
+  markSeen: () => request<SeenOut>("POST", "/discover/seen"),
+};
+
+// --- hackathons added by hand and suggestions for everyone (Phase 8.4) -------
+
+/** A hackathon as a person types it in (POST/PUT /api/hackathons, suggestions). */
+export interface ListingIn {
+  title: string;
+  /** https:// only */
+  url: string;
+  organizer?: string | null;
+  mode?: Mode;
+  location?: string | null;
+  prize?: string | null;
+  themes?: string[];
+  team_size_min?: number | null;
+  team_size_max?: number | null;
+  kind?: Kind | null;
+  registration_opens_at?: string | null;
+  registration_closes_at?: string | null;
+  submission_deadline?: string | null;
+  starts_at?: string | null;
+  ends_at?: string | null;
+}
+
+export type SuggestionStatus = "pending" | "approved" | "rejected";
+
+export interface Suggestion {
+  id: number;
+  listing: ListingIn;
+  /** Show the suggester's login on the listing once approved. */
+  credit: boolean;
+  status: SuggestionStatus;
+  created_at: string;
+  reviewed_at: string | null;
+  /** Why it was rejected or taken down. */
+  reason: string | null;
+  /** The public listing, once approved. */
+  uid: string | null;
+}
+
+export interface Duplicate {
+  uid: string;
+  title: string;
+  url: string;
+  source: Source;
+  why: "same link" | "same title and dates";
+}
+
+export interface AdminSuggestion extends Suggestion {
+  user_id: string;
+  login: string | null;
+  reviewed_by: string | null;
+  /** Public listings it may repeat (pending suggestions only). */
+  duplicates: Duplicate[];
+}
+
+export const contributions = {
+  add: (listing: ListingIn) => request<ListingOut>("POST", "/hackathons", { body: listing }),
+  edit: (uid: string, listing: ListingIn) => request<ListingOut>("PUT", `/hackathons/${enc(uid)}`, { body: listing }),
+  remove: (uid: string) => request<void>("DELETE", `/hackathons/${enc(uid)}`),
+  /** A new hackathon (`listing`) or one you added by hand (`uid`). */
+  suggest: (body: { listing?: ListingIn; uid?: string; credit: boolean }) => request<Suggestion>("POST", "/suggestions", { body }),
+  mine: () => request<{ suggestions: Suggestion[] }>("GET", "/suggestions"),
+  /** Take your name off a suggestion, and off its public listing once approved. */
+  withdrawCredit: (id: number) => request<Suggestion>("DELETE", `/suggestions/${id}/credit`),
+  // admins
+  queue: (status: SuggestionStatus | "all" = "pending") =>
+    request<{ suggestions: AdminSuggestion[] }>("GET", "/admin/suggestions", { query: { status } }),
+  correct: (id: number, listing: ListingIn) => request<AdminSuggestion>("PUT", `/admin/suggestions/${id}`, { body: listing }),
+  approve: (id: number) => request<AdminSuggestion>("POST", `/admin/suggestions/${id}/approve`),
+  reject: (id: number, reason: string) => request<AdminSuggestion>("POST", `/admin/suggestions/${id}/reject`, { body: { reason } }),
+  takeDown: (uid: string, reason: string) => request<void>("POST", `/admin/hackathons/${enc(uid)}/take-down`, { body: { reason } }),
 };

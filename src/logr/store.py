@@ -12,10 +12,15 @@ from pathlib import Path
 from typing import Any
 
 from logr import migrations
-from logr.models import DATE_FIELDS, Hackathon, Source, utcnow
-from logr.sources import CONNECTORS
+from logr.models import DATE_FIELDS, USER_SOURCES, Hackathon, Source, owner_key, utcnow
+from logr.sources import CONNECTORS, DEFAULT_OFF
 
 TRACKED_DATES = DATE_FIELDS
+# Phase 8.3: other facts whose changes ``date_changes`` records (shown on the
+# detail page; Phase 9 may alert on them). Reminders and "deadline moved"
+# alerts read only the date rows: ``DATE_CHANGE_SQL``.
+TRACKED_FIELDS = ("prize", "mode", "location", "team_size")
+DATE_CHANGE_SQL = (f"(field IN ({','.join(repr(f) for f in TRACKED_DATES)}) OR field LIKE 'round: %')")
 DELIST_AFTER = 3  # consecutive successful syncs a listing must be missing from
 SOURCES_ENV = "LOGR_SOURCES"
 
@@ -23,7 +28,7 @@ SOURCES_ENV = "LOGR_SOURCES"
 def enabled_sources(env: Mapping[str, str] | None = None) -> frozenset[Source]:
     """The sources this server syncs and lists: ``LOGR_SOURCES``, a comma-separated
     list (``none`` turns every source off); unset or blank means every source Logr
-    has a connector for. The operator turns a source off when its owner asks, or
+    has a connector for except those in ``DEFAULT_OFF``. The operator turns a source off when its owner asks, or
     while permission is pending (docs/SOURCES.md).
 
     Raises ValueError naming any unknown source: a typo must stop the server at
@@ -31,7 +36,7 @@ def enabled_sources(env: Mapping[str, str] | None = None) -> frozenset[Source]:
     env = os.environ if env is None else env
     raw = (env.get(SOURCES_ENV) or "").strip()
     if not raw:
-        return frozenset(CONNECTORS)
+        return frozenset(CONNECTORS) - DEFAULT_OFF
     names = [n.strip().lower() for n in raw.split(",") if n.strip()]
     valid = ", ".join(s.value for s in CONNECTORS)
     if not names:
@@ -54,13 +59,14 @@ def source_enabled(source: Source | str, enabled: Iterable[Source]) -> bool:
     because a user's own tracked hackathons stay visible to them; code that shows
     one listing publicly checks ``is_enabled`` itself.
 
-    Sources Logr doesn't sync (user-submitted listings) are always enabled; a
-    name Logr no longer knows is not."""
+    Listings people add (``USER_SOURCES``) are always enabled; any other source
+    is enabled only when listed, so a name Logr no longer knows, or a source
+    whose connector isn't registered yet, is not."""
     try:
         src = Source(source)
     except ValueError:
         return False
-    return src in enabled or src not in CONNECTORS
+    return src in enabled or src in USER_SOURCES
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -70,6 +76,25 @@ def _iso(dt: datetime | None) -> str | None:
 
 def _round_map(data: dict[str, Any]) -> dict[str, str]:
     return {r["name"]: f"{r.get('starts_at') or '—'} → {r.get('ends_at') or '—'}" for r in data.get("rounds") or []}
+
+
+def _columns(h: Hackathon) -> tuple[Any, ...]:
+    """The columns copied out of the record, for queries and filters."""
+    return (h.title, h.url, _iso(h.registration_closes_at), _iso(h.submission_deadline), _iso(h.starts_at),
+            h.owner, h.kind.value if h.kind else None, h.country_code)
+
+
+def insert_listing(db: sqlite3.Connection, h: Hackathon, now: str, *, blob: str | None = None) -> None:
+    """Add a listing not stored yet, in the caller's transaction: ``upsert_many``,
+    and ``userdata.import_user``, which must not commit half an import."""
+    if blob is None:
+        blob = json.dumps(h.model_dump(mode="json", exclude={"fetched_at"}), sort_keys=True)
+    db.execute(
+        "INSERT INTO hackathons (uid, source, source_id, title, url, registration_closes_at,"
+        " submission_deadline, starts_at, owner, kind, country_code, data, first_seen_at, last_seen_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (h.uid, h.source.value, h.source_id, *_columns(h), blob, now, now),
+    )
 
 
 @dataclass
@@ -124,27 +149,22 @@ class Store:
         return source_enabled(source, self.enabled)
 
     def disabled_sources(self) -> list[Source]:
-        """Connector sources turned off, for SQL filters."""
-        return [s for s in CONNECTORS if not self.is_enabled(s)]
+        """Sources turned off, for SQL filters."""
+        return [s for s in Source if not self.is_enabled(s)]
 
     # --- listings ---------------------------------------------------------
 
     def upsert_many(self, items: Iterable[Hackathon]) -> UpsertResult:
         res = UpsertResult()
-        now = _iso(utcnow())
+        now = _iso(utcnow()) or ""
         with self.db:
             for h in items:
                 row = self.db.execute("SELECT data FROM hackathons WHERE uid = ?", (h.uid,)).fetchone()
                 payload = h.model_dump(mode="json", exclude={"fetched_at"})
                 blob = json.dumps(payload, sort_keys=True)
-                cols = (h.title, h.url, _iso(h.registration_closes_at), _iso(h.submission_deadline), _iso(h.starts_at))
+                cols = _columns(h)
                 if row is None:
-                    self.db.execute(
-                        "INSERT INTO hackathons (uid, source, source_id, title, url, registration_closes_at,"
-                        " submission_deadline, starts_at, data, first_seen_at, last_seen_at)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        (h.uid, h.source.value, h.source_id, *cols, blob, now, now),
-                    )
+                    insert_listing(self.db, h, now, blob=blob)
                     res.created += 1
                     continue
                 old_raw = json.loads(row["data"])
@@ -152,7 +172,7 @@ class Store:
                     self.db.execute("UPDATE hackathons SET last_seen_at = ? WHERE uid = ?", (now, h.uid))
                     res.unchanged += 1
                     continue
-                for f, old_v, new_v in self._date_diff(old_raw, payload):
+                for f, old_v, new_v in self._changes(old_raw, payload):
                     self.db.execute(
                         "INSERT INTO date_changes (uid, field, old_value, new_value, changed_at) VALUES (?,?,?,?,?)",
                         (h.uid, f, old_v, new_v, now),
@@ -160,11 +180,38 @@ class Store:
                     res.date_changes.append((h.uid, f, old_v, new_v))
                 self.db.execute(
                     "UPDATE hackathons SET title=?, url=?, registration_closes_at=?, submission_deadline=?,"
-                    " starts_at=?, data=?, last_seen_at=? WHERE uid=?",
+                    " starts_at=?, owner=?, kind=?, country_code=?, data=?, last_seen_at=? WHERE uid=?",
                     (*cols, blob, now, h.uid),
                 )
                 res.updated += 1
         return res
+
+    @classmethod
+    def _changes(cls, old_raw: dict[str, Any], new: dict[str, Any]) -> list[tuple[str, str | None, str | None]]:
+        """Every row ``date_changes`` gets for one update: date moves, then the
+        other tracked facts, sorted by field."""
+        old = Hackathon.model_validate(old_raw).model_dump(mode="json")
+        return sorted(cls._date_diff(old, new) + cls._field_diff(old, new))
+
+    @staticmethod
+    def _field_diff(old: dict[str, Any], new: dict[str, Any]) -> list[tuple[str, str | None, str | None]]:
+        """Changes to prize, mode, location and team size ("Prize TBA" → "$5,000").
+        As with dates, a value published for the first time (often a detail
+        page read after the listing) isn't a change; one taken away is."""
+        def team(d: dict[str, Any]) -> str | None:
+            lo, hi = d.get("team_size_min"), d.get("team_size_max")
+            return None if lo is None and hi is None else f"{lo or '?'}–{hi or '?'}"
+
+        def value(d: dict[str, Any], f: str) -> str | None:
+            v = team(d) if f == "team_size" else d.get(f)
+            return None if v in (None, "") or (f == "mode" and v == "unknown") else str(v)
+
+        out = []
+        for f in TRACKED_FIELDS:
+            old_v, new_v = value(old, f), value(new, f)
+            if old_v is not None and old_v != new_v:
+                out.append((f, old_v, new_v))
+        return out
 
     @staticmethod
     def _date_diff(old_raw: dict[str, Any], new: dict[str, Any]) -> list[tuple[str, str | None, str | None]]:
@@ -277,10 +324,11 @@ class Store:
         return int(self.db.execute("SELECT version FROM catalog_version WHERE id = 1").fetchone()[0])
 
     def all(self, sources: Iterable[Source] | None = None, *, include_delisted: bool = False) -> list[Hackathon]:
-        """Listings from enabled sources only (``is_enabled``), so a disabled
-        source's listings vanish from lists, searches and merged groups at once,
-        and a hackathon also listed on an enabled source shows only that copy."""
-        clauses, args = [], []
+        """The public catalog: listings from enabled sources only (``is_enabled``),
+        so a disabled source's listings vanish from lists, searches and merged
+        groups at once, and a hackathon also listed on an enabled source shows
+        only that copy. Never a listing someone added by hand (``owned``)."""
+        clauses, args = ["owner IS NULL"], []
         if sources:
             srcs = [s.value for s in sources]
             clauses.append(f"source IN ({','.join('?' * len(srcs))})")
@@ -294,7 +342,31 @@ class Store:
         sql = "SELECT data FROM hackathons" + (" WHERE " + " AND ".join(clauses) if clauses else "")
         return [Hackathon.model_validate_json(r["data"]) for r in self.db.execute(sql, args)]
 
+    def owned(self, owner: str, *, include_delisted: bool = False) -> list[Hackathon]:
+        """Listings added by hand that ``owner`` ("u:<user_id>") may see, newest first."""
+        return [h for h, _ in self.owned_with_first_seen(owner, include_delisted=include_delisted)]
+
+    def owned_with_first_seen(self, owner: str, *,
+                              include_delisted: bool = False) -> list[tuple[Hackathon, str]]:
+        """``owned``, each with when it was added (``first_seen_at``), in the
+        same query: ``first_seen`` holds public listings only, and "newest" and
+        "new since your last visit" need these too."""
+        sql = ("SELECT data, first_seen_at FROM hackathons WHERE owner = ?"
+               + ("" if include_delisted else " AND delisted_at IS NULL"))
+        return [(Hackathon.model_validate_json(r["data"]), r["first_seen_at"])
+                for r in self.db.execute(sql + " ORDER BY first_seen_at DESC, uid", (owner,))]
+
+    def get_for(self, uid: str, user_id: str | None) -> Hackathon | None:
+        """A listing by uid as ``user_id`` may see it: one someone else added by
+        hand is None. Doesn't check ``is_enabled`` (see ``source_enabled``)."""
+        h = self.get(uid)
+        if h is not None and h.owner is not None and (user_id is None or h.owner != owner_key(user_id)):
+            return None
+        return h
+
     def get(self, uid: str) -> Hackathon | None:
+        """Any listing by uid, private ones included: code that shows it to a
+        user calls ``get_for`` (or checks ``owner`` and ``is_enabled`` itself)."""
         row = self.db.execute("SELECT data FROM hackathons WHERE uid = ?", (uid,)).fetchone()
         return Hackathon.model_validate_json(row["data"]) if row else None
 
@@ -302,6 +374,11 @@ class Store:
         r = self.db.execute("SELECT first_seen_at, last_seen_at, delisted_at FROM hackathons WHERE uid=?",
                             (uid,)).fetchone()
         return Meta(r["first_seen_at"], r["last_seen_at"], r["delisted_at"]) if r else None
+
+    def first_seen(self) -> dict[str, str]:
+        """uid -> ``first_seen_at`` of every public listing, for "newest" and
+        "new since last visit" (Phase 8.3). One query; the listings cache keeps it."""
+        return {r[0]: r[1] for r in self.db.execute("SELECT uid, first_seen_at FROM hackathons WHERE owner IS NULL")}
 
     def history(self, uid: str) -> list[sqlite3.Row]:
         return self.db.execute(

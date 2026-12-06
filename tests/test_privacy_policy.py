@@ -48,6 +48,8 @@ TABLES = {
     "notify_state": "when your last reminder check ran",
     "notify_retry": "if a channel failed to deliver a \"deadline moved\" alert, its text",
     "email_addresses": "Email addresses you confirm.",
+    "suggestions": "A hackathon you suggest for everyone waits for an administrator with your account noted",
+    "not_interested": "Which listings you marked “Not interested”, and when.",
     "invites": "the invite record notes which account used it",
 }
 
@@ -59,6 +61,12 @@ PREFS = {
     "notify_telegram_chat": "a Telegram chat id",
     "notify_discord_webhook": "a Discord webhook address",
     "remind_offsets": "when to be reminded",
+    # Phase 8.2-8.3: the profile and the last look at Discover
+    "profile_student": "whether you are a student",
+    "profile_country": "your country",
+    "profile_age": "your age",
+    "skills": "the skills you list",
+    "discover_seen_at": "when you last looked at Discover",
 }
 
 
@@ -109,6 +117,26 @@ def test_retention_periods_come_from_the_server(privacy):
     assert used and used <= set(RetentionOut.model_fields), used - set(RetentionOut.model_fields)
     # no period typed in by hand
     assert not re.search(r"\b\d+ (days|hours)\b", privacy)
+
+
+def test_listings_you_add_or_suggest_are_described(privacy):
+    # Phase 8.4: who sees them, the credit choice, what an admin may do, what a deletion clears
+    for words in ("seen only by you, never by other users or in the public list",
+                  "it is in your data download",
+                  "they can correct its details before deciding",
+                  "showing your GitHub user name only if you ticked “Credit me” (it starts unticked)",
+                  "A Google account can't be credited: its login is your email address, and Logr never shows that.",
+                  "You can take your name off at any time, also after approval",
+                  "it is removed if you delete your account",
+                  "If they reject it or take it down, the reason is kept with your suggestion",
+                  "show the suggester's GitHub user name only if they asked for credit; never an email address"):
+        assert words in privacy, words
+
+
+def test_hidden_listings_are_in_the_download(privacy):
+    from logr import userdata
+    assert "not_interested" in userdata.EXPORT_TABLES
+    assert "Kept until you undo it or delete your account; they are in your data download." in privacy
 
 
 def test_reminders_are_opt_in_is_stated(privacy):

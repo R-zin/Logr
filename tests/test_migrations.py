@@ -16,7 +16,7 @@ TABLES = {
     "hackathons", "date_changes", "enrichments", "sync_runs", "users", "tracked", "tracked_status_history",
     "tracked_team", "tracked_checklist", "saved_searches", "preferences", "feed_tokens", "notify_sent",
     "notify_state", "notify_retry", "scheduler_state", "locks", "sessions", "invites", "email_addresses",
-    "catalog_version",
+    "catalog_version", "suggestions", "not_interested",
 }
 
 
@@ -121,7 +121,7 @@ def test_v2_database_with_users_upgrades_to_sessions(tmp_path, monkeypatch):
     db.execute("INSERT INTO users (id, provider, login, name, created_at) VALUES ('github:1','github','a','A','t')")
     db.commit()
     monkeypatch.undo()
-    assert migrations.migrate(db) == [3, 4, 5]
+    assert migrations.migrate(db) == [3, 4, 5, 6]
     assert db.execute("SELECT id, disabled_at FROM users").fetchall() == [("github:1", None)]
     assert {"sessions", "invites"} <= tables(db)
 
@@ -137,7 +137,7 @@ def test_v3_database_upgrades_to_email_confirmation(tmp_path, monkeypatch):
                " VALUES ('u','k','email','2026-01-01T00:00:00Z')")
     db.commit()
     monkeypatch.undo()
-    assert migrations.migrate(db) == [4, 5]
+    assert migrations.migrate(db) == [4, 5, 6]
     assert "email_addresses" in tables(db)
     assert db.execute("SELECT suppressed FROM notify_sent").fetchall() == [(0,)]
 
@@ -152,7 +152,7 @@ def test_v4_database_with_listings_gets_a_working_catalog_version(tmp_path, monk
                " VALUES ('devpost:a','devpost','a','A','https://a','{}','t','t')")
     db.commit()
     monkeypatch.undo()
-    assert migrations.migrate(db) == [5]
+    assert migrations.migrate(db) == [5, 6]
     v = db.execute("SELECT version FROM catalog_version").fetchone()[0]
     with db:
         db.execute("UPDATE hackathons SET last_seen_at = 'u'")

@@ -5,8 +5,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, PlainSerializer
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
 
+from logr.manual import ListingFields
+from logr.models import Eligibility, Links, Money, Place, Prize
 from logr.tracking import Status
 
 
@@ -63,6 +65,28 @@ class ListingOut(BaseModel):
     approx_fields: list[str]
     next_deadline: DeadlineOut | None
     tracked_status: Status | None
+    # model v3 (Phase 8.1): None/empty when the source doesn't say
+    kind: str | None = None
+    eligibility: Eligibility | None = None
+    entry_fee: Money | None = None
+    is_free: bool | None = None
+    place: Place | None = None
+    event_tz: str | None = None
+    prizes: list[Prize] = []
+    application_required: bool | None = None
+    links: Links | None = None
+    winners_announced: bool | None = None
+    # Phase 8.2: reasons the signed-in user may not be eligible (their profile
+    # against ``eligibility``); shown as a badge, never used to hide a listing
+    eligibility_warnings: list[str] = []
+    # Phase 8.4: true for a listing the signed-in user added by hand (only its
+    # owner ever sees one); the login credited for a community listing
+    owned: bool = False
+    suggested_by: str | None = None
+    # Phase 8.3, set by GET /api/hackathons only: first seen by Logr after the
+    # user's last look at Discover; marked "not interested" (with include_hidden)
+    new: bool = False
+    hidden: bool = False
 
 
 class HackathonList(BaseModel):
@@ -71,6 +95,10 @@ class HackathonList(BaseModel):
     filter: dict[str, Any]
     saved: str | None
     now: UTCDateTime
+    # Phase 8.3: the last visit ``new`` is measured from (null: nothing is new),
+    # and how many of ``total`` are new
+    new_since: UTCDateTime | None = None
+    new_count: int = 0
 
 
 class RoundOut(BaseModel):
@@ -322,3 +350,99 @@ class InviteCreated(BaseModel):
     invite: InviteOut
     code: str  # shown this once; only its hash is stored
     url: str  # the dashboard with ?invite=<code>, ready to send
+
+
+# --- hackathons added by hand and suggestions for everyone (Phase 8.4) -----------
+# A hackathon added by hand is sent as ``logr.manual.ListingFields`` (POST and
+# PUT /api/hackathons) and comes back as a ListingOut with ``owned: true``.
+
+SuggestionStatus = Literal["pending", "approved", "rejected"]
+
+
+class SuggestionIn(BaseModel):
+    """Either ``uid`` (a hackathon you added by hand) or ``listing`` (a new one)."""
+
+    model_config = ConfigDict(extra="forbid")
+    uid: str | None = None
+    listing: ListingFields | None = None
+    # show your GitHub login on the listing once it's approved; off unless asked
+    # for, and refused (400) for an account without one (Google: an email address)
+    credit: bool = False
+
+    @model_validator(mode="after")
+    def _one(self) -> SuggestionIn:
+        if (self.uid is None) == (self.listing is None):
+            raise ValueError("give either uid (a hackathon you added) or listing (a new one)")
+        return self
+
+
+class SuggestionOut(BaseModel):
+    id: int
+    listing: ListingFields
+    credit: bool
+    status: SuggestionStatus
+    created_at: UTCDateTime
+    reviewed_at: UTCDateTime | None
+    reason: str | None  # why it was rejected or taken down
+    uid: str | None  # the public listing, once approved
+
+
+class SuggestionsOut(BaseModel):
+    suggestions: list[SuggestionOut]
+
+
+class DuplicateOut(BaseModel):
+    uid: str
+    title: str
+    url: str
+    source: str
+    why: Literal["same link", "same title and dates"]
+
+
+class AdminSuggestionOut(SuggestionOut):
+    user_id: str
+    login: str | None  # None once the account is deleted
+    reviewed_by: str | None
+    duplicates: list[DuplicateOut]  # public listings it may repeat (pending ones only)
+
+
+class AdminSuggestionsOut(BaseModel):
+    suggestions: list[AdminSuggestionOut]
+
+
+class ReasonIn(BaseModel):
+    reason: str = Field(max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("give a reason")
+        return v
+
+
+class TakeDownIn(BaseModel):
+    reason: str = Field(default="", max_length=500)
+
+
+# --- discovery: not interested, last visit (Phase 8.3) ----------------------------
+
+
+class NotInterestedIn(BaseModel):
+    uid: str = Field(max_length=300)
+
+
+class NotInterestedOut(BaseModel):
+    uid: str
+    at: UTCDateTime
+    hackathon: ListingOut | None = None  # null if the listing has gone
+
+
+class NotInterestedList(BaseModel):
+    items: list[NotInterestedOut]
+
+
+class SeenOut(BaseModel):
+    previous: UTCDateTime | None  # the visit before this one (null: the first)
+    seen_at: UTCDateTime

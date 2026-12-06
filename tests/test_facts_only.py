@@ -42,12 +42,15 @@ from logr.sync import SyncOptions, sync
 
 FIX = Path(__file__).parent / "fixtures"
 MAX_FACT_CHARS = 200
-LINK_FIELDS = {"url", "image_url"}
+LINK_FIELDS = {"url", "image_url", "submission", "gallery", "participants"}  # the last three: Hackathon.links
 FACT_FIELDS = {
     "source", "source_id", "title", "url", "organizer", "mode", "location", "themes", "prize",
     "participants", "team_size_min", "team_size_max", "image_url",
     "registration_opens_at", "registration_closes_at", "submission_deadline", "starts_at", "ends_at",
     "approx_fields", "rounds",
+    # model v3 (Phase 8.1): structured facts; their free-text parts are capped by the model
+    "kind", "eligibility", "entry_fee", "place", "event_tz", "prizes", "application_required", "links",
+    "winners_announced", "owner", "suggested_by",
 }
 ROUND_FIELDS = {"name", "kind", "starts_at", "ends_at"}
 # fixtures are from late November 2026: sync "then", so listings are open and get detail requests
@@ -60,7 +63,7 @@ LONG = (f"{MARK} Join us for an unforgettable weekend of building. This hackatho
 SHORT = f"{MARK} Build. Ship. Win."
 # description-like keys the sources (or ones like them) send
 PROSE_KEYS = ("description", "desc", "tagline", "about", "summary", "details", "description_md",
-              "eligibility_requirement_invite_only_description", "rules")
+              "eligibility_requirement_invite_only_description", "rules", "intro")
 
 
 def poison(item: dict[str, Any]) -> dict[str, Any]:
@@ -99,10 +102,50 @@ def poisoned_payloads() -> dict[str, Any]:
     for e in luma["entries"]:
         poison(e)
         poison(e["event"])
+    # Phase 8.1: the model v3 fixtures (eligibility, fees, prizes, an invite-only event) go through it too
+    unstop["data"]["data"] += [poison(x) for x in _load("unstop_v3.json")["data"]["data"]]
+    devpost["hackathons"] += [poison(h) for h in _load("devpost_v3.json")["hackathons"]]
     dates = (FIX / "devpost_dates.html").read_text().replace(
         '<div id="challenge-dates">', f'<div class="description"><p>{LONG}</p></div><div id="challenge-dates">')
+    # Phase 8.5 sources
+    hackclub = [poison(e) for e in _load("hackclub.json")]
+    hackerearth = _load("hackerearth.json")
+    for e in hackerearth["response"]:
+        poison(e)
     return {"devpost": devpost, "devfolio": devfolio, "unstop": unstop, "unstop_competition": comp,
-            "hack2skill": h2s, "luma": luma, "devpost_dates": dates}
+            "hack2skill": h2s, "luma": luma, "devpost_dates": dates, "hackclub": hackclub,
+            "mlh": _poisoned_mlh(), "hackquest": _poisoned_hackquest(), "hackerearth": hackerearth}
+
+
+def _poisoned_mlh() -> str:
+    """MLH's page with prose planted in every event (its data is JSON in a script tag)."""
+    page = (FIX / "mlh.html").read_text()
+    m = re.search(r'(<script data-page="app" type="application/json">)(.*?)(</script>)', page, re.S)
+    assert m, "mlh.html has no data-page script"
+    data = json.loads(m.group(2))
+    for e in data["props"]["upcomingEvents"] + data["props"]["pastEvents"]:
+        poison(e)
+        poison(e["customFields"])
+    return page[:m.start(2)] + json.dumps(data).replace("/", "\\/") + page[m.end(2):]
+
+
+def _poisoned_hackquest() -> str:
+    """HackQuest's page with prose planted in every hackathon. Its data is a React
+    stream split over script tags; the hackathon lists are ``<id>:{"data":[...]}`` rows."""
+    page = (FIX / "hackquest.html").read_text()
+    chunks = re.findall(r"self\.__next_f\.push\((\[.*?\])\)</script>", page, re.S)
+    stream = "".join(json.loads(c)[1] for c in chunks)
+
+    def plant(m: re.Match[str]) -> str:
+        rows = json.loads(m.group(2))
+        for h in rows["data"]:
+            poison(h)
+            poison(h["info"])
+        return f"{m.group(1)}:{json.dumps(rows)}"
+
+    stream, n = re.subn(r'^([0-9a-f]+):(\{"data":\[.*)$', plant, stream, flags=re.M)
+    assert n >= 2, "hackquest.html has no hackathon lists"
+    return f"<html><body><script>self.__next_f.push({json.dumps([1, stream])})</script></body></html>"
 
 
 def fixture_http(payloads: dict[str, Any], served: set[str]) -> Http:
@@ -123,10 +166,19 @@ def fixture_http(payloads: dict[str, Any], served: set[str]) -> Http:
             name = "hack2skill"
         elif host == "api.lu.ma":
             name = "luma"
+        elif host == "hackathons.hackclub.com":
+            name = "hackclub"
+        elif host == "www.mlh.com":
+            name = "mlh"
+        elif host == "www.hackquest.io":
+            name = "hackquest"
+        elif host == "www.hackerearth.com":
+            name = "hackerearth"
         else:
             return httpx.Response(404)
         served.add(name)
-        return httpx.Response(200, json=payloads[name])
+        body = payloads[name]
+        return httpx.Response(200, text=body) if isinstance(body, str) else httpx.Response(200, json=body)
 
     return Http(httpx.Client(transport=httpx.MockTransport(handler)), min_interval=0, retries=0)
 
@@ -134,7 +186,8 @@ def fixture_http(payloads: dict[str, Any], served: set[str]) -> Http:
 @pytest.fixture(scope="module")
 def synced(tmp_path_factory) -> Store:
     mp = pytest.MonkeyPatch()
-    mp.delenv("LOGR_SOURCES", raising=False)
+    # every connector, including those off by default until their owners agree (DEFAULT_OFF)
+    mp.setenv("LOGR_SOURCES", ",".join(s.value for s in CONNECTORS))
     mp.setattr(logr.sync, "utcnow", lambda: WHEN)
     served: set[str] = set()
     store = Store(tmp_path_factory.mktemp("facts") / "facts.db")
@@ -145,7 +198,8 @@ def synced(tmp_path_factory) -> Store:
         mp.undo()
     assert all(r.error is None for r in reports), [r.error for r in reports]
     # every fixture was used, and both enrichers wrote to the cache
-    assert served == {"devpost", "devfolio", "unstop", "unstop_competition", "hack2skill", "luma", "devpost_dates"}
+    assert served == {"devpost", "devfolio", "unstop", "unstop_competition", "hack2skill", "luma", "devpost_dates",
+                      "hackclub", "mlh", "hackquest", "hackerearth"}
     enriched = {r.source: r.enriched for r in reports}
     assert enriched[Source.DEVPOST] > 0 and enriched[Source.UNSTOP] > 0
     return store
@@ -206,6 +260,27 @@ def test_the_listing_model_holds_only_facts():
     # Adding a field to Hackathon is a deliberate choice: is it a fact or copied text?
     # Update FACT_FIELDS (and docs/SOURCES.md, "What Logr stores") only for facts.
     assert set(Hackathon.model_fields) - {"fetched_at"} == FACT_FIELDS
+
+
+def test_the_v3_facts_were_stored(synced):
+    # the guard above only means something if the new fields were really synced
+    nexus, invite = synced.get("unstop:1825823"), synced.get("devpost:39001")
+    assert nexus.eligibility.raw_text == "Engineering Students, Undergraduate" and nexus.entry_fee.amount == 599
+    assert nexus.prizes[0].non_cash == "The best work gets an internship offer"
+    assert invite.eligibility.raw_text == "Open to Acme Corp employees and invited partners only."
+
+
+def test_who_is_invited_is_the_one_statement_kept_and_it_is_capped():
+    # Devpost's eligibility text for an invite-only event is the source's own words
+    # (Eligibility.raw_text, PLAN.md 8.1): kept as one line of at most 200 characters.
+    # For any other event the same field is ignored (the poisoned sync above).
+    item = poison(_load("devpost_v3.json")["hackathons"][0] | {"eligibility_requirement_invite_only_description": LONG})
+    (h,) = CONNECTORS[Source.DEVPOST].parse({"hackathons": [item]})
+    data = h.model_dump(mode="json", exclude={"fetched_at"})
+    assert _check_record(h.uid, data) == []
+    assert h.eligibility.raw_text.startswith(MARK) and len(h.eligibility.raw_text) <= MAX_FACT_CHARS
+    rest = json.dumps(data | {"eligibility": None})
+    assert MARK not in rest, "source wording leaked outside eligibility.raw_text"
 
 
 def test_the_rule_catches_prose():

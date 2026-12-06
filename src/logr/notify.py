@@ -84,9 +84,10 @@ import httpx
 
 from logr import emailconfirm, locks, migrations
 from logr.dedupe import best_records
-from logr.models import Deadline, Hackathon
+from logr.models import Deadline, Hackathon, Source, in_zone
 from logr.searches import Preferences
-from logr.store import Store
+from logr.sources import CONNECTORS
+from logr.store import DATE_CHANGE_SQL, Store
 from logr.tracking import TERMINAL, Tracker, upcoming
 
 DEFAULT_OFFSETS: tuple[timedelta, ...] = (timedelta(days=7), timedelta(days=1), timedelta(hours=3))
@@ -445,6 +446,17 @@ def _coverage_drops(store: Store, run: sqlite3.Row) -> list[tuple[str, float, fl
     return out
 
 
+def _may_be_empty(source: str) -> bool:
+    """A source whose feed can hold no hackathon on a normal day
+    (``Connector.may_be_empty``): its connector fails the run instead when the
+    feed itself is empty, so fetching nothing isn't news."""
+    try:
+        conn = CONNECTORS.get(Source(source))
+    except ValueError:
+        return False
+    return bool(conn and conn.may_be_empty)
+
+
 def health_messages(store: Store, now: datetime) -> list[Message]:
     now = _aware(now)
     out: list[Message] = []
@@ -458,7 +470,7 @@ def health_messages(store: Store, now: datetime) -> list[Message]:
                 kind="health", key=f"health:error:{source}:{run_id}",
                 subject=f"⚠️ Logr sync: {source} failed",
                 text=f"The latest {source} sync failed{when}:\n{err}\n\nListings from {source} are not being updated."))
-        elif r["finished_at"] and not r["fetched"]:
+        elif r["finished_at"] and not r["fetched"] and not _may_be_empty(source):
             # an unfinished run (finished_at NULL) is still in progress: not "empty"
             out.append(Message(
                 kind="health", key=f"health:empty:{source}:{run_id}",
@@ -736,13 +748,13 @@ def _tzname(dt: datetime) -> str:
 
 def _fmt_long(dt: datetime, tz) -> str:
     """"Thu 24 Dec 2026, 23:59 IST"."""
-    d = dt.astimezone(tz)
+    d = in_zone(dt, tz)
     return f"{d:%a} {d.day} {d:%b %Y}, {d:%H:%M} {_tzname(d)}"
 
 
 def _fmt_short(dt: datetime, tz) -> str:
     """"24 Dec 23:59"."""
-    d = dt.astimezone(tz)
+    d = in_zone(dt, tz)
     return f"{d.day} {d:%b %H:%M}"
 
 
@@ -862,7 +874,7 @@ def _moved(row: sqlite3.Row, h: Hackathon | None, uid: str, tz) -> tuple[Message
             head = f"{title}: {label} date removed (was {old_s})"
             detail = []
         else:
-            new_s = f"{_fmt_short(new_dt, tz)} {_tzname(new_dt.astimezone(tz))}" if new_dt else new_v
+            new_s = f"{_fmt_short(new_dt, tz)} {_tzname(in_zone(new_dt, tz))}" if new_dt else new_v
             head = f"{title}: {label} moved from {old_s} to {new_s}"
             if old_dt and new_dt and old_dt != new_dt:
                 delta = new_dt - old_dt
@@ -893,7 +905,7 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     items: list[tuple[datetime, int, str, Message]] = []
     suppressed: list[str] = []
     for t in tracker.all():
-        h = best.get(t.uid) or store.get(t.uid)
+        h = best.get(t.uid) or store.get_for(t.uid, user_id)
         for d in upcoming(h, t, now):
             due = [o for o in offsets if d.at - o <= now < d.at]
             if due:
@@ -908,19 +920,22 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
             suppressed.extend(_rem_key(t.uid, d, int(o.total_seconds())) for o in due if o != smallest)
         if not moved or t.status in TERMINAL:
             continue
+        if h is None and store.get(t.uid) is not None:
+            continue  # someone else's listing added by hand: not even that it moved (Phase 8.4)
         # changes since the previous pass, but never from before the user tracked it
         after = max(since, t.added_at) if since is not None else t.added_at
-        own = store.get(t.uid) or h
+        own = store.get_for(t.uid, user_id) or h
         # Your record's history, plus that of the merged group's best record: its
         # dates are the ones you're shown and reminded of. Twins often report the
         # same move (in one sync, or a pass apart), so a row whose new value is the
         # one last seen for that field is an echo. A single record never echoes:
-        # each of its changes differs from the one before.
+        # each of its changes differs from the one before. Only dates: the
+        # table also records prize, mode, location and team size (Phase 8.3).
         uids = [t.uid] if h is None or h.uid == t.uid else [t.uid, h.uid]
         last: dict[str, str | None] = {}
         for row in store.db.execute(
                 "SELECT id, field, old_value, new_value, changed_at FROM date_changes "
-                f"WHERE uid IN ({','.join('?' * len(uids))}) ORDER BY id", uids).fetchall():
+                f"WHERE uid IN ({','.join('?' * len(uids))}) AND {DATE_CHANGE_SQL} ORDER BY id", uids).fetchall():
             echo = row["field"] in last and last[row["field"]] == row["new_value"]
             last[row["field"]] = row["new_value"]
             changed = _parse_dt_opt(row["changed_at"])
