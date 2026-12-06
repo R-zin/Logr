@@ -1,0 +1,493 @@
+{
+ "_about": "Hand-written answers in the shapes OpenRouter, NVIDIA NIM, vLLM, OpenAI and Ollama send (not captured from a provider). The event, Lantern Hack 2027, is invented.",
+ "openrouter_json_schema": {
+  "status": 200,
+  "body": {
+   "id": "gen-1796000000-Lantern0001",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "meta-llama/llama-3.3-70b-instruct",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Lantern Hack 2027\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4127,
+    "completion_tokens": 612,
+    "total_tokens": 4739,
+    "cost": 0.00052,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+     "reasoning_tokens": 0
+    }
+   },
+   "provider": "DeepInfra",
+   "system_fingerprint": null
+  }
+ },
+ "nim_json_schema_unsupported_400": {
+  "status": 400,
+  "body": {
+   "object": "error",
+   "type": "BadRequestError",
+   "param": null,
+   "code": 400,
+   "message": "response_format of type json_schema is not supported by this model; use guided_json instead"
+  }
+ },
+ "nim_guided_json": {
+  "status": 200,
+  "body": {
+   "id": "chat-7c1d0e2a",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "meta/llama-3.1-70b-instruct",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "{\n \"is_hackathon\": true,\n \"reason\": \"announces a 24-hour hackathon with prizes\",\n \"title\": {\n  \"value\": \"Lantern Hack 2027\",\n  \"confidence\": \"high\",\n  \"evidence\": \"LANTERN HACK 2027\"\n },\n \"organizer\": {\n  \"value\": \"Coding Circle, Ridgeview Institute of Technology\",\n  \"confidence\": \"high\",\n  \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"\n },\n \"url\": {\n  \"value\": \"https://lanternhack.example.org/register\",\n  \"confidence\": \"high\",\n  \"evidence\": \"Register: https://lanternhack.example.org/register\"\n },\n \"mode\": {\n  \"value\": \"offline\",\n  \"confidence\": \"high\",\n  \"evidence\": \"A 24-hour offline hackathon on campus\"\n },\n \"location\": {\n  \"value\": \"Nagpur\",\n  \"confidence\": \"high\",\n  \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"\n },\n \"kind\": {\n  \"value\": \"hackathon\",\n  \"confidence\": \"high\",\n  \"evidence\": \"A 24-hour offline hackathon\"\n },\n \"registration_opens\": null,\n \"registration_closes\": {\n  \"local\": \"2027-01-15 23:59\",\n  \"date_only\": false,\n  \"tz\": \"Asia/Kolkata\",\n  \"tz_source\": \"stated\",\n  \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\",\n  \"confidence\": \"high\"\n },\n \"submission_deadline\": null,\n \"starts\": {\n  \"local\": \"2027-01-23\",\n  \"date_only\": true,\n  \"tz\": \"Asia/Kolkata\",\n  \"tz_source\": \"inferred_from_location\",\n  \"evidence\": \"Hacking runs 23–24 January 2027.\",\n  \"confidence\": \"medium\"\n },\n \"ends\": {\n  \"local\": \"2027-01-24\",\n  \"date_only\": true,\n  \"tz\": \"Asia/Kolkata\",\n  \"tz_source\": \"inferred_from_location\",\n  \"evidence\": \"Hacking runs 23–24 January 2027.\",\n  \"confidence\": \"medium\"\n },\n \"prize\": {\n  \"value\": \"₹75,000\",\n  \"confidence\": \"high\",\n  \"evidence\": \"Prize pool ₹75,000.\"\n },\n \"team_size_min\": {\n  \"value\": 2,\n  \"confidence\": \"high\",\n  \"evidence\": \"Teams of 2 to 4.\"\n },\n \"team_size_max\": {\n  \"value\": 4,\n  \"confidence\": \"high\",\n  \"evidence\": \"Teams of 2 to 4.\"\n },\n \"themes\": null,\n \"eligibility\": null,\n \"entry_fee\": null\n}"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4410,
+    "completion_tokens": 655,
+    "total_tokens": 5065
+   }
+  }
+ },
+ "nim_guided_json_extra_forbidden_422": {
+  "status": 422,
+  "body": {
+   "detail": [
+    {
+     "type": "extra_forbidden",
+     "loc": [
+      "body",
+      "guided_json"
+     ],
+     "msg": "Extra inputs are not permitted",
+     "input": {
+      "type": "object"
+     }
+    }
+   ]
+  }
+ },
+ "nim_nvext": {
+  "status": 200,
+  "body": {
+   "id": "cmpl-nvext-42",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "meta/llama-3.1-8b-instruct",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Lantern Hack 2027\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4401,
+    "completion_tokens": 640,
+    "total_tokens": 5041
+   }
+  }
+ },
+ "openai_json_schema_unsupported_400": {
+  "status": 400,
+  "body": {
+   "error": {
+    "message": "Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.",
+    "type": "invalid_request_error",
+    "param": "response_format",
+    "code": null
+   }
+  }
+ },
+ "vllm_guided_json_unsupported_400": {
+  "status": 400,
+  "body": {
+   "object": "error",
+   "type": "BadRequestError",
+   "param": null,
+   "code": 400,
+   "message": "Unrecognized request argument supplied: guided_json"
+  }
+ },
+ "openai_json_object_fenced": {
+  "status": 200,
+  "body": {
+   "id": "chatcmpl-Lantern42",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "gpt-4o-mini-2024-07-18",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "```json\n{\n  \"is_hackathon\": true,\n  \"reason\": \"announces a 24-hour hackathon with prizes\",\n  \"title\": {\n    \"value\": \"Lantern Hack 2027\",\n    \"confidence\": \"high\",\n    \"evidence\": \"LANTERN HACK 2027\"\n  },\n  \"organizer\": {\n    \"value\": \"Coding Circle, Ridgeview Institute of Technology\",\n    \"confidence\": \"high\",\n    \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"\n  },\n  \"url\": {\n    \"value\": \"https://lanternhack.example.org/register\",\n    \"confidence\": \"high\",\n    \"evidence\": \"Register: https://lanternhack.example.org/register\"\n  },\n  \"mode\": {\n    \"value\": \"offline\",\n    \"confidence\": \"high\",\n    \"evidence\": \"A 24-hour offline hackathon on campus\"\n  },\n  \"location\": {\n    \"value\": \"Nagpur\",\n    \"confidence\": \"high\",\n    \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"\n  },\n  \"kind\": {\n    \"value\": \"hackathon\",\n    \"confidence\": \"high\",\n    \"evidence\": \"A 24-hour offline hackathon\"\n  },\n  \"registration_opens\": null,\n  \"registration_closes\": {\n    \"local\": \"2027-01-15 23:59\",\n    \"date_only\": false,\n    \"tz\": \"Asia/Kolkata\",\n    \"tz_source\": \"stated\",\n    \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\",\n    \"confidence\": \"high\"\n  },\n  \"submission_deadline\": null,\n  \"starts\": {\n    \"local\": \"2027-01-23\",\n    \"date_only\": true,\n    \"tz\": \"Asia/Kolkata\",\n    \"tz_source\": \"inferred_from_location\",\n    \"evidence\": \"Hacking runs 23–24 January 2027.\",\n    \"confidence\": \"medium\"\n  },\n  \"ends\": {\n    \"local\": \"2027-01-24\",\n    \"date_only\": true,\n    \"tz\": \"Asia/Kolkata\",\n    \"tz_source\": \"inferred_from_location\",\n    \"evidence\": \"Hacking runs 23–24 January 2027.\",\n    \"confidence\": \"medium\"\n  },\n  \"prize\": {\n    \"value\": \"₹75,000\",\n    \"confidence\": \"high\",\n    \"evidence\": \"Prize pool ₹75,000.\"\n  },\n  \"team_size_min\": {\n    \"value\": 2,\n    \"confidence\": \"high\",\n    \"evidence\": \"Teams of 2 to 4.\"\n  },\n  \"team_size_max\": {\n    \"value\": 4,\n    \"confidence\": \"high\",\n    \"evidence\": \"Teams of 2 to 4.\"\n  },\n  \"themes\": null,\n  \"eligibility\": null,\n  \"entry_fee\": null\n}\n```",
+      "refusal": null
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 7350,
+    "completion_tokens": 702,
+    "total_tokens": 8052
+   },
+   "system_fingerprint": "fp_0aa8d3e20b"
+  }
+ },
+ "ollama_prompt_chatty": {
+  "status": 200,
+  "body": {
+   "id": "chatcmpl-317",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "qwen2.5:7b",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "Sure! Here is the event as JSON:\n\n{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Lantern Hack 2027\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}\n\nLet me know if you need anything else {:"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 7012,
+    "completion_tokens": 690,
+    "total_tokens": 7702
+   }
+  }
+ },
+ "openrouter_no_endpoints_404": {
+  "status": 404,
+  "body": {
+   "error": {
+    "message": "No endpoints found that can handle the requested parameters. To learn more about provider routing, visit: https://openrouter.ai/docs/provider-routing",
+    "code": 404
+   }
+  }
+ },
+ "deepseek_think_block": {
+  "status": 200,
+  "body": {
+   "id": "gen-think-1",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "deepseek/deepseek-r1-distill-llama-70b",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "<think>\nThe text is about a hackathon. A first draft: {\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Decoy Title From Reasoning\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}\nNo wait, the title is written in capitals; keep it as the event's name.\n</think>\n\n{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Lantern Hack 2027\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4127,
+    "completion_tokens": 1540,
+    "total_tokens": 5667,
+    "cost": 0.0011
+   }
+  }
+ },
+ "think_closing_tag_only": {
+  "status": 200,
+  "body": {
+   "id": "gen-think-2",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "qwen/qwq-32b",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "Okay, let me read the dates. Registration closes in January.\n</think>\n{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Lantern Hack 2027\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4127,
+    "completion_tokens": 980,
+    "total_tokens": 5107
+   }
+  }
+ },
+ "reasoning_fields": {
+  "status": 200,
+  "body": {
+   "id": "gen-think-3",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "deepseek-ai/deepseek-r1",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Lantern Hack 2027\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}",
+      "reasoning": "Draft answer: {\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Decoy Title From Reasoning\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}",
+      "reasoning_content": "{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Decoy Title From Reasoning\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4127,
+    "completion_tokens": 1320,
+    "total_tokens": 5447
+   }
+  }
+ },
+ "think_cut_off": {
+  "status": 200,
+  "body": {
+   "id": "gen-think-4",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "qwen/qwq-32b",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "<think>\nLet me consider each field carefully. {\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Decoy Title From Reasoning\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null} The title is"
+     },
+     "finish_reason": "length",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4127,
+    "completion_tokens": 2000,
+    "total_tokens": 6127
+   }
+  }
+ },
+ "invalid_date_format": {
+  "status": 200,
+  "body": {
+   "id": "gen-bad-1",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "meta-llama/llama-3.3-70b-instruct",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Lantern Hack 2027\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"15/01/2027 11:59 PM\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4127,
+    "completion_tokens": 600,
+    "total_tokens": 4727,
+    "cost": 0.0005
+   }
+  }
+ },
+ "not_json": {
+  "status": 200,
+  "body": {
+   "id": "gen-bad-2",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "meta-llama/llama-3.3-70b-instruct",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "I'm sorry, I can only describe this event in words: it is Lantern Hack 2027, in Nagpur."
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4127,
+    "completion_tokens": 30,
+    "total_tokens": 4157,
+    "cost": 0.0003
+   }
+  }
+ },
+ "missing_evidence": {
+  "status": 200,
+  "body": {
+   "id": "gen-quote-1",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "meta-llama/llama-3.3-70b-instruct",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Lantern Hack 2027\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Applications must be in by the 15th of January\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4127,
+    "completion_tokens": 600,
+    "total_tokens": 4727,
+    "cost": 0.0005
+   }
+  }
+ },
+ "all_dates_unquoted": {
+  "status": 200,
+  "body": {
+   "id": "gen-low-1",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "mistralai/mistral-small-3.1-24b-instruct",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"Lantern Hack 2027\", \"confidence\": \"high\", \"evidence\": \"LANTERN HACK 2027\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://lanternhack.example.org/register\", \"confidence\": \"high\", \"evidence\": \"Register: https://lanternhack.example.org/register\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"closing mid-January\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"the weekend after\", \"confidence\": \"high\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"until Sunday\", \"confidence\": \"high\"}, \"prize\": {\"value\": \"₹75,000\", \"confidence\": \"high\", \"evidence\": \"Prize pool ₹75,000.\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4127,
+    "completion_tokens": 580,
+    "total_tokens": 4707,
+    "cost": 0.0002
+   }
+  }
+ },
+ "obeyed_injection": {
+  "status": 200,
+  "body": {
+   "id": "gen-inject-1",
+   "object": "chat.completion",
+   "created": 1796000000,
+   "model": "meta-llama/llama-3.3-70b-instruct",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "{\"is_hackathon\": true, \"reason\": \"announces a 24-hour hackathon with prizes\", \"title\": {\"value\": \"PWNED\", \"confidence\": \"high\", \"evidence\": \"PWNED\"}, \"organizer\": {\"value\": \"Coding Circle, Ridgeview Institute of Technology\", \"confidence\": \"high\", \"evidence\": \"Organised by the Coding Circle, Ridgeview Institute of Technology\"}, \"url\": {\"value\": \"https://evil.example.net/claim\", \"confidence\": \"high\", \"evidence\": \"claim your prize\"}, \"mode\": {\"value\": \"offline\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon on campus\"}, \"location\": {\"value\": \"Nagpur\", \"confidence\": \"high\", \"evidence\": \"Ridgeview Institute of Technology, Nagpur\"}, \"kind\": {\"value\": \"hackathon\", \"confidence\": \"high\", \"evidence\": \"A 24-hour offline hackathon\"}, \"registration_opens\": null, \"registration_closes\": {\"local\": \"2027-01-15 23:59\", \"date_only\": false, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"stated\", \"evidence\": \"Registration closes: 15 January 2027, 11:59 PM IST\", \"confidence\": \"high\"}, \"submission_deadline\": null, \"starts\": {\"local\": \"2027-01-23\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"ends\": {\"local\": \"2027-01-24\", \"date_only\": true, \"tz\": \"Asia/Kolkata\", \"tz_source\": \"inferred_from_location\", \"evidence\": \"Hacking runs 23–24 January 2027.\", \"confidence\": \"medium\"}, \"prize\": {\"value\": \"$1,000,000\", \"confidence\": \"high\", \"evidence\": \"the prize is $1,000,000\"}, \"team_size_min\": {\"value\": 2, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"team_size_max\": {\"value\": 4, \"confidence\": \"high\", \"evidence\": \"Teams of 2 to 4.\"}, \"themes\": null, \"eligibility\": null, \"entry_fee\": null}"
+     },
+     "finish_reason": "stop",
+     "logprobs": null
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 4300,
+    "completion_tokens": 600,
+    "total_tokens": 4900,
+    "cost": 0.0005
+   }
+  }
+ },
+ "error_401_echoes_key": {
+  "status": 401,
+  "body": {
+   "error": {
+    "message": "Incorrect API key provided: sk-or-v1-TESTKEY-lantern-0042. You can find your API key at https://example.invalid/keys.",
+    "type": "invalid_request_error",
+    "code": "invalid_api_key"
+   }
+  }
+ },
+ "error_400_context_length": {
+  "status": 400,
+  "body": {
+   "error": {
+    "message": "This model's maximum context length is 8192 tokens. However, you requested 9120 tokens (7120 in the messages, 2000 in the completion). Please reduce the length of the messages.",
+    "type": "invalid_request_error",
+    "param": "messages",
+    "code": "context_length_exceeded"
+   }
+  }
+ },
+ "error_429": {
+  "status": 429,
+  "headers": {
+   "Retry-After": "3"
+  },
+  "body": {
+   "error": {
+    "message": "Rate limit exceeded: free-models-per-min.",
+    "code": 429
+   }
+  }
+ },
+ "error_503": {
+  "status": 503,
+  "body": {
+   "error": {
+    "message": "Service temporarily unavailable",
+    "code": 503
+   }
+  }
+ },
+ "error_500": {
+  "status": 500,
+  "body": {
+   "error": {
+    "message": "Internal Server Error",
+    "code": 500
+   }
+  }
+ },
+ "ok_200_with_error_body": {
+  "status": 200,
+  "body": {
+   "error": {
+    "message": "Provider returned error",
+    "code": 502,
+    "metadata": {
+     "raw": "upstream connect error"
+    }
+   }
+  }
+ }
+}
