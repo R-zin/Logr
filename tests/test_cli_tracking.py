@@ -8,6 +8,7 @@ import pytest
 
 from logr import cli
 from logr.models import Hackathon, Mode, Source
+from logr.scopes import Scope
 from logr.searches import Filter, Preferences
 from logr.store import Store
 from logr.tracking import Status, Tracker
@@ -49,7 +50,7 @@ def run(db, *argv, tz=None):
 
 
 def tracker(db):
-    return Tracker(Store(db).db)
+    return Tracker(Store(db).db, Scope.user("local"))
 
 
 # --- track / untrack / mark ---------------------------------------------------

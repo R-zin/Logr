@@ -23,6 +23,7 @@ from logr.auth import AuthConfig, OAuthProvider, User
 from logr.cli import select
 from logr.dedupe import group
 from logr.models import Hackathon, Mode, Source
+from logr.scopes import Scope
 from logr.searches import Filter, Preferences, SavedSearches, prize_usd
 from logr.store import Store
 from logr.tracking import Status, Tracker
@@ -88,10 +89,10 @@ def catalog(tmp_path):
     s = Store(path)
     # open listings without a twin, so each shows under its own uid
     solo = [lst.primary.uid for lst in group(s.all()) if not lst.others and lst.primary.is_open()]
-    Tracker(s.db, A).track(solo[0], Status.INTERESTED)
-    Tracker(s.db, A).track(solo[1], Status.REGISTERED)
-    Tracker(s.db, B).track(solo[1], Status.WON)
-    Tracker(s.db, B).track(solo[2], Status.SUBMITTED)
+    Tracker(s.db, Scope.user(A)).track(solo[0], Status.INTERESTED)
+    Tracker(s.db, Scope.user(A)).track(solo[1], Status.REGISTERED)
+    Tracker(s.db, Scope.user(B)).track(solo[1], Status.WON)
+    Tracker(s.db, Scope.user(B)).track(solo[2], Status.SUBMITTED)
     # A's dashboard opens on a saved search (default_search)
     SavedSearches(s.db, A).save("mine", Filter(modes=[Mode.ONLINE], within_days=40))
     Preferences(s.db, A).set("default_search", "mine")
@@ -281,7 +282,7 @@ def _listing_ref(store: Store, user_id: str | None, now: datetime, f: Filter, me
     rows = select(store.all(f.sources, include_delisted=f.include_closed), now=now, merge=merge, filter=f)
     if sort == "prize":
         rows.sort(key=lambda lst: (prize_usd(lst.primary.prize) is None, -(prize_usd(lst.primary.prize) or 0.0)))
-    tracked = {t.uid: t.status.value for t in Tracker(store.db, user_id).all()} if user_id else {}
+    tracked = {t.uid: t.status.value for t in Tracker(store.db, Scope.user(user_id)).all()} if user_id else {}
     shape = View(store, None, now=now)
     out = []
     for lst in rows[offset: offset + limit]:
@@ -334,7 +335,7 @@ def test_cached_tracked_list_and_detail_equal_the_uncached_path(catalog, monkeyp
     delisted = next(h.uid for h in ref.all(include_delisted=True) if ref.meta(h.uid).delisted_at)  # type: ignore[union-attr]
     far = datetime.max.replace(tzinfo=UTC)
     for who in (A, B):
-        Tracker(ref.db, who).track(delisted)
+        Tracker(ref.db, Scope.user(who)).track(delisted)
         old = View(ref, _user(who), now=frozen)  # no cache: loads and merges for this request alone
         expected = sorted(old.tracked_list(), key=lambda o: (o.next_action is None,
                                                               o.next_action.at if o.next_action else far))
@@ -445,7 +446,7 @@ def test_etag_on_detail_and_tracked_list(catalog):
 def test_tracked_list_with_50_tracked_runs_at_most_10_statements(catalog, sql_log):
     path, _, clients, solo = catalog
     s = Store(path)
-    tr = Tracker(s.db, B)
+    tr = Tracker(s.db, Scope.user(B))
     added = []
     for h in s.all(include_delisted=True):
         if len(tr.all()) == 48:
@@ -455,12 +456,13 @@ def test_tracked_list_with_50_tracked_runs_at_most_10_statements(catalog, sql_lo
             tr.add_member(h.uid, "Asha")
             tr.add_todo(h.uid, "deck", datetime.now(UTC) + timedelta(days=2))
             tr.set_status(h.uid, Status.REGISTERED)
+            tr.append_note(h.uid, "kickoff\nat noon")  # notes are rows since Phase 9: still no query per item
             added.append(h.uid)
     # imported from another server: tracked, but their listings aren't here
     for gone in ("devpost:imported-1", "luma:imported-2"):
         with s.db:
-            s.db.execute("INSERT INTO tracked (user_id, uid, status, added_at, updated_at) VALUES (?,?,?,?,?)",
-                         (B, gone, "interested", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"))
+            s.db.execute("INSERT INTO tracked (scope_id, uid, status, added_at, updated_at) VALUES (?,?,?,?,?)",
+                         (Scope.user(B).key, gone, "interested", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"))
     assert len(tr.all()) == 50
     s.close()
     c = clients[B]
@@ -470,6 +472,7 @@ def test_tracked_list_with_50_tracked_runs_at_most_10_statements(catalog, sql_lo
     assert r.status_code == 200 and len(r.json()) == 50
     one = {o["uid"]: o for o in r.json()}[added[0]]
     assert one["team"] == ["Asha"] and one["checklist"][0]["text"] == "deck" and len(one["history"]) == 2
+    assert one["notes"].endswith(" UTC] kickoff\nat noon")
     assert {o["uid"]: o for o in r.json()}["devpost:imported-1"]["hackathon"] is None
     assert len(sql_log) <= 10, "\n".join(sql_log)
 

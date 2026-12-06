@@ -67,6 +67,17 @@ class Level(StrEnum):
 
 # Facts only (docs/SOURCES.md): free text copied from a source is capped.
 SHORT_TEXT = 200
+# A link or a host name in text someone chose: scheme://..., www., or dotted names ending
+# in a top-level domain (what GitHub and mail programs turn into links).
+_URLISH = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://\S*|\bwww\.\S*|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b\S*")
+
+
+def defang(text: str) -> str:
+    """Text one person chose that Logr shows someone else where a program may
+    turn links into clickable ones (an invitation email and its HTML part, a
+    portfolio on GitHub): anything that looks like a link or a host name gets
+    look-alike dots and colons (Phase 9 review), so nothing becomes a link."""
+    return _URLISH.sub(lambda m: m.group(0).replace(".", "\u2024").replace(":", "\u2236"), text)
 _ISO2 = re.compile(r"[A-Z]{2}")
 _ISO4217 = re.compile(r"[A-Z]{3}")
 

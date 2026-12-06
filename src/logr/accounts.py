@@ -77,10 +77,13 @@ def start_session(db: sqlite3.Connection, user_id: str, user_agent: str | None =
     return token
 
 
-def session_user(db: sqlite3.Connection, token: str) -> tuple[int, sqlite3.Row] | None:
+def session_user(db: sqlite3.Connection, token: str, *, migrate: bool = True) -> tuple[int, sqlite3.Row] | None:
     """(session id, user row) for a live session token, else None. An expired
-    session, or one whose user is disabled, is deleted on the way."""
-    migrations.migrate(db)
+    session, or one whose user is disabled, is deleted on the way.
+    ``migrate=False``: the caller knows the schema is current (the web server
+    migrated it when it started), which saves a statement on every request."""
+    if migrate:
+        migrations.migrate(db)
     cur = db.cursor()
     cur.row_factory = sqlite3.Row
     row = cur.execute(
@@ -229,9 +232,9 @@ class UserSummary:
 
 def list_users(db: sqlite3.Connection) -> list[UserSummary]:
     migrations.migrate(db)
-    rows = db.execute(
+    rows = db.execute(  # what's tracked counts, not what's in the trash (Phase 9.4)
         "SELECT u.id, u.provider, u.login, u.name, u.created_at, u.last_login_at, u.disabled_at,"
-        " (SELECT COUNT(*) FROM tracked t WHERE t.user_id = u.id),"
+        " (SELECT COUNT(*) FROM tracked t WHERE t.scope_id = 'u:' || u.id AND t.deleted_at IS NULL),"
         " (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id)"
         " FROM users u ORDER BY u.created_at, u.id").fetchall()
     return [UserSummary(r[0], r[1], r[2], r[3], _parse(r[4]), _parse(r[5]) if r[5] else None,

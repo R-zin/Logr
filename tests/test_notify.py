@@ -27,6 +27,7 @@ from logr.notify import (
     suppressed_keys,
     validate_pref,
 )
+from logr.scopes import Scope
 from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import Status, Tracker
@@ -97,7 +98,7 @@ class FakeChannel:
 
 
 def user(store, uid=UID, *, user_id="local", status=Status.INTERESTED, **prefs):
-    tr = Tracker(store.db, user_id)
+    tr = Tracker(store.db, Scope.user(user_id))
     tr.track(uid, status)
     p = Preferences(store.db, user_id)
     for k, v in prefs.items():
@@ -410,9 +411,10 @@ def test_terminal_status_gets_no_moved_alerts(store, monkeypatch):
 def test_todos_remind(store):
     tr = user(store, "devpost:gone")  # listing not in the store: todos still count
     due = NOW + timedelta(minutes=90)
-    tr.add_todo("devpost:gone", "record demo video", due_at=due)
+    item = tr.add_todo("devpost:gone", "record demo video", due_at=due)
     [m] = collect(store, "local", NOW, since=None)
-    assert m.key == rem_key("devpost:gone", "todo: record demo video", due, timedelta(hours=3))
+    # keyed by the to-do's id, not its text (Phase 9 review: editing the text mustn't send it again)
+    assert m.key == rem_key("devpost:gone", f"todo#{item.id}", due, timedelta(hours=3))
     # 90 minutes left: never round a countdown up ("2 hours" overstated it)
     assert m.subject == "⏰ devpost:gone — to-do due in 1 hour 30 minutes: record demo video"
     assert m.url is None
@@ -867,7 +869,7 @@ def test_email_starttls_login_send(fake_smtp):
     assert s.calls == ["starttls", ("login", "bot@example.com", PASSWORD), "send_message", "quit"]
     [m] = s.sent
     assert m["Subject"] == MSG.subject and m["From"] == "bot@example.com" and m["To"] == "me@example.com"
-    assert "https://unstop.example/1" in m.get_content()
+    assert "https://unstop.example/1" in m.get_body(("plain",)).get_content()  # Phase 9.3: also an HTML part
 
 
 def test_email_ssl_on_465_and_plain(fake_smtp):

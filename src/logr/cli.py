@@ -4,7 +4,9 @@ Discovery: ``logr sync``, ``logr list``, ``logr show``, ``logr status`` (sync st
 ``logr not-interested`` (hide a listing; ``--undo``). ``logr list`` filters on
 kind, country, who it's open to and entry fee, sorts five ways, and with
 ``--mark-seen`` / ``--new`` tracks what's new since you last looked.
-Tracking: ``logr track/untrack/mark/mine/note/repo/team/todo``.
+Tracking: ``logr track/untrack/mark/mine/note/repo/team/todo``; Phase 9.4:
+``logr links``, ``logr outcome``, ``logr archive``, ``logr trash``, ``logr restore``,
+and ``logr portfolio`` (9.5).
 Hackathons added by hand: ``logr add``, ``logr edit``, ``logr remove``.
 Saved searches and preferences: ``logr search ...``, ``logr prefs ...``.
 Reminders and calendar: ``logr notify``, ``logr daemon``, ``logr ics``, ``logr feed-url``.
@@ -18,6 +20,7 @@ import ipaddress
 import json
 import logging
 import os
+import shlex
 import signal
 import sqlite3
 import sys
@@ -34,6 +37,7 @@ from pydantic import ValidationError
 
 from logr import (
     accounts,
+    alerts,
     discovery,
     error_reporting,
     ics,
@@ -43,13 +47,20 @@ from logr import (
     manual,
     migrations,
     notify,
+    portfolio,
     retention,
+    scopes,
+    stats,
+    tracking,
     userdata,
+    workspaces,
 )
 from logr.dedupe import Listing, group
 from logr.models import Hackathon, Kind, Links, Mode, Prize, Source, in_zone, owner_key, to_utc, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
+from logr.scopes import Role, Scope
 from logr.searches import (
+    ALERTS,
     LOCAL_USER,
     OPEN_TO,
     PREF_KEYS,
@@ -178,8 +189,23 @@ class Ctx:
         return self.store.get_for(uid, LOCAL_USER)
 
     @cached_property
+    def scope(self) -> Scope:
+        """Your own board, or with ``--ws NAME`` that workspace's (Phase 9.2),
+        with the role the command needs (``ws_need``: editor unless it only reads)."""
+        name = getattr(self.args, "ws", None)
+        if name is None:
+            return Scope.user(LOCAL_USER)
+        return _ws_scope(self.store.db, name, getattr(self.args, "ws_need", Role.EDITOR))
+
+    @property
+    def ws_flag(self) -> str:
+        """`` --ws NAME`` to repeat in a hint, or nothing."""
+        name = getattr(self.args, "ws", None)
+        return f" --ws {shlex.quote(name)}" if name else ""
+
+    @cached_property
     def tracker(self) -> Tracker:
-        return Tracker(self.store.db)
+        return Tracker(self.store.db, self.scope, actor_id=LOCAL_USER)
 
     @cached_property
     def searches(self) -> SavedSearches:
@@ -206,12 +232,12 @@ class Ctx:
         return self.tz_name or "local time"
 
     def tracked_map(self) -> dict[str, Tracked]:
-        return {t.uid: t for t in self.tracker.all()}
+        return {t.uid: t for t in self.tracker.all(include_archived=True)}  # archived is still tracked
 
     def require_tracked(self, uid: str) -> Tracked:
         t = self.tracker.get(uid)
         if t is None:
-            raise CliError(f"not tracking {uid}; start with `logr track {uid}`")
+            raise CliError(f"not tracking {uid}; start with `logr track {uid}{self.ws_flag}`")
         return t
 
 
@@ -454,22 +480,33 @@ def _print_tracking(t: Tracked, h: Hackathon | None, ctx: Ctx) -> None:
     tz, now = ctx.tz, utcnow()
     print("  Tracking:")
     print(f"    {'Status':<18} {t.status}  (tracking since {_fmt_dt(t.added_at, tz)})")
-    na = next_action(ctx.best(t.uid) if h is not None else None, t, now)
+    if t.archived_at:  # Phase 9.4
+        print(f"    {'Archived':<18} {_fmt_dt(t.archived_at, tz)}  (`logr archive --undo {t.uid}` brings it back)")
+    na = None if t.archived_at else next_action(ctx.best(t.uid) if h is not None else None, t, now)
     if na:
         print(f"    {'Next action':<18} {na.label}, {_fmt_dt(na.at, tz, na.approximate)} (in {_fmt_delta(na.at, now)})")
     if t.team:
         print(f"    {'Team':<18} {', '.join(t.team)}")
     if t.repo_url:
         print(f"    {'Repo':<18} {t.repo_url}")
+    for label, value in (("Demo", t.demo_url), ("Deck", t.deck_url), ("Submission", t.submission_url),
+                         ("Placement", t.placement), ("Prize won", t.prize_won), ("Payout", t.payout_status),
+                         ("Results", t.results_at and _fmt_dt(t.results_at, tz))):
+        if value:
+            print(f"    {label:<18} {value}")
     if t.checklist:
         print("    Checklist:")
         for it in t.checklist:
             due = f"  (due {_fmt_dt(it.due_at, tz)})" if it.due_at else ""
             print(f"      #{it.id:<4} [{'x' if it.done else ' '}] {it.text}{due}")
-    if t.notes:
+    if t.note_entries:
         print("    Notes:")
-        for line in t.notes.splitlines():
-            print(f"      {line}")
+        for n in t.note_entries:  # each note once, with its id (`logr note UID --edit ID`), its lines indented
+            edited = " (edited)" if n.edited_at else ""
+            first, *rest = n.text.splitlines() or [""]
+            print(f"      #{n.id:<4} {_fmt_dt(n.created_at, tz)}{edited}  {first}")
+            for line in rest:
+                print(f"            {line}")
     hist = ctx.tracker.history(t.uid)
     if hist:
         print("    Status history:")
@@ -626,8 +663,12 @@ def _is_loopback(host: str) -> bool:
 
 
 def _check_log_format() -> None:
+    """Settings a long-running command reads later: refuse a bad one at start."""
     try:
         logging_config.log_format()
+        scopes.workspaces_enabled()  # LOGR_WORKSPACES
+        limits.workspaces_per_user()  # LOGR_WORKSPACES_PER_USER (Phase 9.2)
+        limits.workspace_members()  # LOGR_WORKSPACE_MEMBERS
     except ValueError as exc:
         raise CliError(str(exc), 2) from None
 
@@ -920,7 +961,9 @@ def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
           f"{p.enrichments} cached detail pages (delisted > {retention.ENRICH_DAYS} days), "
           f"{p.listings} listings delisted > {retention.LISTING_DAYS} days and untracked "
           f"(+{p.date_changes} date changes), {p.sessions} expired sessions, "
-          f"{p.disabled_listings} listings from sources turned off (LOGR_SOURCES) that nobody tracks.")
+          f"{p.disabled_listings} listings from sources turned off (LOGR_SOURCES) that nobody tracks, "
+          f"{p.trash} untracked hackathons in the trash > {retention.TRASH_DAYS} days, "
+          f"{p.invite_emails} addresses of expired workspace invites.")
     return 0
 
 
@@ -970,6 +1013,8 @@ def cmd_track(args: argparse.Namespace, ctx: Ctx) -> int:
     existing = ctx.tracker.get(args.uid)
     if h is not None and existing is None and not ctx.store.is_enabled(h.source):
         raise CliError(f"{args.uid}: {h.source} is turned off (LOGR_SOURCES), so its listings can't be tracked")
+    if h is not None and existing is None and h.owner is not None and h.owner != owner_key(LOCAL_USER):
+        h = None  # added by hand by someone else: it stays on the board that shares it (Phase 9.2)
     if h is None:
         raise CliError(f"no hackathon {args.uid!r} in the database (see `logr list -v` for uids)")
     if existing:
@@ -977,15 +1022,124 @@ def cmd_track(args: argparse.Namespace, ctx: Ctx) -> int:
         if args.status and Status(args.status) != existing.status:
             print(f"Use `logr mark {args.uid} {args.status}` to change it.")
         return 0
+    if ctx.tracker.in_trash(args.uid):  # Phase 9.4: back as it was, notes and all
+        t = _tracker_call(ctx.tracker.restore, args.uid)
+        print(f"★ Restored {_label(args.uid, h)} from the trash — status: {t.status}")
+        return 0
     t = ctx.tracker.track(args.uid, Status(args.status or Status.INTERESTED))
     print(f"★ Tracking {_label(args.uid, h)} — status: {t.status}")
     return 0
 
 
 def cmd_untrack(args: argparse.Namespace, ctx: Ctx) -> int:
+    label = _label(args.uid, ctx.listing(args.uid))
+    if args.forever:
+        try:
+            done = ctx.tracker.purge(args.uid)
+        except scopes.Forbidden as exc:
+            raise CliError(str(exc)) from None
+        if not done:
+            raise CliError(f"not tracking {args.uid}")
+        print(f"Deleted {label} with its notes, team and checklist")
+        return 0
     if not ctx.tracker.untrack(args.uid):
         raise CliError(f"not tracking {args.uid}")
-    print(f"Stopped tracking {_label(args.uid, ctx.listing(args.uid))}")
+    print(f"Moved {label} to the trash; it's deleted after {tracking.TRASH_DAYS} days. "
+          f"Undo: `logr restore {args.uid}`")
+    return 0
+
+
+# --- Phase 9.4: trash, archive, links and outcome -----------------------------
+
+
+def cmd_restore(args: argparse.Namespace, ctx: Ctx) -> int:
+    try:
+        t = _tracker_call(ctx.tracker.restore, args.uid)
+    except CliError as exc:
+        if "not found" in str(exc):
+            raise CliError(f"{args.uid} isn't in the trash (see `logr trash`)") from None
+        raise
+    print(f"★ Restored {_label(args.uid, ctx.listing(args.uid))} — status: {t.status}")
+    return 0
+
+
+def cmd_trash(args: argparse.Namespace, ctx: Ctx) -> int:
+    items = ctx.tracker.trash()
+    if not items:
+        print("The trash is empty.")
+        return 0
+    print(f"{'UNTRACKED':<22} {'STATUS':<12} TITLE")
+    for t in items:
+        assert t.deleted_at is not None
+        h = ctx.listing(t.uid)
+        print(f"{_fmt_dt(t.deleted_at, ctx.tz):<22} {t.status:<12} {_clip(_label(t.uid, h), 70)}")
+    print(f"\n{len(items)} in the trash; each is deleted {tracking.TRASH_DAYS} days after it was untracked. "
+          f"`logr restore UID{ctx.ws_flag}` brings one back; `logr untrack --forever UID{ctx.ws_flag}` deletes it now.")
+    return 0
+
+
+def cmd_archive(args: argparse.Namespace, ctx: Ctx) -> int:
+    if args.finished == bool(args.uid):
+        raise CliError("give a UID, or --finished to archive every finished hackathon", 2)
+    if args.finished:
+        if args.undo:
+            raise CliError("--undo takes a UID", 2)
+        done = ctx.tracker.archive_finished(ctx.best, utcnow())
+        print(f"Archived {len(done)} finished hackathon(s)" + (": " + ", ".join(done) if done else "."))
+        return 0
+    ctx.require_tracked(args.uid)
+    fn = ctx.tracker.unarchive if args.undo else ctx.tracker.archive
+    _tracker_call(fn, args.uid)
+    label = _label(args.uid, ctx.listing(args.uid))
+    print(f"Unarchived {label}" if args.undo else f"Archived {label}; `logr mine --archived` lists it")
+    return 0
+
+
+def _cleared(value: str | None) -> Any:
+    return None if value is not None and value.strip().lower() == _CLEAR else value
+
+
+def cmd_links(args: argparse.Namespace, ctx: Ctx) -> int:
+    changes = {f: _cleared(getattr(args, flag)) for flag, f in (("demo", "demo_url"), ("deck", "deck_url"),
+                                                                 ("submission", "submission_url"))
+               if getattr(args, flag) is not None}
+    if not changes:
+        raise CliError("give --demo, --deck or --submission (`none` clears one)", 2)
+    ctx.require_tracked(args.uid)
+    _tracker_call(ctx.tracker.update, args.uid, changes)
+    print(f"Links for {args.uid} saved")
+    return 0
+
+
+def cmd_outcome(args: argparse.Namespace, ctx: Ctx) -> int:
+    changes: dict[str, Any] = {f: _cleared(getattr(args, flag)) for flag, f in (
+        ("placement", "placement"), ("prize", "prize_won"), ("payout", "payout_status"))
+        if getattr(args, flag) is not None}
+    if args.results is not None:
+        r = _cleared(args.results)
+        changes["results_at"] = None if r is None else _parse_due(r, ctx.tz, "--results")
+    if not changes:
+        raise CliError("give --placement, --prize, --payout or --results (`none` clears one)", 2)
+    ctx.require_tracked(args.uid)
+    _tracker_call(ctx.tracker.update, args.uid, changes)
+    print(f"Outcome for {args.uid} saved")
+    return 0
+
+
+def cmd_portfolio(args: argparse.Namespace, ctx: Ctx) -> int:
+    entries = portfolio.build(ctx.tracker, ctx.best, utcnow())
+    if args.format == "json":
+        text = json.dumps(portfolio.to_json(entries), ensure_ascii=False, indent=2) + "\n"
+    else:
+        text = portfolio.to_markdown(entries)
+    if args.output:
+        try:
+            Path(args.output).write_text(text, encoding="utf-8")
+        except OSError as exc:
+            raise CliError(f"can't write {args.output}: {exc.strerror or exc}") from None
+        print(f"Wrote {len(entries)} hackathon(s) to {args.output}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
     return 0
 
 
@@ -1003,12 +1157,16 @@ def cmd_mark(args: argparse.Namespace, ctx: Ctx) -> int:
 def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
     now = utcnow()
     statuses = [Status(s) for s in args.status] if args.status else None
-    items = ctx.tracker.all(statuses)
+    items = ctx.tracker.all(statuses, include_archived=args.archived)
     hidden = 0
     if not args.all and not statuses:
         hidden = sum(1 for t in items if t.status in TERMINAL)
         items = [t for t in items if t.status not in TERMINAL]
+    board = f"Workspace “{_ws_name(ctx)}”: " if ctx.scope.is_workspace else ""
     if not items:
+        if board and not hidden and not statuses:
+            print(f"{board}nothing tracked yet. Add one with `logr track UID{ctx.ws_flag}`.")
+            return 0
         if hidden:
             print(f"Nothing active. {hidden} finished hackathon(s) hidden; use --all to show them.")
         elif statuses:
@@ -1020,7 +1178,8 @@ def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
     rows = []
     for t in items:
         h = ctx.listing(t.uid)
-        rows.append((t, h, next_action(ctx.best(t.uid) if h else None, t, now)))
+        na = None if t.archived_at else next_action(ctx.best(t.uid) if h else None, t, now)
+        rows.append((t, h, na))
     far = datetime.max.replace(tzinfo=UTC)
     rows.sort(key=lambda r: (r[2] is None, r[2].at if r[2] else far))
     print(f"{'STATUS':<12} {'NEXT ACTION':<28} {'WHEN':<22} {'IN':>8}  TITLE")
@@ -1029,9 +1188,54 @@ def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
             label, when, left = na.label, _fmt_dt(na.at, tz, na.approximate), _fmt_delta(na.at, now)
         else:
             label, when, left = "—", "—", ""
-        print(f"{t.status:<12} {_clip(label, 28):<28} {when:<22} {left:>8}  {_clip(h.title if h else t.uid, 60)}")
+        title = (h.title if h else t.uid) + (" (archived)" if t.archived_at else "")
+        print(f"{t.status:<12} {_clip(label, 28):<28} {when:<22} {left:>8}  {_clip(title, 60)}")
     extra = f" ({hidden} finished hidden; --all to show)" if hidden else ""
-    print(f"\n{len(rows)} tracked{extra}. Times in {ctx.tz_label}.")
+    print(f"\n{board}{len(rows)} tracked{extra}. Times in {ctx.tz_label}.")
+    return 0
+
+
+def _amount(x: float) -> str:
+    return f"{x:,.0f}" if x == int(x) else f"{x:,.2f}"
+
+
+def cmd_stats(args: argparse.Namespace, ctx: Ctx) -> int:
+    """The Stats page in the terminal (``logr.stats``): your own board, or with
+    ``--ws`` a workspace's (any member)."""
+    tz = ctx.tz
+    s = stats.compute(ctx.store.db, ctx.scope, viewer_id=LOCAL_USER, tz=tz, tz_name=ctx.tz_label,
+                      months=args.months)
+    if args.json:
+        print(s.model_dump_json(indent=2))
+        return 0
+    if not s.total:
+        print("Nothing tracked yet. Find a hackathon with `logr list -v`, then `logr track UID`.")
+        return 0
+    counts = ", ".join(f"{c.count} {c.status}" for c in s.by_status if c.count)
+    print(f"{s.total} tracked: {counts}")
+    rate = f"{s.submission_rate:.0%} ({s.submitted} of {s.entered})" if s.submission_rate is not None else "—"
+    print(f"Entered {s.entered} · submitted {s.submitted} · finished {s.finished} · submission rate {rate}")
+    print(f"\n{'MONTH':<8} {'ENTERED':>8} {'SUBMITTED':>10} {'FINISHED':>9}")
+    for m in s.months:
+        print(f"{m.month:<8} {m.entered:>8} {m.submitted:>10} {m.finished:>9}")
+    if s.placements:
+        print(f"\nWins and placements ({s.wins} won)")
+        for p in s.placements:
+            prize = f"  {p.prize_won}" if p.prize_won else ""
+            payout = f" · payout {p.payout_status}" if p.payout_status else ""
+            print(f"  {_clip(p.placement or p.status, 14):<14} {_clip(p.title or p.uid, 50)}{prize}{payout}")
+    if s.prizes.totals:
+        money = "; ".join(f"{t.currency} {_amount(t.amount)}" for t in s.prizes.totals)
+        about = (f" (about USD {_amount(round(s.prizes.approx_usd))})"
+                 if s.prizes.approx_usd is not None and [t.currency for t in s.prizes.totals] != ["USD"] else "")
+        print(f"Prize money: {money}{about}")
+    if s.prizes.unparsed:
+        print(f"Prizes without an amount: {s.prizes.unparsed}")
+    if s.sources:
+        print("\nSources you enter most: " + ", ".join(f"{c.name} {c.count}" for c in s.sources))
+    if s.themes:
+        print("Themes you enter most: " + ", ".join(f"{c.name} {c.count}" for c in s.themes))
+    print(f"\nMonths in {ctx.tz_label}.")
     return 0
 
 
@@ -1046,8 +1250,34 @@ def _tracker_call(fn, *a, **kw):
 
 
 def cmd_note(args: argparse.Namespace, ctx: Ctx) -> int:
+    edit: list[str] | None = args.edit  # Phase 9.4: [ID, word, ...]
+    text = " ".join([*(edit or [])[1:], *args.text])
+    if args.rm is not None and (edit is not None or text):
+        raise CliError("--rm takes no text and no --edit", 2)
+    if args.rm is None and not text.strip():
+        raise CliError("give the note's text", 2)
+    if edit is not None and not edit[0].isdigit():
+        raise CliError(f"--edit takes the note's id first (got {edit[0]!r}); `logr show UID` lists them", 2)
     ctx.require_tracked(args.uid)
-    _tracker_call(ctx.tracker.append_note, args.uid, " ".join(args.text))
+    if edit is not None or args.rm is not None:
+        nid: int = int(edit[0]) if edit is not None else vars(args)["rm"]
+        # on your own board every note is yours; on a workspace's, an owner may change anyone's
+        scope = ctx.scope
+        others = not scope.is_workspace or scopes.role_of(ctx.store.db, LOCAL_USER, scope.workspace_id) is Role.OWNER
+        try:
+            if args.rm is not None:
+                ctx.tracker.delete_note(args.uid, nid, others=others)
+            else:
+                ctx.tracker.edit_note(args.uid, nid, text, others=others)
+        except scopes.Forbidden as exc:
+            raise CliError(str(exc)) from None
+        except KeyError:
+            raise CliError(f"no note #{nid} on {args.uid} (`logr show {args.uid}` lists them)") from None
+        except ValueError as exc:
+            raise CliError(str(exc)) from None
+        print(f"Note #{nid} {'deleted' if args.rm is not None else 'saved'}")
+        return 0
+    _tracker_call(ctx.tracker.append_note, args.uid, text)
     print(f"Note added to {args.uid}")
     return 0
 
@@ -1079,6 +1309,23 @@ def cmd_todo(args: argparse.Namespace, ctx: Ctx) -> int:
         when = f" (due {_fmt_dt(it.due_at, ctx.tz)})" if it.due_at else ""
         print(f"Added #{it.id}: {it.text}{when}")
         return 0
+    if args.action == "edit":  # Phase 9.4: new text and/or due date
+        edits: dict[str, Any] = {}
+        if args.text:
+            edits["text"] = " ".join(args.text)
+        if args.due is not None:
+            due = _cleared(args.due)
+            edits["due_at"] = None if due is None else _parse_due(due, ctx.tz)
+        if not edits:
+            raise CliError("give the new text and/or --due (`none` clears the date)", 2)
+        try:
+            tr.edit_todo(args.uid, args.id, **edits)
+        except KeyError:
+            raise CliError(f"no todo #{args.id} on {args.uid}") from None
+        except ValueError as exc:
+            raise CliError(str(exc)) from None
+        print(f"Saved #{args.id}")
+        return 0
     try:
         if args.action == "rm":
             tr.remove_todo(args.uid, args.id)
@@ -1088,6 +1335,116 @@ def cmd_todo(args: argparse.Namespace, ctx: Ctx) -> int:
         raise CliError(f"no todo #{args.id} on {args.uid}") from None
     verb = {"rm": "Removed", "done": "Done:", "undo": "Reopened"}[args.action]
     print(f"{verb} #{args.id}")
+    return 0
+
+
+# --- shared workspaces (Phase 9.2) ----------------------------------------------
+
+WS_OFF = ("workspaces are off. They're for a Logr server with accounts (LOGR_AUTH=oauth), where they're on "
+          "by default; to use them with this database anyway, set LOGR_WORKSPACES=on")
+
+
+def _require_workspaces() -> None:
+    try:
+        on = scopes.workspaces_enabled()
+    except ValueError as exc:
+        raise CliError(str(exc), 2) from None
+    if not on:
+        raise CliError(WS_OFF)
+
+
+def _ws_call(fn, *a, **kw):
+    """Run a workspaces/scopes call as the local user, its refusals as CLI errors."""
+    try:
+        return fn(*a, **kw)
+    except limits.LimitReached:
+        raise
+    except (scopes.NotFound, scopes.Forbidden, workspaces.NoSuchMember, workspaces.NoSuchInvite, ValueError) as exc:
+        raise CliError(str(exc)) from None
+    except workspaces.InvalidInvite:
+        raise CliError("this invite link is unknown, used up, expired or revoked") from None
+
+
+def _find_ws(db: sqlite3.Connection, name: str) -> scopes.Membership:
+    _require_workspaces()
+    return _ws_call(workspaces.find, db, LOCAL_USER, name)
+
+
+def _ws_scope(db: sqlite3.Connection, name: str, need: Role) -> Scope:
+    m = _find_ws(db, name)
+    return _ws_call(scopes.scope_for, db, LOCAL_USER, m.workspace_id, need)
+
+
+def _ws_name(ctx: Ctx) -> str:
+    return _find_ws(ctx.store.db, ctx.args.ws).name
+
+
+def cmd_ws_ls(args: argparse.Namespace, ctx: Ctx) -> int:
+    _require_workspaces()
+    mine = workspaces.mine(ctx.store.db, LOCAL_USER)
+    if not mine:
+        print("You're not in any workspace. Make one with `logr ws create NAME`, or join one with "
+              "`logr ws join LINK`.")
+        return 0
+    print(f"{'ID':>4}  {'ROLE':<7} {'MEMBERS':>7}  NAME")
+    for w in mine:
+        print(f"{w.id:>4}  {w.role.value:<7} {w.members:>7}  {w.name}")
+    return 0
+
+
+def cmd_ws_create(args: argparse.Namespace, ctx: Ctx) -> int:
+    _require_workspaces()
+    w = _ws_call(workspaces.create, ctx.store.db, LOCAL_USER, " ".join(args.name))
+    print(f"Created workspace “{w.name}” (id {w.id}). Invite people with `logr ws invite {shlex.quote(w.name)}`; "
+          f"track on its board with `logr track UID --ws {shlex.quote(w.name)}`.")
+    return 0
+
+
+def cmd_ws_rename(args: argparse.Namespace, ctx: Ctx) -> int:
+    m = _find_ws(ctx.store.db, args.workspace)
+    w = _ws_call(workspaces.rename, ctx.store.db, LOCAL_USER, m.workspace_id, " ".join(args.new_name))
+    print(f"Renamed “{m.name}” to “{w.name}”.")
+    return 0
+
+
+def cmd_ws_members(args: argparse.Namespace, ctx: Ctx) -> int:
+    m = _find_ws(ctx.store.db, args.workspace)
+    people = _ws_call(workspaces.members, ctx.store.db, LOCAL_USER, m.workspace_id)
+    print(f"“{m.name}”: {len(people)} member(s)")
+    for p in people:
+        who = f"@{p.login}" if p.login else (p.name or p.user_id)
+        name = f" ({p.name})" if p.login and p.name else ""
+        print(f"  {p.role.value:<7} {who}{name}  joined {_day(p.joined_at)}")
+    return 0
+
+
+def cmd_ws_invite(args: argparse.Namespace, ctx: Ctx) -> int:
+    m = _find_ws(ctx.store.db, args.workspace)
+    base = (args.base or os.environ.get("LOGR_BASE_URL") or "http://127.0.0.1:8000").rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        raise CliError(f"--base must start with http:// or https:// (got {base!r})", 2)
+    inv, token = _ws_call(workspaces.create_invite, ctx.store.db, LOCAL_USER, m.workspace_id, role=args.role,
+                          max_uses=None if args.multi else 1)
+    days = int(workspaces.INVITE_TTL.total_seconds() // 86400)
+    uses = "anyone with the link" if inv.max_uses is None else "one person"
+    print(f"Invite to “{m.name}” as {inv.role.value}, for {uses}, working for {days} days:")
+    print(f"{base}/join/#{token}")
+    print("It's shown only now. They open it and sign in; on this machine: logr ws join LINK", file=sys.stderr)
+    return 0
+
+
+def cmd_ws_join(args: argparse.Namespace, ctx: Ctx) -> int:
+    _require_workspaces()
+    token = args.link.rsplit("#", 1)[-1].strip()
+    w = _ws_call(workspaces.accept, ctx.store.db, LOCAL_USER, token)
+    print(f"Joined “{w.name}” as {w.role.value}. Its board: `logr mine --ws {shlex.quote(w.name)}`.")
+    return 0
+
+
+def cmd_ws_leave(args: argparse.Namespace, ctx: Ctx) -> int:
+    m = _find_ws(ctx.store.db, args.workspace)
+    _ws_call(workspaces.leave, ctx.store.db, LOCAL_USER, m.workspace_id)
+    print(f"You left “{m.name}”.")
     return 0
 
 
@@ -1171,10 +1528,27 @@ def cmd_search_save(args: argparse.Namespace, ctx: Ctx) -> int:
     if f.is_empty():
         raise CliError("nothing to save; give at least one filter (e.g. -m online, --theme ai, -w 14)", 2)
     try:
-        ctx.searches.save(args.name, f)
+        ctx.searches.save(args.name, f, alert=args.alert)
     except ValueError as exc:
         raise CliError(str(exc), 2) from None
-    print(f"Saved search '{_norm_name(args.name)}': {f.describe()}")
+    alert = ctx.searches.alerts().get(_norm_name(args.name), "off")
+    print(f"Saved search '{_norm_name(args.name)}': {f.describe()}"
+          + (f" (alert: {alert})" if alert != "off" else ""))
+    return 0
+
+
+def cmd_search_alert(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Phase 9.1: digests of new matches for a saved search."""
+    name = _norm_name(args.name)
+    if not ctx.searches.set_alert(name, args.level):
+        raise CliError(f"no saved search {name!r}")
+    if args.level == "off":
+        print(f"Alerts for '{name}' are off.")
+    else:
+        when = {"instant": "after each sync that finds new matches",
+                "daily": f"once a day at {alerts.DIGEST_HOUR:02d}:00 your time",
+                "weekly": f"on Mondays at {alerts.DIGEST_HOUR:02d}:00 your time"}[args.level]
+        print(f"New matches for '{name}' will come as a digest {when}, to your notification channels.")
     return 0
 
 
@@ -1184,9 +1558,12 @@ def cmd_search_ls(args: argparse.Namespace, ctx: Ctx) -> int:
         print("No saved searches. Create one with `logr search save NAME [filters]`.")
         return 0
     default = ctx.prefs.get("default_search")
+    alert_of = ctx.searches.alerts()
     width = max(len(n) for n, _ in rows)
     for name, f in rows:
         mark = "  (default)" if default and _norm_name(default) == name else ""
+        alert = alert_of.get(name, "off")
+        mark += f"  [alert: {alert}]" if alert != "off" else ""
         print(f"  {name:<{width}}  {f.describe()}{mark}")
     return 0
 
@@ -1232,7 +1609,38 @@ def cmd_not_interested(args: argparse.Namespace, ctx: Ctx) -> int:
     return 0
 
 
-NOTIFY_PREF_KEYS = frozenset({"notify_email", "notify_telegram_chat", "notify_discord_webhook", "remind_offsets"})
+NOTIFY_PREF_KEYS = notify.VALIDATED_PREF_KEYS
+
+
+def cmd_mute(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Phase 9.3: no reminders, moved alerts or calendar alarms about one
+    tracked hackathon (--undo to hear about it again; no UID: list them)."""
+    db, scope = ctx.store.db, ctx.scope  # with --ws, your own mute on that workspace's board
+    if args.uid is None:
+        if args.undo:
+            raise CliError("which hackathon? `logr mute --undo UID`", 2)
+        rows = sorted(uid for sid, uid in notify.mutes_of(db, LOCAL_USER) if sid == scope.key)
+        if not rows:
+            print("Nothing muted. Mute a tracked hackathon with `logr mute UID`.")
+            return 0
+        for uid in rows:
+            h = ctx.store.get_for(uid, LOCAL_USER)
+            print(f"  {uid:<40} {h.title if h else '(no longer listed)'}")
+        return 0
+    if args.undo:
+        if not notify.set_muted(db, LOCAL_USER, scope, args.uid, False):
+            raise CliError(f"{args.uid} is not muted")
+        print(f"Reminders about {args.uid} are back on.")
+        return 0
+    if Tracker(db, scope, migrate=False).get(args.uid) is None:
+        raise CliError(f"not tracking {args.uid}")
+    try:
+        notify.set_muted(db, LOCAL_USER, scope, args.uid, True)
+    except limits.LimitReached as exc:
+        raise CliError(str(exc)) from None
+    print(f"Muted {args.uid}: no reminders, moved alerts or calendar alarms about it. "
+          f"Undo with `logr mute --undo {args.uid}{ctx.ws_flag}`.")
+    return 0
 
 
 def _display_pref(key: str, value: str) -> str:
@@ -1279,6 +1687,11 @@ def _validate_pref(key: str, value: str, ctx: Ctx) -> str:
             value = discovery.validate_pref(key, value)
         except ValueError as exc:
             raise CliError(f"{key}: {exc}", 2) from None
+    elif key == workspaces.FEED_PREF:  # Phase 9.2
+        try:
+            value = workspaces.validate_feed_pref(value)
+        except ValueError as exc:
+            raise CliError(f"{key}: {exc}", 2) from None
     return value
 
 
@@ -1301,6 +1714,13 @@ def _positive_int(s: str) -> int:
     n = int(s)
     if n < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
+def _months_arg(s: str) -> int:
+    n = _positive_int(s)
+    if n > stats.MONTHS_MAX:
+        raise argparse.ArgumentTypeError(f"at most {stats.MONTHS_MAX}")
     return n
 
 
@@ -1340,6 +1760,15 @@ def _add_filter_args(p: argparse.ArgumentParser, src_choices: list[str]) -> None
     p.add_argument("--open-to", choices=list(OPEN_TO),
                    help="leave out events that say they don't admit you (unknown eligibility stays in)")
     p.add_argument("--include-invite-only", action="store_true", help="also show invite-only events")
+
+
+def _add_ws_arg(p: argparse.ArgumentParser, need: Role = Role.EDITOR, inherited: bool = False) -> None:
+    """``--ws NAME``: act on that workspace's board (Phase 9.2). ``inherited``:
+    a subcommand's copy, which mustn't reset what its parent parsed."""
+    p.add_argument("--ws", metavar="NAME", default=argparse.SUPPRESS if inherited else None,
+                   help="a workspace's board instead of your own (its name or id)")
+    if not inherited:
+        p.set_defaults(ws_need=need)
 
 
 def _add_listing_args(p: argparse.ArgumentParser) -> None:
@@ -1402,8 +1831,15 @@ def build_parser() -> argparse.ArgumentParser:
     ni.add_argument("--undo", action="store_true", help="show it in your lists again")
     ni.set_defaults(fn=cmd_not_interested)
 
+    mu = sub.add_parser("mute", help="no reminders about a tracked hackathon (--undo; no UID: list them)")
+    mu.add_argument("uid", nargs="?", help="a tracked hackathon's uid; none: list muted ones")
+    mu.add_argument("--undo", action="store_true", help="get reminders about it again")
+    _add_ws_arg(mu, need=Role.VIEWER)  # a mute is each member's own: viewers too
+    mu.set_defaults(fn=cmd_mute)
+
     sh = sub.add_parser("show", help="details, timeline, date changes and your tracking for one hackathon")
     sh.add_argument("uid", help="e.g. devfolio:931ca9149c46417bb0526ce1eb44b920")
+    _add_ws_arg(sh, need=Role.VIEWER)
     sh.set_defaults(fn=cmd_show)
 
     st = sub.add_parser("status", help="last sync result per source")
@@ -1488,50 +1924,142 @@ def build_parser() -> argparse.ArgumentParser:
     tr = sub.add_parser("track", help="start tracking a hackathon")
     tr.add_argument("uid")
     tr.add_argument("--status", choices=status_choices, help="initial status (default interested)")
+    _add_ws_arg(tr)
     tr.set_defaults(fn=cmd_track)
 
-    ut = sub.add_parser("untrack", help="stop tracking (deletes notes, team, checklist)")
+    ut = sub.add_parser("untrack", help=f"stop tracking: to the trash for {tracking.TRASH_DAYS} days (`logr restore`)")
     ut.add_argument("uid")
+    ut.add_argument("--forever", action="store_true", help="delete it now, with its notes, team and checklist")
+    _add_ws_arg(ut)
     ut.set_defaults(fn=cmd_untrack)
+
+    # Phase 9.4: trash, archive, links and outcome; 9.5: portfolio
+    rs = sub.add_parser("restore", help="bring an untracked hackathon back from the trash")
+    rs.add_argument("uid")
+    _add_ws_arg(rs)
+    rs.set_defaults(fn=cmd_restore)
+    tsh = sub.add_parser("trash", help="what you untracked, until it's deleted")
+    _add_ws_arg(tsh, need=Role.VIEWER)
+    tsh.set_defaults(fn=cmd_trash)
+    ar = sub.add_parser("archive", help="put a tracked hackathon away (out of mine, reminders and the feed)")
+    ar.add_argument("uid", nargs="?")
+    ar.add_argument("--finished", action="store_true", help="archive every finished one (over, or won/lost/...)")
+    ar.add_argument("--undo", action="store_true", help="unarchive UID")
+    _add_ws_arg(ar)
+    ar.set_defaults(fn=cmd_archive)
+    lk = sub.add_parser("links", help="your demo, deck and submission links (https://; `none` clears one)")
+    lk.add_argument("uid")
+    lk.add_argument("--demo", metavar="URL")
+    lk.add_argument("--deck", metavar="URL")
+    lk.add_argument("--submission", metavar="URL")
+    _add_ws_arg(lk)
+    lk.set_defaults(fn=cmd_links)
+    oc = sub.add_parser("outcome", help="placement, prize won, payout and results date (`none` clears one)")
+    oc.add_argument("uid")
+    oc.add_argument("--placement", metavar="TEXT", help='e.g. "2nd place" or "Best use of AI"')
+    oc.add_argument("--prize", metavar="TEXT", help='what you won, e.g. "$500"')
+    oc.add_argument("--payout", choices=[*tracking.PAYOUT_STATES, _CLEAR],
+                    help="pending: you're reminded if it hasn't come 30 days after the results")
+    oc.add_argument("--results", metavar="WHEN", help="when results came out: YYYY-MM-DD or 'YYYY-MM-DD HH:MM'")
+    _add_ws_arg(oc)
+    oc.set_defaults(fn=cmd_outcome)
+    pf = sub.add_parser("portfolio", help="finished hackathons with outcome, links and team (Markdown or JSON)")
+    pf.add_argument("-f", "--format", choices=["md", "json"], default="md")
+    pf.add_argument("-o", "--output", metavar="FILE", help="write to FILE instead of stdout")
+    _add_ws_arg(pf, need=Role.VIEWER)
+    pf.set_defaults(fn=cmd_portfolio)
 
     mk = sub.add_parser("mark", help="set your status for a tracked hackathon")
     mk.add_argument("uid")
     mk.add_argument("status", choices=status_choices)
     mk.add_argument("--note", metavar="TEXT", help="why (kept in the status history)")
+    _add_ws_arg(mk)
     mk.set_defaults(fn=cmd_mark)
 
     mi = sub.add_parser("mine", help="your tracked hackathons by next action")
     mi.add_argument("--status", action="append", choices=status_choices, help="only these statuses (repeatable)")
-    mi.add_argument("--all", "-a", action="store_true", help="include won/lost/withdrawn")
+    mi.add_argument("--all", "-a", action="store_true", help="include won/lost/rejected/withdrawn")
+    mi.add_argument("--archived", action="store_true", help="include archived ones")
+    _add_ws_arg(mi, need=Role.VIEWER)
     mi.set_defaults(fn=cmd_mine)
 
-    no = sub.add_parser("note", help="append a timestamped note")
+    sa = sub.add_parser("stats", help="your record: entered, submitted and finished per month; wins and prizes")
+    sa.add_argument("--months", type=_months_arg, default=stats.MONTHS_DEFAULT, metavar="N",
+                    help=f"months to show, ending with this one (default {stats.MONTHS_DEFAULT}, "
+                         f"at most {stats.MONTHS_MAX})")
+    sa.add_argument("--json", action="store_true", help="print what GET /api/stats returns")
+    _add_ws_arg(sa, need=Role.VIEWER)
+    sa.set_defaults(fn=cmd_stats)
+
+    no = sub.add_parser("note", help="append a timestamped note (--edit ID / --rm ID change one)")
     no.add_argument("uid")
-    no.add_argument("text", nargs="+")
+    no.add_argument("text", nargs="*")
+    # nargs="+": `--edit ID new text` (the text after the option; argparse before 3.12 won't
+    # give it to the ``text`` positional)
+    no.add_argument("--edit", nargs="+", metavar="ID TEXT", help="replace note ID's text (ids: `logr show UID`)")
+    no.add_argument("--rm", type=int, metavar="ID", help="delete note ID")
+    _add_ws_arg(no)
     no.set_defaults(fn=cmd_note)
 
     rp = sub.add_parser("repo", help="set (or --clear) the project repo URL")
     rp.add_argument("uid")
     rp.add_argument("url", nargs="?")
     rp.add_argument("--clear", action="store_true")
+    _add_ws_arg(rp)
     rp.set_defaults(fn=cmd_repo)
 
     tm = sub.add_parser("team", help="add or remove a teammate")
     tm.add_argument("uid")
     tm.add_argument("action", choices=["add", "rm"])
     tm.add_argument("name", nargs="+")
+    _add_ws_arg(tm)
     tm.set_defaults(fn=cmd_team)
 
-    td = sub.add_parser("todo", help="checklist: add, done, undo, rm")
+    td = sub.add_parser("todo", help="checklist: add, edit, done, undo, rm")
     td.add_argument("uid")
     tds = td.add_subparsers(dest="action", required=True)
     tda = tds.add_parser("add", help="add an item")
     tda.add_argument("text", nargs="+")
     tda.add_argument("--due", metavar="WHEN", help="YYYY-MM-DD (end of day) or 'YYYY-MM-DD HH:MM', display timezone")
+    _add_ws_arg(tda, inherited=True)
     for action, help_ in (("done", "mark done"), ("undo", "mark not done"), ("rm", "delete")):
         x = tds.add_parser(action, help=help_)
         x.add_argument("id", type=int)
+        _add_ws_arg(x, inherited=True)
+    tde = tds.add_parser("edit", help="change an item's text and/or due date")  # Phase 9.4
+    tde.add_argument("id", type=int)
+    tde.add_argument("text", nargs="*")
+    tde.add_argument("--due", metavar="WHEN", help="YYYY-MM-DD or 'YYYY-MM-DD HH:MM'; `none` clears it")
+    _add_ws_arg(tde, inherited=True)
+    _add_ws_arg(td)
     td.set_defaults(fn=cmd_todo)
+
+    # shared workspaces (Phase 9.2)
+    ws = sub.add_parser("ws", help="shared workspaces: ls, create, rename, invite, join, leave, members")
+    wss = ws.add_subparsers(dest="ws_cmd", required=True)
+    wss.add_parser("ls", help="your workspaces").set_defaults(fn=cmd_ws_ls)
+    wc = wss.add_parser("create", help="make a workspace (you're its owner)")
+    wc.add_argument("name", nargs="+")
+    wc.set_defaults(fn=cmd_ws_create)
+    wr = wss.add_parser("rename", help="rename a workspace you own")
+    wr.add_argument("workspace", help="its name or id")
+    wr.add_argument("new_name", nargs="+")
+    wr.set_defaults(fn=cmd_ws_rename)
+    wi = wss.add_parser("invite", help="make an invite link (shown once; works for 7 days)")
+    wi.add_argument("workspace", help="its name or id")
+    wi.add_argument("--role", choices=["editor", "viewer"], default="editor", help="what they join as (default editor)")
+    wi.add_argument("--multi", action="store_true", help="anyone with the link may join (default: one person)")
+    wi.add_argument("--base", metavar="URL", help="server URL (default $LOGR_BASE_URL, then http://127.0.0.1:8000)")
+    wi.set_defaults(fn=cmd_ws_invite)
+    wj = wss.add_parser("join", help="join with an invite link (or, after --, its token)")
+    wj.add_argument("link")
+    wj.set_defaults(fn=cmd_ws_join)
+    wl = wss.add_parser("leave", help="leave a workspace (its owner hands it over first)")
+    wl.add_argument("workspace", help="its name or id")
+    wl.set_defaults(fn=cmd_ws_leave)
+    wm = wss.add_parser("members", help="who's in a workspace, and their roles")
+    wm.add_argument("workspace", help="its name or id")
+    wm.set_defaults(fn=cmd_ws_members)
 
     # hackathons added by hand
     ad = sub.add_parser("add", help="add a hackathon by hand (only you see it)")
@@ -1550,12 +2078,18 @@ def build_parser() -> argparse.ArgumentParser:
     rm.set_defaults(fn=cmd_remove)
 
     # saved searches
-    se = sub.add_parser("search", help="saved searches: save, ls, rm")
+    se = sub.add_parser("search", help="saved searches: save, ls, rm, alert")
     ses = se.add_subparsers(dest="search_cmd", required=True)
     sv = ses.add_parser("save", help="save filters under a name (same flags as list)")
     sv.add_argument("name")
     _add_filter_args(sv, src_choices)
+    sv.add_argument("--alert", choices=ALERTS, default=None,
+                    help="send new matches as a digest: after each sync, daily or weekly (default: as it was; off)")
     sv.set_defaults(fn=cmd_search_save)
+    sa = ses.add_parser("alert", help="digests of new matches for a saved search: off, instant, daily, weekly")
+    sa.add_argument("name")
+    sa.add_argument("level", choices=ALERTS)
+    sa.set_defaults(fn=cmd_search_alert)
     ses.add_parser("ls", help="list saved searches").set_defaults(fn=cmd_search_ls)
     sr = ses.add_parser("rm", help="delete a saved search")
     sr.add_argument("name")

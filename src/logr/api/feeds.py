@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 
 from logr import emailconfirm, ics, notify
 from logr.models import utcnow
+from logr.searches import SECRET_PREF_KEYS
 
 from . import ratelimit
 from .deps import StoreDep, UserViewDep, View, bad_request, not_found
@@ -26,9 +27,10 @@ from .schemas import (
 
 router = APIRouter(prefix="/api")
 
-ChannelName = Literal["email", "telegram", "discord"]
+ChannelName = Literal["email", "telegram", "discord", "ntfy", "webhook"]
 CHANNEL_PREFS: dict[ChannelName, str] = {
-    "email": "notify_email", "telegram": "notify_telegram_chat", "discord": "notify_discord_webhook"}
+    "email": "notify_email", "telegram": "notify_telegram_chat", "discord": "notify_discord_webhook",
+    "ntfy": "notify_ntfy", "webhook": "notify_webhook"}  # ntfy and webhook: Phase 9.3
 ICS_TYPE = "text/calendar; charset=utf-8"
 
 
@@ -98,11 +100,12 @@ def _user_prefs(view: View) -> dict[str, str]:
 def get_notify(request: Request, view: UserViewDep) -> NotifyOut:
     config = notifier_config(request)
     prefs = _user_prefs(view)
-    available = {"email": config.email_enabled, "telegram": config.telegram_enabled, "discord": True}
+    available = {"email": config.email_enabled, "telegram": config.telegram_enabled, "discord": True,
+                 "ntfy": True, "webhook": True}
     channels: dict[ChannelName, ChannelOut] = {}
     for name, key in CHANNEL_PREFS.items():
         value = prefs.get(key)
-        if value and name == "discord":
+        if value and key in SECRET_PREF_KEYS:
             value = notify.mask_secret(value)
         confirmation = None
         if value and name == "email" and emailconfirm.needs_confirmation(view.user_id):
@@ -113,7 +116,17 @@ def get_notify(request: Request, view: UserViewDep) -> NotifyOut:
         channels=channels,
         remind_offsets=prefs.get("remind_offsets") or DEFAULT_OFFSETS_TEXT,
         last_pass_at=notify.Outbox(view.store.db).last_pass(view.user_id),
+        **_controls(prefs),
     )
+
+
+def _controls(prefs: dict[str, str]) -> dict:
+    """Phase 9.3: quiet hours, routing and the webhook's format, for GET /api/notify."""
+    routes = notify.routes_of(prefs)
+    fmt = (prefs.get("notify_webhook_format") or "json").strip().lower()
+    return {"quiet_hours": prefs.get("quiet_hours") or None,
+            "routes": {k: [c for c in notify.CHANNEL_NAMES if c in chans] for k, chans in routes.items()},
+            "webhook_format": fmt if fmt in notify.WEBHOOK_FORMATS else "json"}
 
 
 @router.post("/notify/test", response_model=NotifyTestOut)
@@ -121,7 +134,7 @@ def test_notify(request: Request, view: UserViewDep) -> NotifyTestOut:
     prefs = _user_prefs(view)
     if not any(prefs.get(k) for k in CHANNEL_PREFS.values()):
         raise bad_request("no notification channel configured; set notify_email, "
-                          "notify_telegram_chat or notify_discord_webhook first")
+                          "notify_telegram_chat, notify_discord_webhook, notify_ntfy or notify_webhook first")
     ratelimit.enforce(request, ratelimit.NOTIFY_TEST, view.user_id)
     usable = emailconfirm.usable_prefs(view.store.db, view.user_id, prefs)
     results = notify.send_test(usable, notifier_config(request))

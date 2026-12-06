@@ -522,7 +522,19 @@ function listingOut(h) {
 
 function trackedOut(t) {
   const h = byUid.get(t.uid);
-  return { ...t, next_action: nextAction(t), hackathon: h ? listingOut(h) : null };
+  return { ...t, next_action: nextAction(t), hackathon: h ? listingOut(h) : null, note_entries: noteEntries(t.notes) };
+}
+
+// Phase 9.4: the notes one by one, as the API gives them (here: one per "[... UTC]" line)
+function noteEntries(notes) {
+  return (notes || "")
+    .split("\n")
+    .filter(Boolean)
+    .map((line, i) => {
+      const m = /^\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC\]\s*(.*)$/.exec(line);
+      const created_at = m ? `${m[1]}T${m[2]}:00Z` : at(-1);
+      return { id: i + 1, text: m ? m[3] : line, created_at, edited_at: null, author_id: "local", can_edit: true };
+    });
 }
 
 function detailOut(h) {
@@ -782,7 +794,7 @@ async function api(req, res, url) {
     const t = tracked.get(uid);
     if (!t) return err(res, 404, "not tracked");
     const sub = mm[2];
-    const arg = mm[3] ? decodeURIComponent(mm[3]) : null;
+    const arg = mm[3] ? decodeURIComponent(mm[3]) : sub === "team" ? url.searchParams.get("name") : null;
     const b = m === "GET" || m === "DELETE" ? {} : await readBody(req);
     const touch = () => (t.updated_at = iso(Date.now()));
     if (!sub && m === "PATCH") {
@@ -914,6 +926,35 @@ async function api(req, res, url) {
     const results = {};
     for (const c of names) results[c] = !SERVER[c] ? (c === "telegram" ? "server has no LOGR_TELEGRAM_BOT_TOKEN" : "server has no SMTP settings (LOGR_SMTP_HOST)") : "ok";
     return send(res, 200, { results });
+  }
+  // --- Phase 9.5: stats (a simple version of src/logr/stats.py: months by when tracked, no outcomes) ---
+  if (path === "/stats" && m === "GET") {
+    if (!needUser()) return;
+    const ENTERED = ["applied", "registered", "team_formed", "submitted", "shortlisted", "accepted", "waitlisted", "rejected", "won", "lost"];
+    const SUBMITTED = ["submitted", "shortlisted", "won", "lost"];
+    const FINISHED = ["won", "lost", "withdrawn", "rejected"];
+    const all = [...tracked.values()];
+    const n = (set) => all.filter((t) => set.includes(t.status)).length;
+    const count = (names) => Object.entries(names.reduce((a, k) => ({ ...a, [k]: (a[k] || 0) + 1 }), {}))
+      .map(([name, c]) => ({ name, count: c })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 10);
+    const entered = all.filter((t) => ENTERED.includes(t.status));
+    const now = new Date();
+    const months = Array.from({ length: Math.min(Number(sp.get("months")) || 12, 60) }, (_, i) => {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)).toISOString().slice(0, 7);
+      const at = (set) => all.filter((t) => set.includes(t.status) && (t.updated_at || "").slice(0, 7) === d).length;
+      return { month: d, entered: at(ENTERED), submitted: at(SUBMITTED), finished: at(FINISHED) };
+    }).reverse();
+    const statuses = [...new Set(all.map((t) => t.status))];
+    return send(res, 200, {
+      scope: "user", workspace_id: null, tz: sp.get("tz") || prefs.tz || "UTC", total: all.length,
+      by_status: statuses.map((status) => ({ status, count: all.filter((t) => t.status === status).length })),
+      entered: entered.length, submitted: n(SUBMITTED), finished: n(FINISHED),
+      submission_rate: entered.length ? n(SUBMITTED) / entered.length : null, wins: n(["won"]), months,
+      placements: all.filter((t) => t.status === "won").map((t) => ({ uid: t.uid, title: byUid.get(t.uid)?.title ?? null, status: "won", placement: null, prize_won: null, payout_status: null, results_at: null })),
+      prizes: { totals: [], approx_usd: null, unparsed: 0, pending: 0, paid: 0 },
+      sources: count(entered.map((t) => byUid.get(t.uid)?.source).filter(Boolean)),
+      themes: count(entered.flatMap((t) => byUid.get(t.uid)?.themes || [])),
+    });
   }
   return err(res, 404, "Not Found");
 }

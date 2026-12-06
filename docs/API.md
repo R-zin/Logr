@@ -5,7 +5,7 @@ The web dashboard and any other client talk to this API. `logr serve` runs it wi
 ## Conventions
 - **JSON everywhere.** Timestamps are ISO-8601 UTC with a `Z` suffix, e.g. `"2026-12-04T22:00:00Z"`.
 - **Errors** look like `{"detail": "message"}`. The status codes are 400 (bad input, or a size limit reached), 401 (login needed), 403 (forbidden), 404 (unknown uid, search or todo), 413 (request body over 1 MiB), 422 (validation, FastAPI's default shape) and 429 (rate limited, with `Retry-After` in seconds). A date off either end of the calendar (say `0001-01-01T00:00:00+23:59`, which is in year 0 in UTC) is a 400, like any bad date.
-- **Rate limits** (`logr.api.ratelimit`, in memory). Per client address: sign-in redirects and callbacks (`GET /api/auth/*`) 30 per 10 minutes, other reads 1200 a minute, writes 600 a minute (everyone behind one address together, signed in or not). Per session (per address when signed out): writes 120 a minute. Per user: test notifications 5 an hour, confirmation emails 3 an hour, invites 50 an hour.
+- **Rate limits** (`logr.api.ratelimit`, in memory). Per client address: sign-in redirects and callbacks (`GET /api/auth/*`) 30 per 10 minutes, other reads 1200 a minute, writes 600 a minute (everyone behind one address together, signed in or not). Per session (per address when signed out): writes 120 a minute. Per user: test notifications 5 an hour, confirmation emails 3 an hour, invites 50 an hour, emailed invites 10 an hour. Per address invited by email: 3 a day from all inviters together.
   - The client address comes from `X-Forwarded-For` only when the connection is from `LOGR_TRUSTED_PROXIES`. An IPv6 client counts by its /64 network (one home connection or server has all of those addresses); an IPv4-mapped IPv6 address counts as its IPv4 address.
   - The session is the `logr_session` cookie the request is signed in with (the last one, if a request sends several), and only if it is a real session: a made-up cookie counts as signed out.
   - At most 50,000 keys are kept; past that the least recently used are forgotten.
@@ -111,15 +111,129 @@ Two modes, chosen by `LOGR_AUTH`:
 
 Any of these on a uid that isn't tracked returns 404.
 
+### Tracking depth (Phase 9.4) and the portfolio (9.5)
+
+Statuses, in pipeline order: `interested`, `applied`, `waitlisted`, `accepted`, `registered`, `team_formed`, `submitted`, `shortlisted`, then the outcomes `won`, `lost`, `rejected`, `withdrawn` (terminal: no reminders, `next_action` null). `applied`/`waitlisted` still hear about the event's start only once accepted; `accepted` acts like `registered`.
+
+`TrackedOut` gains (all present, null when unset): `demo_url`, `deck_url`, `submission_url` (https only, at most 500 characters, like other user links), `placement`, `prize_won` (one line, at most 200 characters), `payout_status` (`"pending"`|`"paid"`|null), `results_at`, `archived_at`, `deleted_at` (…Z), and `note_entries`: `[{"id", "text", "created_at", "edited_at", "author_id", "can_edit"}]`, the notes one by one (`notes` is the same as one text; a multi-line note is one entry). `next_action` is null for an archived or trashed hackathon.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/tracked?archived=true` | — | archived ones too (by default they're left out) |
+| `GET /api/tracked?trash=true` | — | what's in the trash instead, most recently untracked first |
+| `PATCH /api/tracked/{uid}` | also `{"demo_url"?, "deck_url"?, "submission_url"?, "placement"?, "prize_won"?, "payout_status"?, "results_at"?, "archived"?: bool}`; null clears a field | `TrackedOut`; 400/422 if any field is bad, and then nothing in the request is saved |
+| `DELETE /api/tracked/{uid}` | — | 204: **moved to the trash**, with its notes, team and to-dos; `?forever=true` deletes it now (from the trash too). On a workspace's board `forever` needs the owner role (403 for an editor, who moves it to the trash); `logr untrack --forever --ws` likewise. |
+| `POST /api/tracked/{uid}/restore` | — | `TrackedOut`; 404 if it isn't in the trash; 400 if it would go over the tracking limit |
+| `POST /api/tracked` | as before | for a uid in the trash: 200, restored as it was (the `status` given is ignored) |
+| `POST /api/tracked/archive-finished` | — | `{"archived": [uid]}`: every active one whose status is an outcome or whose hackathon is over (its latest end, start, submission or round date is past) |
+| `PATCH /api/tracked/{uid}/notes/{id}` | `{"text"}` | `TrackedOut`; 400 if empty; 404 if that note isn't on this hackathon; 403 in a workspace unless you wrote it or own the workspace |
+| `DELETE /api/tracked/{uid}/notes/{id}` | — | `TrackedOut`; 404/403 as above |
+| `PATCH /api/tracked/{uid}/todos/{id}` | `{"done"?, "text"?, "due_at"?}` (`due_at: null` clears it) | `TrackedOut`; 400 if `text` is empty |
+| `DELETE /api/tracked/{uid}/team?name=…` | — | `TrackedOut`: any name, "AC/DC" included. `DELETE /api/tracked/{uid}/team/{name}` takes a "/" in the name too. |
+| `GET /api/portfolio?workspace_id=&format=json\|md` | — | Per board, like the Stats page: your own, or with `workspace_id` a workspace's (any member). `{"items": [{"uid", "title", "url", "organizer", "source", "date", "status", "placement", "prize_won", "payout_status", "results_at", "links": {"repo"?, "demo"?, "deck"?, "submission"?}, "team", "archived"}]}`, newest first: finished hackathons you took part in (archived ones included, the trash not). `format=md`: the same as a Markdown table (`text/markdown`), escaped so it's safe to paste into a README. |
+
+Archived hackathons are left out of the default list, reminders, "moved" alerts, the calendar and the feed; nothing is deleted. The trash keeps a hackathon `retention.trash_days` days (`GET /api/site`), then `logr prune` (run after every scheduled sync) deletes it; it holds at most as many as the tracking limit (the oldest goes first). Hackathons in the trash don't count toward the tracking limit and are left out everywhere, except the data download.
+
+Two reminders (kind `reminder`, to everyone the board reaches): **prize not received** once `payout_status` has been `pending` for 30 days after `results_at` (once; archived hackathons count), and **results are out** when a tracked listing's `winners_announced` turns true within the last 14 days, after you tracked it and before you set a results date (once). Both are sent once per user and hackathon.
+
+**A workspace's board (Phase 9.2).** Every `/api/tracked` route above (Phase 9.4's archive, trash, restore, note and to-do edits included), `GET /api/hackathons`,
+`GET /api/hackathons/{uid}`, `GET /api/calendar`, `GET /api/stats` and `GET /api/portfolio` take an optional
+`?workspace_id=`: they then act on that workspace's board instead of your own
+(reading needs any role; anything else an editor or the owner). It's checked
+before the body is read: signed out, 401; not a member (or no such workspace, or
+workspaces off), 404 `{"detail": "no such workspace"}`, the same for all three;
+a viewer's write, 403. Muting (`/api/tracked/{uid}/mute`) is each member's own, so a viewer may mute
+too. A note is changed by its author (an editor) or an owner; `can_edit` says which notes the caller
+may change. On a workspace's board, `TrackedOut` has
+`"workspace_id": int` (null on your own) and `"note_entries": [{"id", "text",
+"created_at", "edited_at", "author_id", "can_edit"}]`, and each to-do an `"assignee_id"`.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `POST /api/tracked/{uid}/todos` | `{"text", "due_at"?, "assignee_id"?}` | as above; the assignee must be a member (400 otherwise) |
+| `PUT /api/tracked/{uid}/todos/{id}/assignee` | `{"assignee_id": str\|null}` | `TrackedOut`; null: for everyone. A to-do reminder goes to its assignee, or to every member if it has none. |
+
+## Stats (Phase 9.5)
+`GET /api/stats?workspace_id=&months=12&tz=` (signed in): the record behind the Stats page and `logr stats`. Without `workspace_id` it counts your own board; with it, that workspace's board (any member; anyone else, or `LOGR_WORKSPACES=off`, gets the same 404 `{"detail": "no such workspace"}` as every tracking route). `months` is 1-60; `tz` defaults to your timezone preference, then UTC (an unknown zone is 400). Trashed rows aren't counted.
+
+```json
+{"scope": "user"|"workspace", "workspace_id": int|null, "tz": str, "total": int,
+ "by_status": [{"status", "count"}], "entered": int, "submitted": int, "finished": int,
+ "submission_rate": float|null, "wins": int,
+ "months": [{"month": "2026-11", "entered", "submitted", "finished"}],
+ "placements": [{"uid", "title"|null, "status", "placement"|null, "prize_won"|null,
+                 "payout_status": "pending"|"paid"|null, "results_at": "…Z"|null}],
+ "prizes": {"totals": [{"currency", "amount"}], "approx_usd": float|null, "unparsed": int,
+            "pending": int, "paid": int},
+ "sources": [{"name", "count"}], "themes": [{"name", "count"}]}
+```
+- **Entered** is registered or further (applied, registered, team formed, submitted, shortlisted, accepted, waitlisted, rejected, won, lost); **submitted** is submitted, shortlisted, won or lost; **finished** is won, lost, withdrawn or rejected. A withdrawn hackathon counts as entered or submitted if its history went through those statuses.
+- **Months** (oldest first, `months` of them ending this month in `tz`) date each hackathon by its first status change into that group, or its last update if the history doesn't say.
+- **Placements** are hackathons won or with a placement or prize recorded, newest results first. `title` is null when the listing is gone, or is a manual listing someone else owns.
+- **Prizes** add up `prize_won` by currency where it parses as an amount ("$1,500", "₹25,000"), with an approximate USD total; `unparsed` counts the rest ("Swag pack").
+- **Sources and themes** are those of the hackathons entered, top 10.
+- **Cost:** 7 SQL statements whatever the board's size (at most 8 for a workspace), tested in `tests/test_stats.py`.
+
+## Shared workspaces (Phase 9.2)
+On by default with `LOGR_AUTH=oauth` (`LOGR_WORKSPACES`). A workspace you can't
+see is 404 `{"detail": "no such workspace"}` on every route, whatever the
+reason; a role too low for the route is 403. `WorkspaceOut` is `{"id", "name",
+"role" (yours), "members", "created_at"}`; `MemberOut` is a public profile,
+`{"user_id", "role", "joined_at", "login", "name", "avatar_url"}`, never an
+email address (`login` is null for Google accounts).
+
+| Method & path | Role | Body | Response |
+|---|---|---|---|
+| `GET /api/workspaces` | — | — | `{"enabled": bool, "workspaces": [WorkspaceOut]}` (200 with `enabled: false` when they're off) |
+| `POST /api/workspaces` | — | `{"name"}` | 201 `WorkspaceOut` (you're its owner); 400 at `LOGR_WORKSPACES_PER_USER`; 404 when off |
+| `GET /api/workspaces/{id}` | viewer | — | `WorkspaceOut` |
+| `PATCH /api/workspaces/{id}` | owner | `{"name"}` | `WorkspaceOut` |
+| `DELETE /api/workspaces/{id}` | owner | — | 204: with everything on its board |
+| `GET /api/workspaces/{id}/members` | viewer | — | `{"members": [MemberOut]}` (owner, editors, viewers) |
+| `PATCH /api/workspaces/{id}/members/{user_id}` | owner | `{"role": "editor"\|"viewer"}` | `MemberOut` |
+| `DELETE /api/workspaces/{id}/members/{user_id}` | owner | — | 204; they lose access at once, and their to-dos there are unassigned |
+| `POST /api/workspaces/{id}/leave` | viewer | — | 204; 409 for the owner, who transfers ownership first |
+| `POST /api/workspaces/{id}/transfer` | owner | `{"user_id"}` | `WorkspaceOut` (you're an editor now) |
+| `GET /api/workspaces/{id}/invites` | owner | — | `{"invites": [{"id", "role", "created_by", "created_at", "expires_at", "max_uses", "uses", "email", "status": "open"\|"used"\|"expired"\|"revoked"}]}` (never tokens) |
+| `POST /api/workspaces/{id}/invites` | owner | `{"role"?: "editor", "max_uses"?: 1 (null: anyone with the link), "email"?}` | 201 `{"invite", "token", "url": "…/join/#TOKEN", "emailed"}`: the token is shown once (only its hash is kept); the link works for 7 days. With `email`: the server must send email and you must have a confirmed address (400 otherwise); at most 10 an hour per inviter, and 3 a day to one address from all inviters together (429). The workspace's name and the inviter's display name are plain text in the email: anything that looks like a link or a host name in them gets look-alike dots and colons, so the only links are Logr's. |
+| `DELETE /api/workspaces/{id}/invites/{invite_id}` | owner | — | 204 |
+| `POST /api/workspaces/{id}/move` | editor | `{"uid"}` | `TrackedOut`: from your own board onto the workspace's, with its status history, team, to-dos and notes, in one transaction; 404 if it isn't on your board, 409 if the workspace tracks it already |
+| `GET /api/workspaces/{id}/events?uid=&limit=50&before=` | viewer | — | `{"events": [{"id", "uid", "actor_id", "kind", "detail", "at"}]}`, newest first. Kinds: `tracked`, `untracked` (into the trash), `restored`, `deleted` (for good), `archived`, `unarchived`, `moved_in`, `status` (detail `old>new`), `note`, `todo_done` (detail: its text), `joined`, `left`, `removed`, `role`, `owner` (detail: the member concerned) |
+| `GET /api/invites/{token}` | signed in | — | `{"workspace_id", "workspace_name", "role", "invited_by", "expires_at", "member"}` |
+| `POST /api/invites/{token}/accept` | signed in | — | `WorkspaceOut`; 404 `this invite link is unknown, used up, expired or revoked`, also for someone the owner removed after that invite was made (a multi-use link still open): they need a new invite. Invite tokens in paths are redacted from logs. |
+
+A listing you added by hand belongs to the board it is on. Once you put it on a
+workspace's board (track it there, or move it), it is the workspace's: its
+members see it, its editors edit it (`PUT /api/hackathons/{uid}`), its owner
+deletes it (`DELETE /api/hackathons/{uid}`), and it goes when the workspace
+deletes it for good from its board (or its trash is emptied) or the workspace
+is deleted. It no longer counts as yours (your limit, your export), so leaving
+the workspace, being removed, or deleting your account leaves the team's board
+as it is. Nobody can put it on another board. Deleting a listing never deletes
+another board's tracking of it: one that another board still has passes to
+that board instead. The
+`feed_workspaces` preference (`yes`/`no`, default yes) says whether your
+calendar feed includes your workspaces' boards.
+
 ## Saved searches and preferences (signed in)
 | Method & path | Body | Response |
 |---|---|---|
-| `GET /api/searches` | — | `[{"name", "filter": Filter.to_dict(), "description": Filter.describe(), "is_default": bool}]` |
-| `PUT /api/searches/{name}` | `{"filter": Filter.to_dict()}` | 200 with the saved search; 400 for a bad name or an empty filter |
+| `GET /api/searches` | — | `[{"name", "filter": Filter.to_dict(), "description": Filter.describe(), "is_default": bool, "alert": "off"\|"instant"\|"daily"\|"weekly"}]` |
+| `PUT /api/searches/{name}` | `{"filter": Filter.to_dict(), "alert"?}` | 200 with the saved search; 400 for a bad name or an empty filter. Saving again changes the filter only: the alert stays as it was unless `alert` is given. |
+| `PUT /api/searches/{name}/alert` | `{"alert": "off"\|"instant"\|"daily"\|"weekly"}` | 200 with the saved search (Phase 9.1); 404 for an unknown search, 422 for another value |
 | `DELETE /api/searches/{name}` | — | 204. Also unsets `default_search` if it pointed at this search; 404 if the search doesn't exist. |
 | `GET /api/prefs` | — | `{"<key>": {"value": str\|null, "description": str}}` for every key in `PREF_KEYS` |
 | `PUT /api/prefs/{key}` | `{"value"}` | 200. Validated like `logr prefs set`; 400 if invalid, 404 for an unknown key. |
 | `DELETE /api/prefs/{key}` | — | 204 |
+
+**Saved-search alerts (Phase 9.1).** A search with an alert sends its new
+matches, public listings first seen since the last digest, without the user's
+hidden ones and only from enabled sources, as one digest per user per period
+(several searches share it) to the user's notification channels: `instant`
+after each sync that adds matches, `daily` at 08:00 in the user's `tz`,
+`weekly` on Mondays at 08:00. Nothing is sent when nothing matches. Turning an
+alert on starts its window then (no backlog). Each digest lists at most
+`limits.DIGEST_ITEMS` hackathons per search (then "…and N more").
 
 ## Discovery (Phase 8.2-8.3)
 Filters, eligibility badges, sorting, "new since last visit" and "not interested". The filters are `searches.Filter` criteria, so saved searches, `logr list` and `logr search save` have them too. Everything per user (profile, hidden listings, last visit) is applied on top of the shared listings cache and never stored in it.
@@ -169,22 +283,31 @@ Hiding one copy hides the hackathon's whole merged group, in `GET /api/hackathon
 |---|---|---|
 | `GET /api/health` | public | 200 `{"status": "ok"\|"degraded", "problems": [str], "database": {"ok": true, "schema_version": int}, "sources": [{"source", "last_ok_at", "last_run_at"}], "scheduler": {"notify_last_run_at", "sync_last_run_at"}, "checked_at"}` while the database can be read; 503 `{"status": "down", ...}` when it can't. `degraded` problems: no successful sync yet, none in 24h, or (when the scheduler runs) no notification pass in an hour. No error texts, URLs or user data. |
 | `GET /api/me/export` | signed in | The user's data as a download (`Content-Disposition: attachment`), in the export format below. |
-| `DELETE /api/me` | signed in, CSRF header | 204: the account and every row of the user's data are deleted (`logr.userdata.delete_user`) and the session cookie is cleared. 409 in local auth mode, where there is no account (back up and delete the database instead). |
+| `DELETE /api/me` | signed in, CSRF header | 204: the account and every row of the user's data are deleted (`logr.userdata.delete_user`) and the session cookie is cleared. In workspaces (Phase 9) the user's memberships and mutes go; their notes stay with the author `(deleted)`, to-dos assigned to them become unassigned, a workspace left with no members is deleted, and one left without an owner gets one (the remaining member with the highest role who joined first). 409 in local auth mode, where there is no account (back up and delete the database instead). |
 
 **Export format** (`logr export`, `GET /api/me/export`, read by `logr import`):
 
 ```json
-{"format": "logr-export", "version": 1, "schema_version": 4, "exported_at": "2026-12-03T10:00:00Z",
+{"format": "logr-export", "version": 2, "schema_version": 7, "exported_at": "2026-12-03T10:00:00Z",
  "user_id": "github:123", "user": {"provider": "github", "login": "...", "name": "...", "avatar_url": null, "created_at": "..."},
- "tables": {"tracked": [{"uid": "devfolio:x", "status": "registered", "added_at": "...", "updated_at": "...", "notes": "", "repo_url": null}],
+ "tables": {"tracked": [{"uid": "devfolio:x", "status": "registered", "added_at": "...", "updated_at": "...", "repo_url": null,
+                         "demo_url": null, "deck_url": null, "submission_url": null, "placement": null, "prize_won": null,
+                         "payout_status": null, "results_at": null, "archived_at": null, "deleted_at": null}],
             "tracked_status_history": [...], "tracked_team": [...], "tracked_checklist": [...],
-            "saved_searches": [...], "preferences": [...], "not_interested": [{"uid": "devpost:x", "at": "..."}]},
+            "tracked_notes": [{"uid": "devfolio:x", "text": "booked the room", "created_at": "...", "edited_at": null}],
+            "saved_searches": [{"name": "ai", "filter": "...", "updated_at": "...", "alert": "off"}],
+            "preferences": [...], "not_interested": [{"uid": "devpost:x", "at": "..."}],
+            "tracked_mutes": [{"uid": "devfolio:x"}]},
  "email_addresses": [{"address": "you@example.com", "confirmed_at": "...", "bounced_at": null}],
  "hackathons": [{"uid": "manual:…", "source": "manual", "source_id": "…", "title": "...", "url": "https://...", ...}],
- "suggestions": [{"id": 3, "listing": ListingIn, "credit": true, "status": "approved", "created_at": "...", "reviewed_at": "...", "reason": null, "uid": "community:3"}]}
+ "suggestions": [{"id": 3, "listing": ListingIn, "credit": true, "status": "approved", "created_at": "...", "reviewed_at": "...", "reason": null, "uid": "community:3"}],
+ "workspaces": [{"name": "Team", "role": "editor", "joined_at": "...", "muted": ["devpost:y"]}]}
 ```
 
-Rows are the table's columns without `user_id` and autoincrement `id`, in their original order. Not exported: the calendar-feed token (a credential; make a new one after importing) and notification bookkeeping. `email_addresses` is for the user to read and isn't imported: an address is confirmed again on the new server. `hackathons` (Phase 8.4) are the ones the user added by hand, without `owner`: import gives them to the importing user, rebuilt from the fields `POST /api/hackathons` takes and checked the same way (at most `MANUAL_MAX`, under a new uid if theirs is already taken; a listing that sets any other field, such as `links`, `rounds` or `suggested_by`, or a `source_id` Logr wouldn't have made, is refused), and tracking rows follow the new uid; a tracking row naming a hackathon added by hand that isn't in the file is refused. `not_interested` (hidden listings, Phase 8.3) keeps only listings that exist on this server and the importer may see (at most `NOT_INTERESTED_MAX`; each needs a time). `suggestions` are for the user to read and aren't imported. Import validates the format version, table and column names and statuses, and every preference as `PUT /api/prefs/{key}` would (the profile and `discover_seen_at` included), and writes everything in one transaction or nothing; `replace` first deletes the user's rows in every table above, hidden listings included.
+Rows are the table's columns without whose they are (`user_id`, `scope_id`, a note's `author_id`, a to-do's `assignee_id`: on import they're the importer's) and autoincrement `id`, in their original order. Only the user's own board is exported, not the workspaces they're in. Version 2 (Phase 9) has notes as rows (`tracked_notes`) where version 1 had one `tracked.notes` text, plus the tracking-depth columns of `tracked` (a hackathon in the trash or the archive comes back there),
+`saved_searches.alert` and `tracked_mutes` (the hackathons muted on the user's own board). `workspaces`
+lists the user's memberships with the hackathons they muted on each workspace's board; it is for the user to
+read and isn't imported (a membership comes from an invite). Import reads both versions: a version-1 file's notes text is split into entries the way the Phase 9 migration splits it (each `[YYYY-MM-DD HH:MM UTC]` line starts one; text before the first dated line is dated with the row's `updated_at`). The new columns are checked as the app sets them (https links, one-line text, `payout_status` `pending`/`paid`, `alert` `off`/`instant`/`daily`/`weekly`, times with a zone). Not exported: the calendar-feed token (a credential; make a new one after importing) and notification bookkeeping. `email_addresses` is for the user to read and isn't imported: an address is confirmed again on the new server. `hackathons` (Phase 8.4) are the ones the user added by hand, without `owner`: import gives them to the importing user, rebuilt from the fields `POST /api/hackathons` takes and checked the same way (at most `MANUAL_MAX`, under a new uid if theirs is already taken; a listing that sets any other field, such as `links`, `rounds` or `suggested_by`, or a `source_id` Logr wouldn't have made, is refused), and tracking rows follow the new uid; a tracking row naming a hackathon added by hand that isn't in the file is refused. `not_interested` (hidden listings, Phase 8.3) keeps only listings that exist on this server and the importer may see (at most `NOT_INTERESTED_MAX`; each needs a time). `suggestions` are for the user to read and aren't imported. Import validates the format version, table and column names and statuses, and every preference as `PUT /api/prefs/{key}` would (the profile and `discover_seen_at` included), and writes everything in one transaction or nothing; `replace` first deletes the user's rows in every table above, hidden listings included.
 
 ## Admin (Phase 7)
 Admins only (`LOGR_ADMINS`; 401 signed out, 403 otherwise).
@@ -214,8 +337,8 @@ The dashboard reads `?invite=` from the address bar, removes it, and sends it wi
 | Method & path | Body | Response |
 |---|---|---|
 | `POST /api/hackathons` | `ListingIn` | 201 `ListingOut`; 400 past `MANUAL_MAX` (200) per user |
-| `PUT /api/hackathons/{uid}` | `ListingIn` (replaces every field) | `ListingOut`; date changes are recorded and alert only the owner. 404 unless it is yours. |
-| `DELETE /api/hackathons/{uid}` | — | 204: the listing, its date history and your tracking of it are deleted. 404 unless it is yours. |
+| `PUT /api/hackathons/{uid}` | `ListingIn` (replaces every field) | `ListingOut`; date changes are recorded and alert only the board that has it. 404 unless it is yours, or a workspace's you are an editor of (403 for a viewer). |
+| `DELETE /api/hackathons/{uid}` | — | 204: the listing, its date history and your tracking of it are deleted. 404 unless it is yours, or a workspace's you own (403 for an editor or viewer); a workspace's goes with the workspace's tracking of it. |
 
 The CLI has the same commands: `logr add TITLE URL [--closes … --due … --mode … --theme …]`, `logr edit UID [...]` (`none` clears a field) and `logr remove UID`.
 
@@ -253,18 +376,55 @@ Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
 | `GET /api/calendar.ics?token=…` | the token is the credential (no cookie) | `text/calendar; charset=utf-8`, the user's `ics.tracked_events`, with `Cache-Control: private, max-age=300`. A missing or unknown token returns 404 (not 401, so token guessing learns nothing). |
 | `GET /api/feed` | signed in | `{"url": "<base>/api/calendar.ics?token=…", "webcal_url": "webcal://…"}`. Creates the token on first call. `<base>` is `LOGR_BASE_URL` if set, else the request's own origin. |
 | `POST /api/feed/rotate` | signed in | Same shape as `GET /api/feed`, with a new token; the old URL stops working. |
-| `GET /api/notify` | signed in | `{"channels": {"email": Ch, "telegram": Ch, "discord": Ch}, "remind_offsets": "7d,1d,3h", "last_pass_at": "…Z"\|null}`. `Ch` = `{"configured": bool, "available": bool, "destination": str\|null}`: `configured` means the user set the pref, `available` means the server has the credentials needed (SMTP, bot token; always true for Discord), and `destination` is the address or chat id. The Discord webhook is masked with `notify.mask_secret`. Email also has `confirmation`: `"confirmed"`, `"pending"` (a link is out), `"bounced"` or `"unconfirmed"`, or null where nothing needs confirming (local mode). |
+| `GET /api/notify` | signed in | `{"channels": {"email": Ch, "telegram": Ch, "discord": Ch, "ntfy": Ch, "webhook": Ch}, "remind_offsets": "7d,1d,3h", "last_pass_at": "…Z"\|null, "quiet_hours": "22:00-07:00"\|null, "routes": {"reminder"\|"moved"\|"digest"\|"account": [channel, ...]}, "webhook_format": "json"\|"slack"}`. `routes` lists every kind with the channels that get it (all five unless `notify_routes` says otherwise). The ntfy and webhook addresses are masked like the Discord webhook. `Ch` = `{"configured": bool, "available": bool, "destination": str\|null}`: `configured` means the user set the pref, `available` means the server has the credentials needed (SMTP, bot token; always true for Discord), and `destination` is the address or chat id. The Discord webhook is masked with `notify.mask_secret`. Email also has `confirmation`: `"confirmed"`, `"pending"` (a link is out), `"bounced"` or `"unconfirmed"`, or null where nothing needs confirming (local mode). |
 | `POST /api/notify/test` | signed in | `{"results": {"email": "ok" \| "<error>", ...}}` from `notify.send_test`. An email address that isn't confirmed isn't sent to; its result says so. 400 if the user has no channel configured; 429 after 5 in an hour. |
 | `POST /api/notify/email/resend` | signed in | 200 `{"detail"}`: a new confirmation link for the current `notify_email`. 400 if there's no address, it's confirmed, or the server has no SMTP; 429 after 3 confirmation emails in an hour. |
+| `GET /api/tracked/{uid}/mute?workspace_id=` | signed in | `{"uid", "workspace_id", "muted": bool}` for the caller (Phase 9.3). 404 if the board doesn't track it; a workspace the caller isn't a member of is the same 404 `{"detail": "no such workspace"}` as every tracking route. |
+| `PUT /api/tracked/{uid}/mute?workspace_id=` | signed in | Mutes it for the caller only: no reminders or moved alerts about it from that board, and no calendar alarms. Other members of a workspace still get theirs; any member may mute, viewers too. 404 as above; 400 past `limits.MUTES_MAX`. |
+| `DELETE /api/tracked/{uid}/mute?workspace_id=` | signed in | Unmutes (also a hackathon no longer tracked there). |
+| `POST /api/unsubscribe?token=…` | the token is the credential (no cookie, no CSRF header) | One-click unsubscribe (RFC 8058, Phase 9.3): stops email for the token's kind of message (`reminder`, `moved`, `digest` or `account`) by taking email out of that kind's `notify_routes`; other channels keep it. 200 `{"kind", "done": true}`, also when repeated; 400 for a token this server didn't make. The token is the user id and kind, padded to a fixed size, encrypted and signed with a key derived from `LOGR_SESSION_SECRET` (`logr.unsubscribe`): it can't be guessed or altered, doesn't show the user id, and every token has the same length (tokens from before the padding still work). Mail programs POST the form body `List-Unsubscribe=One-Click`. |
+| `GET /api/unsubscribe?token=…` | — | 303 to the `/unsubscribe/` page, which asks for a click before posting (link scanners open every link; a GET changes nothing). |
 | `POST /api/email/confirm` | public, CSRF header | `{"token"}` from the confirmation email; 200 `{"address"}`, or 400 for an unknown, used or expired (48 h) token. The link opens `/confirm-email/`, which asks for a click before posting, so link scanners don't confirm. |
 
 **Preferences.** Four new keys are set via the existing `PUT /api/prefs/{key}`: `notify_email`, `notify_telegram_chat`, `notify_discord_webhook` and `remind_offsets`. They are validated with `notify.validate_pref`, and an invalid value returns 400 with its message. Setting `notify_email` on a hosted server (any user but local mode's) emails a confirmation link unless the address is already confirmed; the response's `confirmation` field says what happened (null otherwise), and nothing is sent to the address until the link is opened. `GET /api/prefs` masks any key in `searches.SECRET_PREF_KEYS` (currently the Discord webhook) using `notify.mask_secret`. A masked value is never written back: a `PUT` whose value equals the masked form returns 400 with `{"detail": "enter the full webhook URL"}`.
+
+**Phase 9.3 preferences**, validated by `notify.validate_pref`:
+
+| Key | Value |
+|---|---|
+| `quiet_hours` | `22:00-07:00` (24-hour times in the user's `tz`; may cross midnight). Messages wait until the hours end, except a reminder or moved alert whose deadline comes less than `notify.QUIET_MARGIN` (1 hour) after they end: that goes at once. Digests wait too. |
+| `notify_routes` | `kind=channels;...`, kinds `reminder`, `moved`, `digest`, `account` (health alerts for admins), channels `email`, `telegram`, `discord`, `ntfy`, `webhook`, `all` or `none`. Stored normalized; kinds not named go to every channel. Tests and confirmation emails ignore it. |
+| `notify_ntfy` | A ntfy topic address, `https://ntfy.sh/<topic>` or a self-hosted server's (a topic is letters, digits, `-`, `_`). Secret: masked. Published as JSON to the server's root. |
+| `notify_webhook` | Any https URL; gets a JSON POST per message. Secret: masked. |
+| `notify_webhook_format` | `json` (default): `{"kind", "subject", "text", "url", "hackathon_uid"}`. `slack`: `{"text": "*subject*\nbody"}` (Slack, Mattermost, Rocket.Chat and other Slack-compatible incoming webhooks). |
+
+ntfy and webhook addresses go through `logr.netguard` when saved and again
+when sent: https only (http only with `LOGR_NOTIFY_ALLOW_HTTP=on`), no user
+name or password, and every address the name resolves to must be public (no
+private, loopback, link-local, cloud-metadata, CGNAT, multicast or reserved
+address, IPv4 or IPv6, including IPv4-mapped forms). The request goes to the
+address that was checked (no second lookup), follows no redirect, takes at
+most 5 seconds and reads at most 64 KiB of the answer. A failure is retried on
+the next pass and never holds up other users; after one failure in a pass,
+that user's other messages for the channel wait for the next pass.
+
+**Email (Phase 9.3)** is `multipart/alternative`: the plain text and an HTML
+version of it (escaped; only `http(s)` addresses become links), with a footer
+linking the settings page and, when the server has `LOGR_BASE_URL` and
+`LOGR_SESSION_SECRET`, a one-click unsubscribe link plus the
+`List-Unsubscribe` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`
+headers. Every email of a notification pass goes over one SMTP connection,
+reopened every `LOGR_SMTP_BATCH` messages.
+
+**Calendar alarms (Phase 9.3).** Deadline events get alarms at the user's
+`remind_offsets` when set (else 1 day and 3 hours before); a muted
+hackathon's events have none.
 
 ## Site and sources (Phase 7.4-7.5)
 
 | Method & path | Auth | Response |
 |---|---|---|
-| `GET /api/site` | public | `{"operator": {"name", "contact_email", "grievance_name", "grievance_email"}, "sources": [str], "sign_in": [str], "channels": {"email": bool, "telegram": bool, "discord": bool}, "retention": {"session_idle_days", "session_max_days", "sent_log_days", "detail_cache_days", "delisted_listing_days", "email_link_hours", "retry_days", "invite_days"}}`. The Privacy, Terms and Contact pages read it. `operator` comes from `LOGR_OPERATOR_NAME`, `LOGR_CONTACT_EMAIL` and `LOGR_GRIEVANCE_*` (null when unset; grievance defaults to the operator); `sources` are the enabled sources; `sign_in` the configured providers (empty in local mode); `channels` whether the server can send email and Telegram messages; `retention` the periods the code uses, read on every request. Nothing in it is secret. |
+| `GET /api/site` | public | `{"operator": {"name", "contact_email", "grievance_name", "grievance_email"}, "sources": [str], "sign_in": [str], "channels": {"email": bool, "telegram": bool, "discord": bool}, "retention": {"session_idle_days", "session_max_days", "sent_log_days", "detail_cache_days", "delisted_listing_days", "email_link_hours", "retry_days", "invite_days", "trash_days"}}`. The Privacy, Terms and Contact pages read it. `operator` comes from `LOGR_OPERATOR_NAME`, `LOGR_CONTACT_EMAIL` and `LOGR_GRIEVANCE_*` (null when unset; grievance defaults to the operator); `sources` are the enabled sources; `sign_in` the configured providers (empty in local mode); `channels` whether the server can send email and Telegram messages; `retention` the periods the code uses, read on every request. Nothing in it is secret. |
 
 **Turned-off sources (`LOGR_SOURCES`).** The filter is one function, `logr.store.source_enabled` (`Store.is_enabled`); `Store.all()` applies it in SQL, so every list built from it (`GET /api/hackathons`, `GET /api/calendar?scope=all`, the CLI's `list` and `search`) leaves the source out. Cross-source merging runs after the filter: a hackathon listed on a turned-off source and an enabled one shows only the enabled listing, and one listed only on turned-off sources disappears. `GET /api/hackathons/{uid}` and `POST /api/track` return 404 for a turned-off source's listing unless the user already tracks it; tracked ones stay visible to that user, with their reminders and calendar feed. `GET /api/sync/status`, `GET /api/health` and the admins' sync alerts leave turned-off sources out, so they never count as stale.
 
@@ -293,6 +453,7 @@ Every response carries these headers (`logr.api.security`): the API, the calenda
   - **Page not in the manifest:** that page allows no inline script either, with its own warning.
   - **Untrusted entries:** an entry that isn't a plain `sha256-…` hash is ignored.
   - **Inline styles:** a `<style>` element or a `style=""` attribute in a page is allowed by its hash too (attributes need `'unsafe-hashes'`), and the build prints a warning. A class is better: the dashboard has none today.
+- **The service worker (Phase 9.5):** dashboard pages also have `worker-src 'self'; manifest-src 'self'`, so they can load `/sw.js` and `/manifest.webmanifest` from this origin only. `/sw.js` itself is served with `default-src 'none'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` (a worker runs under its own script's policy and needs to fetch from this origin) and `Cache-Control: no-cache`, so browsers see a new build's worker at once. It keeps the dashboard's files and, for the signed-in user only, their `GET /api/tracked` answers, to show My hackathons offline (marked `X-Logr-Saved-At`); no other API answer is kept. See `web/sw/sw.js` and `web/README.md`.
 - **`/api/docs`:** Swagger UI's script and styles come from `https://cdn.jsdelivr.net`, plus that page's own inline script by hash. The page is served only in local mode, or when `LOGR_API_DOCS=on`.
 - **The smoke test:** `web/scripts/smoke.mjs` fails if a page arrives without its policy, or if the browser blocks anything on it.
 

@@ -4,8 +4,16 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { IconTrash } from "@/components/icons";
 import { EmptyState, ErrorState, InlineError, PageHeader, RequireUser, Skeleton, cx, useDocTitle } from "@/components/ui";
-import { api, ApiError, type SavedSearch } from "@/lib/api";
+import { ALERT_LEVELS, api, ApiError, type AlertLevel, type SavedSearch } from "@/lib/api";
 import { useSession } from "@/lib/session";
+
+// Phase 9.1: digests of new matches
+const ALERT_LABEL: Record<AlertLevel, string> = {
+  off: "No alerts",
+  instant: "Alert after each sync",
+  daily: "Daily digest",
+  weekly: "Weekly digest",
+};
 
 function Searches() {
   const { refresh } = useSession();
@@ -46,7 +54,7 @@ function Searches() {
     <>
       <PageHeader
         title="Saved searches"
-        subtitle="Reusable Discover filters. The default one is applied whenever you open Discover without filters."
+        subtitle="Reusable Discover filters. The default one is applied whenever you open Discover without filters. A search with alerts sends its new matches to your notification channels as one digest (daily and weekly at 08:00 your time)."
         actions={
           <Link href="/" className="btn-secondary">
             New search
@@ -86,10 +94,27 @@ function Searches() {
                     {s.name}
                   </Link>
                   {s.is_default && <span className="chip bg-accent-soft text-accent">Default</span>}
+                  {s.alert !== "off" && <span className="chip bg-good-soft text-good">{ALERT_LABEL[s.alert]}</span>}
                 </div>
                 <p className="mt-0.5 truncate text-sm text-muted">{s.description}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor={`alert-${s.name}`} className="sr-only">
+                  Alerts for {s.name}
+                </label>
+                <select
+                  id={`alert-${s.name}`}
+                  className="field h-8 w-auto py-0 text-sm"
+                  value={s.alert}
+                  disabled={!!busy}
+                  onChange={(e) => void act(s.name, () => api.setSearchAlert(s.name, e.target.value as AlertLevel))}
+                >
+                  {ALERT_LEVELS.map((a) => (
+                    <option key={a} value={a}>
+                      {ALERT_LABEL[a]}
+                    </option>
+                  ))}
+                </select>
                 <Link href={`/?saved=${encodeURIComponent(s.name)}`} className="btn-secondary btn-sm">
                   Open
                 </Link>

@@ -123,6 +123,7 @@ class ChecklistItemOut(BaseModel):
     text: str
     done: bool
     due_at: UTCDateTime | None
+    assignee_id: str | None = None  # Phase 9.2: the workspace member it's for (null: everyone)
 
 
 class StatusChangeOut(BaseModel):
@@ -130,6 +131,22 @@ class StatusChangeOut(BaseModel):
     new: Status
     changed_at: UTCDateTime
     note: str | None
+
+
+class NoteOut(BaseModel):
+    """One note (Phase 9.4): ``notes`` is all of them as one text. Who wrote it
+    is a user id, "(deleted)" once their account is gone; a workspace's members
+    list says who that is (Phase 9.2)."""
+
+    id: int
+    text: str  # may span lines
+    created_at: UTCDateTime
+    edited_at: UTCDateTime | None
+    author_id: str  # who wrote it ("(deleted)" once their account is gone)
+    can_edit: bool  # whether the caller may edit or delete it
+
+
+PayoutStatus = Literal["pending", "paid"]
 
 
 class TrackedOut(BaseModel):
@@ -144,6 +161,20 @@ class TrackedOut(BaseModel):
     next_action: DeadlineOut | None
     history: list[StatusChangeOut]
     hackathon: ListingOut | None
+    # Phase 9.4: submission links, the outcome, housekeeping, notes as entries
+    demo_url: str | None = None
+    deck_url: str | None = None
+    submission_url: str | None = None
+    placement: str | None = None
+    prize_won: str | None = None
+    payout_status: PayoutStatus | None = None
+    results_at: UTCDateTime | None = None
+    archived_at: UTCDateTime | None = None
+    deleted_at: UTCDateTime | None = None  # set only in the trash (GET /api/tracked?trash=true)
+    # Phase 9.2: the workspace whose board this is (null: your own), and the
+    # notes as entries with their authors (``notes`` above is the same text)
+    workspace_id: int | None = None
+    note_entries: list[NoteOut] = []
 
 
 class HackathonDetail(ListingOut):
@@ -164,6 +195,15 @@ class TrackedPatch(BaseModel):
     status: Status | None = None
     status_note: str | None = None
     repo_url: str | None = None
+    # Phase 9.4: null clears one; given or not is told apart (model_fields_set)
+    demo_url: str | None = None
+    deck_url: str | None = None
+    submission_url: str | None = None
+    placement: str | None = None
+    prize_won: str | None = None
+    payout_status: PayoutStatus | None = None
+    results_at: datetime | None = None
+    archived: bool | None = None
 
 
 class NoteIn(BaseModel):
@@ -177,10 +217,40 @@ class TeamIn(BaseModel):
 class TodoIn(BaseModel):
     text: str
     due_at: datetime | None = None
+    assignee_id: str | None = Field(default=None, max_length=200)  # Phase 9.2: a workspace member
 
 
 class TodoPatch(BaseModel):
-    done: bool
+    """Any of these (Phase 9.4: text and due date too); ``due_at: null`` clears it."""
+
+    done: bool | None = None
+    text: str | None = None
+    due_at: datetime | None = None
+
+
+class ArchivedOut(BaseModel):
+    archived: list[str]  # uids, oldest tracked first
+
+
+class PortfolioItem(BaseModel):
+    uid: str
+    title: str
+    url: str | None
+    organizer: str | None
+    source: str
+    date: UTCDateTime | None
+    status: Status
+    placement: str | None
+    prize_won: str | None
+    payout_status: PayoutStatus | None
+    results_at: UTCDateTime | None
+    links: dict[str, str]  # repo, demo, deck, submission: the ones set
+    team: list[str]
+    archived: bool
+
+
+class PortfolioOut(BaseModel):
+    items: list[PortfolioItem]
 
 
 # --- calendar -------------------------------------------------------------------
@@ -228,15 +298,25 @@ class SyncStarted(BaseModel):
 # --- searches & prefs -----------------------------------------------------------
 
 
+AlertLevel = Literal["off", "instant", "daily", "weekly"]
+
+
 class SearchOut(BaseModel):
     name: str
     filter: dict[str, Any]
     description: str
     is_default: bool
+    # Phase 9.1: email/chat digests of new matches (off, after each sync, daily, weekly)
+    alert: AlertLevel = "off"
 
 
 class SearchIn(BaseModel):
     filter: dict[str, Any]
+    alert: AlertLevel | None = None  # None: keep the saved search's alert as it is
+
+
+class AlertIn(BaseModel):
+    alert: AlertLevel
 
 
 class PrefOut(BaseModel):
@@ -272,10 +352,29 @@ class ChannelOut(BaseModel):
     confirmation: Literal["confirmed", "pending", "bounced", "unconfirmed"] | None = None
 
 
+ChannelKey = Literal["email", "telegram", "discord", "ntfy", "webhook"]
+RouteKind = Literal["reminder", "moved", "digest", "account"]
+
+
 class NotifyOut(BaseModel):
-    channels: dict[Literal["email", "telegram", "discord"], ChannelOut]
+    channels: dict[ChannelKey, ChannelOut]
     remind_offsets: str
     last_pass_at: UTCDateTime | None
+    # Phase 9.3
+    quiet_hours: str | None = None  # "22:00-07:00" in the user's timezone
+    routes: dict[RouteKind, list[ChannelKey]] = {}  # which channels get each kind (all, unless set)
+    webhook_format: Literal["json", "slack"] = "json"
+
+
+class MuteOut(BaseModel):
+    uid: str
+    workspace_id: int | None
+    muted: bool
+
+
+class UnsubscribeOut(BaseModel):
+    kind: RouteKind
+    done: bool
 
 
 class NotifyTestOut(BaseModel):
@@ -446,3 +545,110 @@ class NotInterestedList(BaseModel):
 class SeenOut(BaseModel):
     previous: UTCDateTime | None  # the visit before this one (null: the first)
     seen_at: UTCDateTime
+
+
+# --- shared workspaces (Phase 9.2) --------------------------------------------------
+
+WorkspaceRole = Literal["owner", "editor", "viewer"]
+MemberRole = Literal["editor", "viewer"]  # what an invite or a role change can make someone
+
+
+class WorkspaceIn(BaseModel):
+    name: str = Field(max_length=200)
+
+
+class WorkspaceOut(BaseModel):
+    id: int
+    name: str
+    role: WorkspaceRole  # yours
+    members: int
+    created_at: UTCDateTime
+
+
+class WorkspacesOut(BaseModel):
+    enabled: bool  # LOGR_WORKSPACES: when false, the list is empty and the rest of the API answers 404
+    workspaces: list[WorkspaceOut]
+
+
+class MemberOut(BaseModel):
+    """A member as the other members see them: never an email address."""
+
+    user_id: str
+    role: WorkspaceRole
+    joined_at: UTCDateTime
+    login: str | None  # a GitHub user name
+    name: str | None
+    avatar_url: str | None
+
+
+class MembersOut(BaseModel):
+    members: list[MemberOut]
+
+
+class RoleIn(BaseModel):
+    role: MemberRole
+
+
+class TransferIn(BaseModel):
+    user_id: str = Field(max_length=200)
+
+
+class WsInviteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: MemberRole = "editor"
+    max_uses: int | None = Field(default=1, ge=1)  # null: anyone with the link, until it expires
+    email: str | None = Field(default=None, max_length=254)  # send the link to this address
+
+
+class WsInviteOut(BaseModel):
+    id: int
+    role: MemberRole
+    created_by: str
+    created_at: UTCDateTime
+    expires_at: UTCDateTime | None
+    max_uses: int | None
+    uses: int
+    email: str | None
+    status: Literal["open", "used", "expired", "revoked"]
+
+
+class WsInvitesOut(BaseModel):
+    invites: list[WsInviteOut]
+
+
+class WsInviteCreated(BaseModel):
+    invite: WsInviteOut
+    token: str  # shown this once; only its hash is stored
+    url: str  # the dashboard's join page, the token in the fragment (never sent to a server)
+    emailed: bool = False
+
+
+class InvitePreviewOut(BaseModel):
+    workspace_id: int
+    workspace_name: str
+    role: WorkspaceRole
+    invited_by: str | None
+    expires_at: UTCDateTime | None
+    member: bool  # you're in it already
+
+
+class MoveIn(BaseModel):
+    uid: str = Field(max_length=300)
+
+
+class EventOut(BaseModel):
+    id: int
+    uid: str | None
+    actor_id: str
+    kind: str  # tracked, untracked, status, note, todo_done, joined, left, removed, role, owner, moved_in,
+    # and Phase 9.4's restored, deleted, archived, unarchived
+    detail: str | None  # status: "old>new"; todo_done: the to-do; removed, role, owner: the member's user id
+    at: UTCDateTime
+
+
+class EventsOut(BaseModel):
+    events: list[EventOut]
+
+
+class AssigneeIn(BaseModel):
+    assignee_id: str | None = Field(max_length=200)  # a member of the workspace; null: everyone

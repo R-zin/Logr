@@ -16,6 +16,7 @@ from logr.api import create_app
 from logr.auth import AuthConfig
 from logr.http import Http
 from logr.models import Hackathon, Mode, Source
+from logr.scopes import Scope
 from logr.sources import CONNECTORS, DEFAULT_OFF
 from logr.store import Store, enabled_sources
 from logr.sync import sync
@@ -227,7 +228,7 @@ def test_cli_show_and_track_refuse_a_disabled_listing_unless_tracked(db, monkeyp
 
 def test_reminders_for_a_tracked_listing_of_a_disabled_source_still_come(db, monkeypatch):
     s = Store(db)
-    Tracker(s.db).track("devfolio:solo")
+    Tracker(s.db, Scope.user("local")).track("devfolio:solo")
     s.close()
     monkeypatch.setenv("LOGR_SOURCES", "unstop")
     s = Store(db)
@@ -312,7 +313,7 @@ def test_prune_deletes_untracked_listings_of_disabled_sources(db, monkeypatch, c
     s = Store(db)
     s.save_enrichment("devfolio:solo", {"starts_at": d(9).isoformat()})
     s.upsert_many([seed()[2].model_copy(update={"registration_closes_at": d(4)})])  # a date change
-    Tracker(s.db).track("devfolio:alpha")
+    Tracker(s.db, Scope.user("local")).track("devfolio:alpha")
     s.close()
     monkeypatch.setenv("LOGR_SOURCES", "unstop,luma")
     assert cli.main(["--db", str(db), "prune"]) == 0

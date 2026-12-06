@@ -22,13 +22,16 @@ from datetime import UTC, datetime, timedelta
 from logr import migrations
 from logr.dedupe import best_records
 from logr.models import Deadline, Hackathon
+from logr.scopes import scopes_of
+from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import ATTENDING, TERMINAL, Tracked, Tracker, upcoming
+from logr.workspaces import feed_includes_workspaces
 
 PRODID = "-//Logr//Hackathon deadlines//EN"
 
 LOOKBACK = timedelta(days=30)
-DEADLINE_ALARMS = [24 * 60, 3 * 60]  # 1 day and 3 hours before
+DEADLINE_ALARMS = [24 * 60, 3 * 60]  # 1 day and 3 hours before, unless the user set remind_offsets
 MIN_TOKEN_LEN = 32
 _TOKEN_BYTES = 32  # token_urlsafe(32) → 43 characters, 256 bits
 
@@ -178,21 +181,41 @@ def tracked_events(store: Store, user_id: str, now: datetime,
       starts_at → ends_at (or a 1-hour event) "🏁 <title>". For statuses that
       are going to the event (``ATTENDING``) the span carries the alarms, and the
       instant "event starts" milestone from ``upcoming`` is left out (same moment).
-    Deadlines get alarms 1 day and 3 hours before. Descriptions include status
-    and source URL. Terminal statuses contribute nothing.
+    Deadlines get alarms at the user's reminder times (pref ``remind_offsets``,
+    Phase 9.3), or 1 day and 3 hours before when they haven't set any; a
+    hackathon they muted (``notify.set_muted``) gets none from that board.
+    Descriptions include status and source URL. Terminal statuses contribute
+    nothing.
+
+    Every board the user sees contributes (their own first, then each
+    workspace), as reminders do: a to-do on a workspace's board only if it is
+    for them (``notify._for_member``: theirs or unassigned), and a row that is
+    finished on one board leaves the others' events alone. The same event from
+    two boards (same id) is shown once, with alarms if either board gives them.
 
     ``best`` (uid -> best record) saves merging the catalog again when the
     caller has it already (the web server's listings cache)."""
     since = now - LOOKBACK
-    tracked = [t for t in Tracker(store.db, user_id).all() if t.status not in TERMINAL]
+    # Their own board, then each workspace they're in (Phase 9).
+    migrations.migrate(store.db)
+    scopes = scopes_of(store.db, user_id)
+    if len(scopes) > 1 and not feed_includes_workspaces(store.db, user_id):  # Phase 9.2: they turned it off
+        scopes = scopes[:1]
+    from logr.notify import _for_member, mutes_of  # notify imports much more; only the feed needs these
+
+    tracked = [(scope.key, _for_member(t, user_id)) for scope in scopes
+               for t in Tracker(store.db, scope, migrate=False).all() if t.status not in TERMINAL]
     if not tracked:
         return []
     if best is None:
         best = best_records(store.all(include_delisted=True))
+    alarms = _alarms(Preferences(store.db, user_id, migrate=False).get("remind_offsets"))
+    muted = mutes_of(store.db, user_id)
     events: list[IcsEvent] = []
-    used: set[str] = set()
-    for t in tracked:
+    for board, t in tracked:
+        used: set[str] = set()  # per board: the same deadline from two boards has the same id
         h = best.get(t.uid) or store.get_for(t.uid, user_id)
+        alarm_before = None if (board, t.uid) in muted else list(alarms)
         title = h.title if h else t.uid
         url = h.url if h else None
         base = _uid_part(t.uid)
@@ -215,7 +238,7 @@ def tracked_events(store: Store, user_id: str, now: datetime,
                 description=describe(*(["The exact time isn't published; this date is approximate."]
                                        if d.approximate else [])),
                 url=url,
-                alarm_before=list(DEADLINE_ALARMS),
+                alarm_before=alarm_before,
             ))
         for item in t.checklist:
             if item.done or item.due_at is None or item.due_at < since:
@@ -226,7 +249,7 @@ def tracked_events(store: Store, user_id: str, now: datetime,
                 start=item.due_at,
                 description=describe(f"Todo for {title}"),
                 url=url,
-                alarm_before=list(DEADLINE_ALARMS),
+                alarm_before=alarm_before,
             ))
         if h is not None and h.starts_at is not None:
             end = h.ends_at if h.ends_at and h.ends_at > h.starts_at else h.starts_at + timedelta(hours=1)
@@ -238,10 +261,29 @@ def tracked_events(store: Store, user_id: str, now: datetime,
                     end=end,
                     description=describe(*([h.location] if h.location else [])),
                     url=url,
-                    alarm_before=list(DEADLINE_ALARMS) if t.status in ATTENDING else None,
+                    alarm_before=alarm_before if t.status in ATTENDING else None,
                 ))
-    events.sort(key=lambda e: (e.start, e.uid))
-    return events
+    merged: dict[str, IcsEvent] = {}
+    for e in events:
+        have = merged.get(e.uid)
+        if have is None:
+            merged[e.uid] = e
+        elif have.alarm_before is None and e.alarm_before is not None:
+            merged[e.uid] = dataclasses.replace(have, alarm_before=e.alarm_before)
+    return sorted(merged.values(), key=lambda e: (e.start, e.uid))
+
+
+def _alarms(offsets: str | None) -> list[int]:
+    """Alarm minutes from the user's ``remind_offsets``; ``DEADLINE_ALARMS``
+    when unset or unreadable."""
+    from logr.notify import parse_offsets
+
+    if not (offsets or "").strip():
+        return list(DEADLINE_ALARMS)
+    try:
+        return [int(o.total_seconds() // 60) for o in parse_offsets(offsets)]
+    except ValueError:
+        return list(DEADLINE_ALARMS)
 
 
 # ------------------------------------------------------------------ tokens

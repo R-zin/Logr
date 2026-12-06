@@ -1,11 +1,22 @@
 "use client";
 
 import { useState, type FormEvent, type ReactNode } from "react";
-import { api, STATUSES, type Status, type TrackedOut } from "@/lib/api";
-import { STATUS_LABEL, statusLabel } from "@/lib/labels";
-import { endOfDayIso, formatDateTime, formatShort, relative, urgency } from "@/lib/time";
+import {
+  api,
+  STATUSES,
+  type ChecklistItem,
+  type NoteOut,
+  type PayoutStatus,
+  type Status,
+  type TrackedDepthPatch,
+  type TrackedOut,
+} from "@/lib/api";
+import { PAYOUT_LABEL, STATUS_LABEL, statusLabel } from "@/lib/labels";
+import { dayKey, endOfDayIso, formatDate, formatDateTime, formatShort, relative, urgency } from "@/lib/time";
 import { IconPlus, IconTrash, IconX } from "./icons";
+import { MuteToggle } from "./MuteToggle";
 import { Approx, InlineError, SectionTitle, StatusChip, cx } from "./ui";
+import { BoardActivity, MoveToWorkspace, NoteAuthor, TodoAssignee } from "./Workspaces";
 
 type Mutate = (fn: () => Promise<TrackedOut>) => Promise<boolean>;
 
@@ -16,18 +27,6 @@ function Block({ title, aside, children }: { title: string; aside?: ReactNode; c
       {children}
     </section>
   );
-}
-
-/** "[2026-11-20 09:12 UTC] text" lines → entries. */
-function parseNotes(notes: string): Array<{ at: string | null; text: string }> {
-  return notes
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => {
-      const m = /^\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC\]\s*(.*)$/.exec(l);
-      return m ? { at: `${m[1]}T${m[2]}:00Z`, text: m[3] } : { at: null, text: l };
-    });
 }
 
 export function TrackingPanel({
@@ -51,6 +50,7 @@ export function TrackingPanel({
   const [repo, setRepo] = useState(t.repo_url ?? "");
   const [todo, setTodo] = useState("");
   const [due, setDue] = useState("");
+  const [editingTodo, setEditingTodo] = useState<number | null>(null); // Phase 9.4
 
   const mutate: Mutate = async (fn) => {
     setBusy(true);
@@ -71,34 +71,41 @@ export function TrackingPanel({
     await fn();
   };
 
-  const notes = parseNotes(t.notes || "");
   const open = t.checklist.filter((c) => !c.done).length;
 
   return (
     <div className="card overflow-hidden" aria-busy={busy}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-sunken/60 px-5 py-4">
         <div>
-          <h2 className="text-sm font-semibold">Your tracking</h2>
-          <p className="text-xs text-muted">Tracked since {formatShort(t.added_at, tz, now)}</p>
+          <h2 className="text-sm font-semibold">{t.workspace_id ? "The workspace's tracking" : "Your tracking"}</h2>
+          <p className="text-xs text-muted">
+            Tracked since {formatShort(t.added_at, tz, now)}
+            {t.archived_at && <> · archived {formatShort(t.archived_at, tz, now)}</>}
+          </p>
         </div>
-        <button
-          type="button"
-          className="btn-ghost btn-sm text-muted hover:text-warm"
-          onClick={async () => {
-            if (!window.confirm("Stop tracking? Notes, team and checklist for this hackathon are deleted.")) return;
-            setBusy(true);
-            try {
-              await api.untrack(t.uid);
-              onUntracked();
-            } catch (e) {
-              setErr(e);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          Untrack
-        </button>
+        <div className="flex flex-wrap items-center gap-1">
+          <MuteToggle uid={t.uid} workspaceId={t.workspace_id ?? null} /> {/* Phase 9.3: yours, on this board */}
+          <ArchiveButton t={t} busy={busy} mutate={mutate} />
+          <button
+            type="button"
+            className="btn-ghost btn-sm text-muted hover:text-warm"
+            title="Moves it to the trash, with its notes, team and to-dos; you can restore it"
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await api.untrack(t.uid);
+                onUntracked();
+              } catch (e) {
+                setErr(e);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Untrack
+          </button>
+          <MoveToWorkspace uid={t.uid} title={t.hackathon?.title ?? t.uid} onMoved={onUntracked} />
+        </div>
       </div>
 
       {err ? (
@@ -164,6 +171,8 @@ export function TrackingPanel({
           <ul className="mb-3 space-y-1">
             {t.checklist.map((c) => {
               const u = c.due_at && !c.done ? urgency(c.due_at, now) : "later";
+              if (editingTodo === c.id)
+                return <TodoEditor key={c.id} uid={t.uid} item={c} tz={tz} busy={busy} mutate={mutate} onDone={() => setEditingTodo(null)} />;
               return (
                 <li key={c.id} className="group flex items-start gap-3 rounded-lg px-2 py-1.5 hover:bg-sunken/60">
                   <input
@@ -176,6 +185,7 @@ export function TrackingPanel({
                   />
                   <label htmlFor={`todo-${c.id}`} className="min-w-0 flex-1 cursor-pointer text-sm">
                     <span className={cx("block break-words", c.done && "text-faint line-through")}>{c.text}</span>
+                    <TodoAssignee t={t} item={c} onChange={onChange} />
                     {c.due_at && (
                       <span
                         className={cx(
@@ -188,6 +198,13 @@ export function TrackingPanel({
                       </span>
                     )}
                   </label>
+                  <button
+                    type="button"
+                    className="rounded px-1 text-xs text-faint opacity-60 hover:bg-surface hover:text-ink group-hover:opacity-100 focus-visible:opacity-100"
+                    onClick={() => setEditingTodo(c.id)}
+                  >
+                    Edit<span className="sr-only"> “{c.text}”</span>
+                  </button>
                   <button
                     type="button"
                     className="rounded p-1 text-faint opacity-60 hover:bg-surface hover:text-warm group-hover:opacity-100 focus-visible:opacity-100"
@@ -304,21 +321,13 @@ export function TrackingPanel({
         )}
       </Block>
 
+      {/* Phase 9.4: submission links and the outcome */}
+      <LinksBlock t={t} busy={busy} mutate={mutate} />
+      <OutcomeBlock t={t} tz={tz} busy={busy} mutate={mutate} />
+
       <Block title="Notes">
-        {notes.length > 0 && (
-          <ol className="mb-3 space-y-2.5">
-            {notes.map((n, i) => (
-              <li key={i} className="text-sm">
-                {n.at && (
-                  <time dateTime={n.at} className="block text-xs text-faint">
-                    {formatDateTime(n.at, tz)}
-                  </time>
-                )}
-                <p className="whitespace-pre-wrap break-words">{n.text}</p>
-              </li>
-            ))}
-          </ol>
-        )}
+        {/* each note once, as it was written (several lines stay one note); Phase 9.4 */}
+        <NotesList t={t} tz={tz} busy={busy} mutate={mutate} />
         <form
           className="space-y-2"
           onSubmit={submit(async () => {
@@ -368,6 +377,269 @@ export function TrackingPanel({
           ))}
         </ol>
       </Block>
+      {t.workspace_id ? <BoardActivity uid={t.uid} tz={tz} /> : null}
     </div>
+  );
+}
+
+// --- Phase 9.4: archive, submission links, the outcome, editing notes and to-dos -----------------
+
+function ArchiveButton({ t, busy, mutate }: { t: TrackedOut; busy: boolean; mutate: Mutate }) {
+  const archived = !!t.archived_at;
+  return (
+    <button
+      type="button"
+      className="btn-ghost btn-sm text-muted hover:text-ink"
+      disabled={busy}
+      title={archived ? "Back to your active hackathons" : "Out of your active list, reminders and calendar feed; nothing is deleted"}
+      onClick={() => mutate(() => api.updateDepth(t.uid, { archived: !archived }))}
+    >
+      {archived ? "Unarchive" : "Archive"}
+    </button>
+  );
+}
+
+/** Each note once, its lines kept together; edit or delete the ones you may (`can_edit`). */
+function NotesList({ t, tz, busy, mutate }: { t: TrackedOut; tz: string; busy: boolean; mutate: Mutate }) {
+  const [editing, setEditing] = useState<number | null>(null);
+  const [draft, setDraft] = useState("");
+  const notes: NoteOut[] = t.note_entries ?? [];
+  if (notes.length === 0) return null;
+  return (
+    <ol className="mb-3 space-y-2.5" data-testid="notes">
+      {notes.map((n) => (
+        <li key={n.id} className="group text-sm">
+          <div className="flex items-center gap-2 text-xs text-faint">
+            <NoteAuthor t={t} authorId={n.author_id} /> {/* Phase 9.2: who wrote it, on a workspace's board */}
+            <time dateTime={n.created_at}>{formatDateTime(n.created_at, tz)}</time>
+            {n.edited_at && <span title={`Edited ${formatDateTime(n.edited_at, tz)}`}>(edited)</span>}
+            {n.can_edit && editing !== n.id && (
+              <span className="ml-auto flex gap-1 opacity-60 focus-within:opacity-100 group-hover:opacity-100">
+                <button
+                  type="button"
+                  className="rounded px-1 hover:text-ink"
+                  onClick={() => {
+                    setEditing(n.id);
+                    setDraft(n.text);
+                  }}
+                >
+                  Edit<span className="sr-only"> note</span>
+                </button>
+                <button type="button" className="rounded px-1 hover:text-warm" disabled={busy} onClick={() => mutate(() => api.deleteNote(t.uid, n.id))}>
+                  Delete<span className="sr-only"> note</span>
+                </button>
+              </span>
+            )}
+          </div>
+          {editing === n.id ? (
+            <form
+              className="mt-1 space-y-2"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (draft.trim() && (await mutate(() => api.editNote(t.uid, n.id, draft.trim())))) setEditing(null);
+              }}
+            >
+              <label htmlFor={`note-edit-${n.id}`} className="sr-only">
+                Edit note
+              </label>
+              <textarea id={`note-edit-${n.id}`} rows={3} className="field resize-y" value={draft} onChange={(e) => setDraft(e.target.value)} />
+              <div className="flex gap-2">
+                <button type="submit" className="btn-secondary btn-sm" disabled={busy || !draft.trim() || draft.trim() === n.text}>
+                  Save
+                </button>
+                <button type="button" className="btn-ghost btn-sm" onClick={() => setEditing(null)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : (
+            <p className="whitespace-pre-wrap break-words">{n.text}</p>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function TodoEditor({
+  uid,
+  item,
+  tz,
+  busy,
+  mutate,
+  onDone,
+}: {
+  uid: string;
+  item: ChecklistItem;
+  tz: string;
+  busy: boolean;
+  mutate: Mutate;
+  onDone: () => void;
+}) {
+  const [text, setText] = useState(item.text);
+  const initialDue = item.due_at ? dayKey(item.due_at, tz) : "";
+  const [due, setDue] = useState(initialDue);
+  return (
+    <li className="rounded-lg bg-sunken/60 px-2 py-2" data-testid="todo-edit">
+      <form
+        className="flex flex-wrap gap-2"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!text.trim()) return;
+          // the date only if it changed: a due time set elsewhere stays as it was
+          const body = due === initialDue ? { text: text.trim() } : { text: text.trim(), due_at: due ? endOfDayIso(due, tz) : null };
+          if (await mutate(() => api.editTodo(uid, item.id, body))) onDone();
+        }}
+      >
+        <label htmlFor={`todo-edit-${item.id}`} className="sr-only">
+          To-do text
+        </label>
+        <input id={`todo-edit-${item.id}`} className="field min-w-[12rem] flex-[3]" value={text} onChange={(e) => setText(e.target.value)} />
+        <label htmlFor={`todo-edit-due-${item.id}`} className="sr-only">
+          Due date (23:59 in {tz}); empty for none
+        </label>
+        <input
+          id={`todo-edit-due-${item.id}`}
+          type="date"
+          className="field w-auto min-w-[9rem] flex-1"
+          value={due}
+          onChange={(e) => setDue(e.target.value)}
+        />
+        <button type="submit" className="btn-secondary btn-sm" disabled={busy || !text.trim()}>
+          Save
+        </button>
+        <button type="button" className="btn-ghost btn-sm" onClick={onDone}>
+          Cancel
+        </button>
+      </form>
+    </li>
+  );
+}
+
+const LINKS = [
+  ["demo_url", "Demo", "https://youtu.be/…"],
+  ["deck_url", "Slide deck", "https://docs.google.com/presentation/…"],
+  ["submission_url", "Submission", "https://devpost.com/software/…"],
+] as const;
+type LinkKey = (typeof LINKS)[number][0];
+
+function LinksBlock({ t, busy, mutate }: { t: TrackedOut; busy: boolean; mutate: Mutate }) {
+  const [vals, setVals] = useState<Record<LinkKey, string>>({
+    demo_url: t.demo_url ?? "",
+    deck_url: t.deck_url ?? "",
+    submission_url: t.submission_url ?? "",
+  });
+  const changed = LINKS.some(([k]) => vals[k].trim() !== (t[k] ?? ""));
+  return (
+    <Block title="Submission links">
+      <form
+        className="space-y-2"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const body: TrackedDepthPatch = {};
+          for (const [k] of LINKS) if (vals[k].trim() !== (t[k] ?? "")) body[k] = vals[k].trim() || null;
+          await mutate(() => api.updateDepth(t.uid, body));
+        }}
+      >
+        {LINKS.map(([k, label, placeholder]) => {
+          const saved = t[k];
+          return (
+            <div key={k}>
+              <label htmlFor={`tp-${k}`} className="label">
+                {label}
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id={`tp-${k}`}
+                  type="url"
+                  className="field min-w-0 flex-1"
+                  placeholder={placeholder}
+                  value={vals[k]}
+                  onChange={(e) => setVals((v) => ({ ...v, [k]: e.target.value }))}
+                />
+                {saved && (
+                  <a href={saved} target="_blank" rel="noreferrer" className="btn-ghost btn-sm self-center">
+                    Open<span className="sr-only"> {label.toLowerCase()}</span>
+                  </a>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        <div className="flex items-center gap-3">
+          <button type="submit" className="btn-secondary btn-sm" disabled={busy || !changed}>
+            Save links
+          </button>
+          <span className="text-xs text-faint">https:// links only; empty a field to remove it.</span>
+        </div>
+      </form>
+    </Block>
+  );
+}
+
+function OutcomeBlock({ t, tz, busy, mutate }: { t: TrackedOut; tz: string; busy: boolean; mutate: Mutate }) {
+  const initialResults = t.results_at ? dayKey(t.results_at, tz) : "";
+  const [placement, setPlacement] = useState(t.placement ?? "");
+  const [prize, setPrize] = useState(t.prize_won ?? "");
+  const [payout, setPayout] = useState<PayoutStatus | "">(t.payout_status ?? "");
+  const [results, setResults] = useState(initialResults);
+  const changed =
+    placement.trim() !== (t.placement ?? "") ||
+    prize.trim() !== (t.prize_won ?? "") ||
+    payout !== (t.payout_status ?? "") ||
+    results !== initialResults;
+  return (
+    <Block title="Outcome">
+      <form
+        className="space-y-3"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const body: TrackedDepthPatch = { placement: placement.trim() || null, prize_won: prize.trim() || null, payout_status: payout || null };
+          if (results !== initialResults) body.results_at = results ? endOfDayIso(results, tz) : null;
+          await mutate(() => api.updateDepth(t.uid, body));
+        }}
+      >
+        <div className="grid gap-2 sm:grid-cols-2">
+          <div>
+            <label htmlFor="tp-placement" className="label">
+              Placement
+            </label>
+            <input id="tp-placement" className="field" placeholder="e.g. 2nd place, Best use of AI" value={placement} onChange={(e) => setPlacement(e.target.value)} />
+          </div>
+          <div>
+            <label htmlFor="tp-prize" className="label">
+              Prize won
+            </label>
+            <input id="tp-prize" className="field" placeholder="e.g. $500" value={prize} onChange={(e) => setPrize(e.target.value)} />
+          </div>
+          <div>
+            <label htmlFor="tp-payout" className="label">
+              Prize received?
+            </label>
+            <select id="tp-payout" className="field" value={payout} onChange={(e) => setPayout(e.target.value as PayoutStatus | "")}>
+              <option value="">—</option>
+              <option value="pending">{PAYOUT_LABEL.pending}</option>
+              <option value="paid">{PAYOUT_LABEL.paid}</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="tp-results" className="label">
+              Results came out
+            </label>
+            <input id="tp-results" type="date" className="field" value={results} onChange={(e) => setResults(e.target.value)} />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="submit" className="btn-secondary btn-sm" disabled={busy || !changed}>
+            Save outcome
+          </button>
+          {t.payout_status === "pending" && t.results_at && (
+            <span className="text-xs text-faint">
+              Results {formatDate(t.results_at, tz)}: if the prize still isn&apos;t received 30 days later, you get one reminder.
+            </span>
+          )}
+        </div>
+      </form>
+    </Block>
   );
 }

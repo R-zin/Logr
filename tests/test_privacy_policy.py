@@ -9,12 +9,13 @@ GET /api/site (tests/test_site.py), so they can't drift.
 from __future__ import annotations
 
 import html
+import inspect
 import re
 from pathlib import Path
 
 import pytest
 
-from logr import accounts, auth, migrations, notify
+from logr import accounts, auth, migrations, notify, tracking
 from logr.api.site import RetentionOut
 from logr.searches import PREF_KEYS
 
@@ -51,7 +52,22 @@ TABLES = {
     "suggestions": "A hackathon you suggest for everyone waits for an administrator with your account noted",
     "not_interested": "Which listings you marked “Not interested”, and when.",
     "invites": "the invite record notes which account used it",
+    # Phase 9: notes as entries, and workspaces
+    "tracked_notes": "your notes",
+    "workspace_members": "your membership and role",
+    "tracked_mutes": "which of its hackathons you muted",
 }
+
+# Phase 9.2: what other members see, and what a workspace keeps
+WORKSPACE_WORDS = (
+    "Its other members see your GitHub user name, display name and profile picture, never your email address",
+    "so does a hackathon you added by hand once it is on the workspace's board",
+    "keeps an activity log of who changed a status, added a note or completed a to-do",
+    "An invite keeps a fingerprint (hash) of its link, never the link itself",
+    "keeps the address it went to until it is used or revoked, or until the clean-up after it expires",
+    "the email shows the inviter's display name, never their address",
+    "Your calendar feed includes your workspaces' hackathons unless you turn that off in Settings",
+)
 
 PREFS = {
     "tz": "timezone",
@@ -67,11 +83,19 @@ PREFS = {
     "profile_age": "your age",
     "skills": "the skills you list",
     "discover_seen_at": "when you last looked at Discover",
+    # Phase 9.3: controls and two more channels
+    "quiet_hours": "your quiet hours",
+    "notify_routes": "which channels get which messages",
+    "notify_ntfy": "a ntfy topic address",
+    "notify_webhook": "a webhook address with the format it gets",
+    "notify_webhook_format": "the format it gets",
+    # Phase 9.2
+    "feed_workspaces": "whether your calendar feed includes your workspaces",
 }
 
 
 def test_every_table_of_user_data_is_described(privacy):
-    tables = set(migrations.USER_TABLES) | {"users", "invites"}
+    tables = set(migrations.USER_TABLES) | set(migrations.SCOPE_TABLES) | {"users", "invites"}
     missing = sorted(tables - set(TABLES))
     assert missing == [], f"describe these tables on the privacy page, then add them to TABLES: {missing}"
     for table, words in TABLES.items():
@@ -93,7 +117,7 @@ def test_sign_in_providers_and_the_permissions_asked_for(privacy):
 
 def test_every_outside_service_is_named(privacy):
     section = privacy.split('<Section id="third-parties"', 1)[1].split("<Section ", 1)[0]
-    for service in ("GitHub or Google", "The operator's email provider", "Telegram", "Discord",
+    for service in ("GitHub or Google", "The operator's email provider", "Telegram", "Discord", "ntfy", "Your webhook",
                     "Hosting and backups:", "An AI (LLM) provider: not used today."):
         assert f"<strong>{service}</strong>" in section, service
 
@@ -104,6 +128,33 @@ def test_cookies_and_browser_storage(privacy):
     session_js = (WEB / "lib/session.tsx").read_text()
     assert "sessionStorage" in session_js and "session storage" in privacy
     assert "localStorage" not in session_js and "no analytics" in privacy.lower()
+
+
+def test_the_offline_copy_is_described(privacy):
+    # Phase 9.5: the installable app's service worker keeps a copy of the
+    # tracked list in the browser. The page says what it holds, that it stays
+    # there, when it goes, and how to clear it; and that is all the API data kept.
+    sw = (WEB / "sw" / "sw.js").read_text()
+    assert set(re.findall(r'"(/api/[\w.-][\w./-]*)"', sw)) == {"/api/me", "/api/tracked"}  # endpoints it names
+    assert "logr-tracked-" in sw and "logr-tracked-" in (WEB / "lib" / "offline.ts").read_text()
+    for words in ("<strong>The offline copy.</strong>",
+                  "a copy of your “My hackathons” list",
+                  "the hackathons you track, with your notes, teammates and to-dos, as it last loaded",
+                  "It stays in this browser and is never sent anywhere",
+                  "It is deleted when you sign out, sign out everywhere or delete your account",
+                  "when someone else signs in on this browser",
+                  "Nothing else from your account is kept this way",
+                  "clear this site's data in your browser's settings"):
+        assert words in privacy, words
+    # every way a session ends in the dashboard deletes it before leaving the page
+    ends = {"components/Nav.tsx": ["api.logout()"],
+            "components/AccountSettings.tsx": ["api.logoutEverywhere()", "api.deleteAccount()"]}
+    for path, calls in ends.items():
+        src = (WEB / path).read_text()
+        for call in calls:
+            assert src.count(call) == 1, (path, call)
+            after = src.split(call, 1)[1].split("window.location.href", 1)[0]
+            assert "await clearOfflineData();" in after, f"{path}: {call} must clear the offline copy"
 
 
 def test_numbers_the_page_quotes_match_the_code(privacy):
@@ -139,9 +190,30 @@ def test_hidden_listings_are_in_the_download(privacy):
     assert "Kept until you undo it or delete your account; they are in your data download." in privacy
 
 
+def test_tracking_depth_is_described(privacy):
+    # Phase 9.4: links and outcome kept, archive deletes nothing, untrack goes to the trash
+    for words in ("links to your demo, slide deck and submission",
+                  "the outcome you record (your placement, the prize you won, whether it has been paid out and "
+                  "when the results came out)",
+                  'stopping moves it to the trash, where you can restore it for <Period k="trash_days" />',
+                  "Archiving a hackathon only takes it out of your lists, reminders and calendar feed; nothing is "
+                  "deleted.",
+                  "the record that a prize reminder went out is kept while you track that hackathon, so it is "
+                  "sent once"):
+        assert words in privacy, words
+    assert "which deletes its notes, team and to-dos) or delete" not in privacy  # untrack no longer deletes at once
+
+
 def test_reminders_are_opt_in_is_stated(privacy):
     assert "Reminders and digests are opt-in." in privacy
     assert "Logr sends you nothing until you add a destination" in privacy
+
+
+def test_one_click_unsubscribe_and_saved_search_alerts_are_described(privacy):
+    # Phase 9.1 and 9.3
+    assert "the link holds an encrypted code, not your account id" in privacy
+    assert "whether each sends you alerts of new matches, and when it last did" in privacy
+    assert "The same holds a saved-search digest until it is delivered" in privacy
 
 
 @pytest.mark.parametrize("page", ["privacy", "terms", "contact"])
@@ -157,3 +229,30 @@ def test_the_footer_links_all_three_and_sign_in_mentions_them():
     assert "<Footer />" in text("app/layout.tsx")
     ui = text("components/ui.tsx")
     assert "By signing in you agree to the" in ui and 'href="/terms/"' in ui and 'href="/privacy/"' in ui
+
+
+def test_workspaces_are_described(privacy):
+    for words in WORKSPACE_WORDS:
+        assert words in privacy, words
+
+
+def test_the_four_parts_of_phase_9_together_are_described(privacy):
+    # A workspace's trash and archive (9.2 with 9.4), mutes per board in the
+    # download (9.3), the offline copy per board (9.5): what the merged code does.
+    from logr import userdata
+    from logr.workspaces import EventKind
+    assert {"restored", "deleted", "archived"} <= set(EventKind.__args__)
+    assert "muted" in userdata._memberships.__doc__
+    offline_ts = (WEB / "lib" / "offline.ts").read_text()
+    assert "withWorkspace" in offline_ts and "forgetOtherBoards" in (WEB / "lib" / "workspace.tsx").read_text()
+    # Phase 9 review: deleting for good from a workspace's board needs its owner (it was any editor)
+    assert "owner role" in inspect.getsource(tracking.Tracker.purge)
+    for words in ("On a workspace's board, stopping moves it to the workspace's trash, which its members see and "
+                  "its editors can restore; only its owner can delete one for good",
+                  "from then on it is the workspace's (its editors can change it, its owner delete it), it stays with "
+                  "the workspace if you leave or delete your account",
+                  "moved a hackathon to the trash, restored, archived or deleted it",
+                  "your data download lists your workspaces and what you muted on each",
+                  "and of each workspace board you open on it (with what its members added)",
+                  "the copy of a workspace's board goes once you are no longer in that workspace"):
+        assert words in privacy, words

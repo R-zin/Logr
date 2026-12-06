@@ -14,7 +14,9 @@ Rules:
   ``scheduler_state(job, last_run_at)`` table, so after a restart a job that ran
   recently waits until ``last_run_at + every``;
 - a job never overlaps itself (a per-job non-blocking lock); an exception in a
-  run is logged and the job is rescheduled as usual, other jobs are unaffected.
+  run is logged and the job is rescheduled as usual, other jobs are unaffected;
+- a sync that added listings (its job returns how many) makes the notify job
+  due at once, for instant saved-search alerts.
 """
 
 from __future__ import annotations
@@ -100,7 +102,7 @@ def luma_scope(db: sqlite3.Connection, env: Mapping[str, str] | None = None,
 
 
 def default_sync_fn(db_path: str | Path) -> JobFn:
-    def run_sync(now: datetime) -> None:
+    def run_sync(now: datetime) -> int | None:
         from logr import locks, retention
         from logr.store import Store
         from logr.sync import SyncOptions, sync
@@ -110,7 +112,7 @@ def default_sync_fn(db_path: str | Path) -> JobFn:
             with locks.held(store.db, locks.SYNC, "scheduler", locks.SYNC_TTL) as lease:
                 if lease is None:  # "Sync now" or `logr sync` got there first: that's this run
                     log.info("sync skipped: another sync is running")
-                    return
+                    return None
                 places = luma_scope(store.db)
                 reports = sync(store, None, options=SyncOptions(connector_opts={Source.LUMA: {"places": places}}))
                 try:
@@ -130,8 +132,15 @@ def default_sync_fn(db_path: str | Path) -> JobFn:
                          res.created if res else 0, res.updated if res else 0, r.skipped)
         if reports and all(r.error for r in reports):
             raise RuntimeError("every source failed")
+        return added_by(reports)
 
     return run_sync
+
+
+def added_by(reports) -> int:
+    """How many listings a sync added (the scheduler runs a notification pass
+    right after a sync that added any: instant saved-search alerts)."""
+    return sum(r.result.created for r in reports if r.result is not None)
 
 
 def default_notify_fn(db_path: str | Path) -> JobFn:
@@ -260,6 +269,14 @@ class Scheduler:
                 job.last_ok = last
                 job.next_at = max(first, last + job.every) if last else first
 
+    def _notify_now(self, now: datetime) -> None:
+        """Phase 9.1: a sync that added listings is followed at once by a
+        notification pass, so "instant" saved-search alerts go out right after
+        it instead of up to ``notify_every`` later."""
+        for other in self.jobs:
+            if other.name == "notify" and other.next_at is not None and other.next_at > now:
+                other.next_at = now
+
     def next_due(self) -> datetime | None:
         times = [j.next_at for j in self.jobs if j.next_at is not None]
         return min(times) if times else None
@@ -278,11 +295,13 @@ class Scheduler:
                 job.next_at = now + job.every
                 ran.append(job.name)
                 try:
-                    job.fn(now)
+                    result = job.fn(now)
                 except Exception:  # noqa: BLE001 — a failed run must not kill the loop
                     log.exception("scheduled job %r failed", job.name)
                     continue
                 job.last_ok = now
+                if job.name == "sync" and isinstance(result, int) and result > 0:
+                    self._notify_now(now)
                 try:
                     self.state.set_last_run(job.name, now)
                 except sqlite3.Error:

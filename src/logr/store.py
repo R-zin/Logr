@@ -13,13 +13,17 @@ from typing import Any
 
 from logr import migrations
 from logr.models import DATE_FIELDS, USER_SOURCES, Hackathon, Source, owner_key, utcnow
+from logr.scopes import workspaces_enabled
 from logr.sources import CONNECTORS, DEFAULT_OFF
 
 TRACKED_DATES = DATE_FIELDS
 # Phase 8.3: other facts whose changes ``date_changes`` records (shown on the
 # detail page; Phase 9 may alert on them). Reminders and "deadline moved"
-# alerts read only the date rows: ``DATE_CHANGE_SQL``.
-TRACKED_FIELDS = ("prize", "mode", "location", "team_size")
+# alerts read only the date rows: ``DATE_CHANGE_SQL``. Phase 9.4: Devpost's
+# ``winners_announced`` too ("not announced" → "announced"), which the "results
+# are out" alert reads (``notify``).
+TRACKED_FIELDS = ("prize", "mode", "location", "team_size", "winners_announced")
+WINNERS = {True: "announced", False: "not announced"}  # winners_announced as date_changes words it
 DATE_CHANGE_SQL = (f"(field IN ({','.join(repr(f) for f in TRACKED_DATES)}) OR field LIKE 'round: %')")
 DELIST_AFTER = 3  # consecutive successful syncs a listing must be missing from
 SOURCES_ENV = "LOGR_SOURCES"
@@ -195,14 +199,18 @@ class Store:
 
     @staticmethod
     def _field_diff(old: dict[str, Any], new: dict[str, Any]) -> list[tuple[str, str | None, str | None]]:
-        """Changes to prize, mode, location and team size ("Prize TBA" → "$5,000").
-        As with dates, a value published for the first time (often a detail
-        page read after the listing) isn't a change; one taken away is."""
+        """Changes to prize, mode, location, team size ("Prize TBA" → "$5,000")
+        and whether the winners are announced. As with dates, a value
+        published for the first time (often a detail page read after the
+        listing) isn't a change; one taken away is."""
         def team(d: dict[str, Any]) -> str | None:
             lo, hi = d.get("team_size_min"), d.get("team_size_max")
             return None if lo is None and hi is None else f"{lo or '?'}–{hi or '?'}"
 
         def value(d: dict[str, Any], f: str) -> str | None:
+            if f == "winners_announced":
+                w = d.get(f)
+                return WINNERS[w] if isinstance(w, bool) else None
             v = team(d) if f == "team_size" else d.get(f)
             return None if v in (None, "") or (f == "mode" and v == "unknown") else str(v)
 
@@ -358,11 +366,49 @@ class Store:
 
     def get_for(self, uid: str, user_id: str | None) -> Hackathon | None:
         """A listing by uid as ``user_id`` may see it: one someone else added by
-        hand is None. Doesn't check ``is_enabled`` (see ``source_enabled``)."""
+        hand is None, unless a workspace the user is a member of tracks it
+        (``shared_with``). Doesn't check ``is_enabled`` (see ``source_enabled``)."""
         h = self.get(uid)
-        if h is not None and h.owner is not None and (user_id is None or h.owner != owner_key(user_id)):
+        if h is not None and h.owner is not None and (
+                user_id is None or (h.owner != owner_key(user_id) and not self.shared_with(uid, user_id))):
             return None
         return h
+
+    # Phase 9.2: a listing added by hand that a workspace tracks is seen by the
+    # workspace's members (and by nobody else); membership is read every time.
+    _SHARED = ("FROM workspace_members m JOIN tracked t ON t.scope_id = 'w:' || m.workspace_id"
+               " JOIN hackathons h ON h.uid = t.uid WHERE m.user_id = ? AND h.owner IS NOT NULL AND h.owner != ?")
+
+    def shared_with(self, uid: str, user_id: str) -> bool:
+        """Does a workspace ``user_id`` is a member of track ``uid``?"""
+        if not workspaces_enabled():
+            return False
+        return self.db.execute(f"SELECT 1 {self._SHARED} AND h.uid = ? LIMIT 1",
+                               (user_id, owner_key(user_id), uid)).fetchone() is not None
+
+    def shared_listings(self, user_id: str) -> list[Hackathon]:
+        """Listings someone else added by hand that a workspace of ``user_id``
+        tracks (one query)."""
+        if not workspaces_enabled():
+            return []
+        return [Hackathon.model_validate_json(r[0]) for r in self.db.execute(
+            f"SELECT DISTINCT h.data, h.uid {self._SHARED} ORDER BY h.uid", (user_id, owner_key(user_id)))]
+
+    def hand_added(self, user_id: str) -> tuple[list[tuple[Hackathon, str]], list[Hackathon]]:
+        """(``owned_with_first_seen`` of the user's own, delisted included;
+        ``shared_listings``) in ONE statement: a workspace's board with a
+        listing added by hand needs both, and has a statement budget (PLAN §6)."""
+        key = owner_key(user_id)
+        if not workspaces_enabled():
+            return self.owned_with_first_seen(key, include_delisted=True), []
+        rows = self.db.execute(f"SELECT data, first_seen_at, 1 AS mine, uid FROM hackathons WHERE owner = ?"
+                               f" UNION SELECT h.data, h.first_seen_at, 0, h.uid {self._SHARED}",
+                               (key, user_id, key)).fetchall()
+        own = sorted(((r[3], r[0], r[1]) for r in rows if r[2]), key=lambda x: x[0])  # by uid, then newest first:
+        own.sort(key=lambda x: x[2], reverse=True)  # owned_with_first_seen's order
+        shared = sorted(((r[3], r[0]) for r in rows if not r[2]), key=lambda x: x[0])
+        return ([(Hackathon.model_validate_json(data), seen) for _, data, seen in own],
+                [Hackathon.model_validate_json(data) for _, data in shared])
 
     def get(self, uid: str) -> Hackathon | None:
         """Any listing by uid, private ones included: code that shows it to a

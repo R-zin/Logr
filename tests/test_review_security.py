@@ -15,6 +15,7 @@ from logr import accounts, emailconfirm, error_reporting, logging_config, notify
 from logr.api import create_app, ratelimit
 from logr.auth import SESSION_COOKIE, AuthConfig
 from logr.models import Hackathon, Source
+from logr.scopes import Scope
 from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import Tracker
@@ -225,7 +226,7 @@ def test_reveals_bug_a_bounced_address_goes_into_the_log_and_error_reports(tmp_p
     s = Store(db)
     s.upsert_many([_soon()])
     _users(s, "github:7")
-    Tracker(s.db, "github:7").track("devpost:a")
+    Tracker(s.db, Scope.user("github:7")).track("devpost:a")
     Preferences(s.db, "github:7").set("notify_email", "gone@example.com")
     emailconfirm.confirm(s.db, emailconfirm.start(s.db, "github:7", "gone@example.com"))
     s.close()

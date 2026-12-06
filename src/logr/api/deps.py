@@ -7,23 +7,25 @@ from datetime import datetime
 from functools import cached_property
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 
-from logr import auth, catalog, discovery
+from logr import auth, catalog, discovery, scopes
 from logr.auth import User
 from logr.catalog import Listings, ListingsCache
 from logr.dedupe import Listing
 from logr.models import Deadline, Hackathon, Source, owner_key, utcnow
+from logr.scopes import Role, Scope, access
 from logr.searches import Preferences, SavedSearches, prize_usd
 from logr.sources import images_allowed
 from logr.store import Store
-from logr.tracking import Status, StatusChange, Tracked, Tracker, next_action
+from logr.tracking import Note, Status, StatusChange, Tracked, Tracker, next_action
 
 from .schemas import (
     AlsoListed,
     ChecklistItemOut,
     DeadlineOut,
     ListingOut,
+    NoteOut,
     StatusChangeOut,
     TrackedOut,
 )
@@ -31,9 +33,15 @@ from .schemas import (
 SAFE_METHODS = frozenset({"GET", "HEAD"})
 
 
+# Phase 9.3: mail programs POST one-click unsubscribes (RFC 8058) without the
+# header. Safe: that route reads no cookie; the signed token in its URL is the proof.
+CSRF_EXEMPT = frozenset({"/api/unsubscribe"})
+
+
 def csrf(request: Request) -> None:
-    """App-wide dependency: every non-GET request needs ``X-Requested-With: logr``."""
-    if request.method not in SAFE_METHODS:
+    """App-wide dependency: every non-GET request needs ``X-Requested-With: logr``
+    (except the paths in ``CSRF_EXEMPT``)."""
+    if request.method not in SAFE_METHODS and request.url.path not in CSRF_EXEMPT:
         auth.require_csrf(request)
 
 
@@ -81,11 +89,16 @@ class View:
     Everything per user is applied on top here and never cached."""
 
     def __init__(self, store: Store, user: User | None, now: datetime | None = None,
-                 cache: ListingsCache | None = None) -> None:
+                 cache: ListingsCache | None = None, scope: Scope | None = None,
+                 role: Role | None = None) -> None:
         self.store = store
         self.user = user
         self.now = now or utcnow()
         self.cache = cache
+        # Phase 9.2: whose board tracking reads and writes (None: the user's own),
+        # already authorized by ``tracking_scope``
+        self.scope = scope
+        self._role = role  # the caller's role there, when ``tracking_scope`` looked it up
         self._sets: dict[catalog.Key, Listings] = {}
 
     # --- per-user stores (only when signed in) ---
@@ -101,7 +114,7 @@ class View:
     @cached_property
     def tracker(self) -> Tracker:
         assert self.user is not None
-        return Tracker(self.store.db, self.user.id, migrate=False)
+        return Tracker(self.store.db, self.scope or Scope.user(self.user.id), actor_id=self.user.id, migrate=False)
 
     @cached_property
     def searches(self) -> SavedSearches:
@@ -115,7 +128,8 @@ class View:
 
     @cached_property
     def tracked_map(self) -> dict[str, Tracked]:
-        return {t.uid: t for t in self.tracker.all()} if self.user is not None else {}
+        """What the user tracks, archived ones too (still tracked); never the trash."""
+        return {t.uid: t for t in self.tracker.all(include_archived=True)} if self.user is not None else {}
 
     def tracked_of(self, hs: list[Hackathon]) -> Tracked | None:
         tm = self.tracked_map
@@ -161,16 +175,26 @@ class View:
         """THE rule for showing one listing by uid: one added by hand only to its
         owner; one of a source LOGR_SOURCES turned off only to users who track
         it; any other to everyone."""
-        if h.owner is not None:
-            return self.user is not None and h.owner == owner_key(self.user.id)
+        if h.owner is not None:  # Phase 9.2: or a workspace of theirs tracks it
+            return self.owns(h) or h.uid in self.shared_listings
         return self.store.is_enabled(h.source) or self.tracked_of([h]) is not None
 
     @cached_property
+    def _hand_added(self) -> tuple[list[tuple[Hackathon, str]], list[Hackathon]]:
+        """The listings added by hand this user may see: their own (with when)
+        and those a workspace of theirs shares (Phase 9.2), in one query, when needed."""
+        return self.store.hand_added(self.user.id) if self.user is not None else ([], [])
+
+    @cached_property
+    def shared_listings(self) -> dict[str, Hackathon]:
+        """Listings someone else added by hand that a workspace of this user
+        tracks, by uid (Phase 9.2)."""
+        return {h.uid: h for h in self._hand_added[1]}
+
+    @cached_property
     def _own_rows(self) -> list[tuple[Hackathon, str]]:
-        """The listings this user added by hand, with when (one query, when needed)."""
-        if self.user is None:
-            return []
-        return self.store.owned_with_first_seen(owner_key(self.user.id), include_delisted=True)
+        """The listings this user added by hand, with when."""
+        return self._hand_added[0]
 
     @cached_property
     def own_listings(self) -> dict[str, Hackathon]:
@@ -200,7 +224,7 @@ class View:
         costs no query."""
         src = uid.split(":", 1)[0]
         if src == Source.MANUAL.value:
-            return self.own_listings.get(uid)
+            return self.own_listings.get(uid) or self.shared_listings.get(uid)
         if self.store.is_enabled(src):
             return None
         memo: dict[str, Hackathon | None] = self.__dict__.setdefault("_off_records", {})
@@ -281,34 +305,103 @@ class View:
         self.__dict__.pop("tracked_map", None)  # may have changed during this request
         return self._tracked_out(t, self.tracker.history(t.uid))
 
-    def tracked_list(self, statuses: list[Status] | None = None) -> list[TrackedOut]:
+    def tracked_list(self, statuses: list[Status] | None = None, *, archived: bool = False,
+                     trash: bool = False) -> list[TrackedOut]:
         """Every tracked hackathon (optionally only these statuses), in a fixed
-        number of queries however many there are."""
-        everything = self.tracker.all()
-        self.__dict__["tracked_map"] = {t.uid: t for t in everything}
+        number of queries however many there are. Archived ones only with
+        ``archived``; ``trash``: what's in the trash instead (Phase 9.4)."""
+        if trash:
+            everything = self.tracker.trash()
+        else:
+            everything = self.tracker.all(include_archived=True)
+            self.__dict__["tracked_map"] = {t.uid: t for t in everything}
         wanted = set(statuses) if statuses else None
-        ts = [t for t in everything if wanted is None or t.status in wanted]
+        ts = [t for t in everything if (wanted is None or t.status in wanted)
+              and (archived or trash or t.archived_at is None)]
         hist = self.tracker.histories([t.uid for t in ts])
         return [self._tracked_out(t, hist[t.uid]) for t in ts]
 
+    # Phase 9.4: who may edit or delete a note (``Tracker.edit_note``)
+
+    @cached_property
+    def board_role(self) -> Role:
+        """The caller's role on this board: owner of their own; on a workspace's,
+        their membership (one query, for a workspace only; ``scope_for`` let
+        them in already, so they are a member)."""
+        scope = self.tracker.scope
+        if not scope.is_workspace:
+            return Role.OWNER
+        if self._role is not None:
+            return self._role
+        return scopes.role_of(self.store.db, self.user_id, scope.workspace_id) or Role.VIEWER
+
+    @property
+    def owns_board(self) -> bool:
+        """The caller may change anyone's note on this board: it's their own,
+        or they own the workspace."""
+        return self.board_role is Role.OWNER
+
+    def can_edit_note(self, n: Note) -> bool:
+        """What the routes allow (Phase 9.2 + 9.4): a viewer changes nothing;
+        an editor their own notes; an owner anyone's."""
+        return self.owns_board or (self.board_role is Role.EDITOR and n.author_id == self.user_id)
+
     def _tracked_out(self, t: Tracked, history: list[StatusChange]) -> TrackedOut:
+        put_away = t.archived_at is not None or t.deleted_at is not None  # nothing to act on
         return TrackedOut(
             uid=t.uid, status=t.status, added_at=t.added_at, updated_at=t.updated_at, notes=t.notes,
             repo_url=t.repo_url, team=list(t.team),
-            checklist=[ChecklistItemOut(id=i.id, text=i.text, done=i.done, due_at=i.due_at) for i in t.checklist],
-            next_action=deadline_out(self.next_action_of(t)),
+            checklist=[ChecklistItemOut(id=i.id, text=i.text, done=i.done, due_at=i.due_at, assignee_id=i.assignee_id)
+                       for i in t.checklist],
+            next_action=None if put_away else deadline_out(self.next_action_of(t)),
             history=[StatusChangeOut(old=c.old, new=c.new, changed_at=c.changed_at, note=c.note)
                      for c in history],
             hackathon=self.listing_for(t.uid),
+            demo_url=t.demo_url, deck_url=t.deck_url, submission_url=t.submission_url, placement=t.placement,
+            prize_won=t.prize_won, payout_status=t.payout_status,  # type: ignore[arg-type]  # the column CHECKs it
+            results_at=t.results_at, archived_at=t.archived_at, deleted_at=t.deleted_at,
+            note_entries=[NoteOut(id=n.id, text=n.text, created_at=n.created_at, edited_at=n.edited_at,
+                                  author_id=n.author_id, can_edit=self.can_edit_note(n)) for n in t.note_entries],
+            # Phase 9.2: whose board this is (None: the caller's own)
+            workspace_id=self.scope.workspace_id if self.scope is not None else None,
         )
 
 
 def get_view(request: Request, store: StoreDep, user: MaybeUser) -> View:
-    return View(store, user, cache=getattr(request.app.state, "listings", None))
+    return View(store, user, cache=getattr(request.app.state, "listings", None),
+                scope=getattr(request.state, "scope", None), role=getattr(request.state, "role", None))
 
 
 def get_user_view(request: Request, store: StoreDep, user: UserDep) -> View:
-    return View(store, user, cache=getattr(request.app.state, "listings", None))
+    return View(store, user, cache=getattr(request.app.state, "listings", None),
+                scope=getattr(request.state, "scope", None), role=getattr(request.state, "role", None))
+
+
+# --- Phase 9.2: which board a tracking request is about -----------------------------
+
+MAX_ID = 2**53  # ids beyond this are refused (422) before they reach SQLite
+NO_WORKSPACE = "no such workspace"  # the one 404 body, for a non-member and a made-up id alike
+
+
+def tracking_scope(request: Request, store: StoreDep, user: MaybeUser,
+                   workspace_id: Annotated[int | None, Query(
+                       ge=1, le=MAX_ID, description="a workspace's board instead of your own (Phase 9.2)")] = None,
+                   ) -> None:
+    """Dependency of every tracking route: ``?workspace_id=`` names a
+    workspace's board, authorized here by ``scopes.scope_for`` before anything
+    else runs (reading needs a viewer, any other method an editor); the View
+    then reads and writes that board. A non-member, or a server with
+    workspaces off, gets 404 (``NotFound``, answered by the app); too low a
+    role 403."""
+    if workspace_id is None:
+        return
+    if user is None:
+        raise HTTPException(401, "login required")
+    need = Role.VIEWER if request.method in SAFE_METHODS else Role.EDITOR
+    request.state.scope, request.state.role = access(store.db, user.id, workspace_id, need)
+
+
+TrackingScope = Depends(tracking_scope)
 
 
 ViewDep = Annotated[View, Depends(get_view)]

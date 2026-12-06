@@ -17,6 +17,7 @@ from logr.cli import select_listings
 from logr.dedupe import Listing
 from logr.models import Eligibility, Hackathon, Kind, Level, Mode, Money, Place, Source
 from logr.notify import NotifierConfig, collect, run_pass
+from logr.scopes import Scope
 from logr.searches import Filter, Preferences, SavedSearches
 from logr.store import Store
 from logr.tracking import Tracker
@@ -355,7 +356,7 @@ def test_a_prize_change_is_never_sent_as_a_moved_deadline(store, monkeypatch):
     far = datetime(2027, 3, 1, 18, 29, tzinfo=UTC)  # no reminders in play
     _upsert(store, monkeypatch, hk("a", prize="Prize TBA", location="Pune", registration_closes_at=far),
             NOW - timedelta(days=4))
-    Tracker(store.db).track("devfolio:a")
+    Tracker(store.db, Scope.user("local")).track("devfolio:a")
     Preferences(store.db).set("notify_email", "me@example.com")
     _upsert(store, monkeypatch, hk("a", prize="$5,000", location="Mumbai", mode=Mode.OFFLINE,
                                    registration_closes_at=far), NOW - timedelta(days=2))

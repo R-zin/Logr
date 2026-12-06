@@ -314,6 +314,9 @@ are preferences (`logr prefs set ...`, or the dashboard's Settings page).
 | `LOGR_BASE_URL` | Public URL of the web server, e.g. `https://logr.example.org`. Used for the calendar feed URL (`logr feed-url`), dashboard links in reminders, confirmation links, and OAuth redirect URLs. Default `http://127.0.0.1:8000`. |
 | `LOGR_TRUSTED_PROXIES` | Comma-separated IPs or CIDRs of reverse proxies whose `X-Forwarded-For` is believed (e.g. `10.0.0.0/8`, or `*` only if nothing else can reach the server). Default `127.0.0.1,::1`. |
 | `LOGR_API_DOCS` | `on` or `off`: serve the interactive API docs page at `/api/docs`. Default on in local mode, off with `LOGR_AUTH=oauth`, because the page runs Swagger UI's scripts from a CDN on the same origin as signed-in users. `/api/openapi.json` is always served. |
+| `LOGR_WORKSPACES` | `on` or `off`: shared workspaces (Phase 9). Default on with `LOGR_AUTH=oauth`, off in local mode, which has one user. When off, workspaces and everything in them are hidden (not deleted), and their members get no reminders for them. `logr serve` and `logr daemon` refuse any other value. |
+| `LOGR_WORKSPACES_PER_USER` | How many workspaces one user may be in (Phase 9.2). Default 10. |
+| `LOGR_WORKSPACE_MEMBERS` | How many members one workspace may have (Phase 9.2). Default 20. `logr serve` and `logr daemon` refuse anything but a whole number of at least 1 for either. |
 
 ### Email (SMTP)
 
@@ -327,6 +330,14 @@ Email is enabled when `LOGR_SMTP_HOST` and a sender (`LOGR_SMTP_FROM` or `LOGR_S
 | `LOGR_SMTP_PASSWORD` | Login password or app password. Secret. |
 | `LOGR_SMTP_FROM` | Sender address (default `LOGR_SMTP_USER`). |
 | `LOGR_SMTP_STARTTLS` | `true` (default): STARTTLS. `false`: implicit TLS on port 465, plain SMTP on any other port. |
+| `LOGR_SMTP_BATCH` | Emails sent over one SMTP connection before it is reopened (default `50`). Each notification pass shares one connection for all its email. Lower it if your provider limits messages per connection. A non-number or a value under 1 is a start-up error. |
+
+With `LOGR_BASE_URL` and `LOGR_SESSION_SECRET` set, every reminder, digest,
+moved-deadline and account email carries a one-click unsubscribe link and the
+`List-Unsubscribe` headers that Gmail and Yahoo expect from bulk senders. The
+link's token is derived from `LOGR_SESSION_SECRET`: changing the secret makes
+the links in emails already sent stop working (people can still change their
+settings in Logr). The scheduler and the web server must have the same secret.
 
 ### Telegram
 
@@ -338,6 +349,17 @@ Email is enabled when `LOGR_SMTP_HOST` and a sender (`LOGR_SMTP_FROM` or `LOGR_S
 
 No server setting: each user stores their own webhook URL in the
 `notify_discord_webhook` pref.
+
+### ntfy and webhooks (Phase 9.3)
+
+Users store a ntfy topic address (`notify_ntfy`) or any webhook URL
+(`notify_webhook`). Logr refuses addresses that lead into the server's own
+network (see `logr.netguard`: private, loopback, link-local, metadata, CGNAT
+and reserved addresses, checked again on every send).
+
+| Variable | What it does |
+|---|---|
+| `LOGR_NOTIFY_ALLOW_HTTP` | `on`: ntfy and webhook addresses may use `http://` (a self-hosted ntfy without TLS). Default `off`: https only. Addresses on private or local networks stay refused either way, so a ntfy server on your LAN needs a public https name. |
 
 ### Authentication (web server)
 
@@ -384,6 +406,14 @@ logr prefs set notify_email you@example.com
 logr prefs set notify_telegram_chat 123456789
 logr prefs set notify_discord_webhook https://discord.com/api/webhooks/<id>/<token>
 logr prefs set remind_offsets 7d,1d,3h      # default; units m, h, d, w
+logr prefs set notify_ntfy https://ntfy.sh/<a-hard-to-guess-topic>
+logr prefs set notify_webhook https://hooks.slack.com/services/...
+logr prefs set notify_webhook_format slack  # or json (default)
+logr prefs set quiet_hours 22:00-07:00      # in your tz; deadlines still win
+logr prefs set notify_routes "reminder=telegram,ntfy;digest=email"
+logr search save ai --theme ai --alert daily   # digests of new matches
+logr search alert ai weekly                 # off, instant, daily or weekly
+logr mute devpost:some-hackathon            # no reminders about one (--undo)
 logr notify --test                          # sends a test message to each channel
 logr notify --dry-run                       # what the next pass would send
 ```
@@ -469,3 +499,13 @@ Logr sends its security headers itself (listed under "Security headers" in
     pages whose scripts aren't in the manifest. The browser blocks them, the
     dashboard stays blank, and the log says "rebuild the dashboard with `npm
     run build`".
+- **The installable app needs HTTPS (Phase 9.5).**
+  - Browsers run the service worker (`/sw.js`, which makes My hackathons
+    readable offline) and offer "Install" only over HTTPS, or on localhost.
+    Over plain http the dashboard works as before, without them.
+  - `npm run build` writes `web/out/sw.js` with the list of the build's files;
+    deploy it with the rest of `web/out`. Proxies must pass `/sw.js` through
+    with Logr's own headers: don't cache it (Logr sends `Cache-Control:
+    no-cache`) or add a CSP of their own.
+  - Check a deployment with `node scripts/pwa-check.mjs https://your.domain`
+    (in `web/`): the manifest, the icons, the worker and the CSPs.

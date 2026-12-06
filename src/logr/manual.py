@@ -10,19 +10,31 @@ the uid can't be guessed and says nothing about who added it.
 API, the dashboard and suggestions for everyone (``logr.suggestions``) all use
 it, so they are checked the same way: an https link, short one-line text, dates
 with a timezone, and a size limit per user.
+
+Phase 9.2 (review): a listing added by hand belongs to the board it is on.
+Once its owner puts it on a workspace's board (``adopt``, from
+``Tracker.track`` and ``workspaces.move``), the workspace owns it
+(``owner = "w:<id>"``): the workspace's editors edit it, its owner deletes it,
+and it goes when the workspace stops tracking it for good or is deleted. So
+the person who added it can't wipe what the team wrote about it, by deleting
+the listing or their account, and a member who is removed or leaves keeps no
+say over what the team is reminded of. Nothing here deletes another board's
+tracking (``purge``).
 """
 
 from __future__ import annotations
 
+import json
 import secrets
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from logr.limits import MANUAL_MAX, URL_CHARS, check_count
 from logr.models import DATE_FIELDS, SHORT_TEXT, Hackathon, Kind, Mode, Source, owner_key, to_utc
+from logr.scopes import NotFound, Role, Scope, scope_for
 from logr.store import Store
 
 THEMES_MAX = 10
@@ -30,7 +42,11 @@ THEME_CHARS = 50
 TEAM_SIZE_MAX = 100
 # Rows keyed by a listing's uid: removed with the listing.
 UID_TABLES = ("date_changes", "enrichments", "tracked_status_history", "tracked_team", "tracked_checklist",
+              "tracked_notes", "tracked_mutes",
               "tracked", "not_interested")
+# A board's tracking of one listing (keyed by scope_id and uid).
+_BOARD_TABLES = ("tracked_status_history", "tracked_team", "tracked_checklist", "tracked_notes", "tracked_mutes",
+                 "tracked")
 
 
 def check_url(v: str) -> str:
@@ -164,11 +180,21 @@ def count(db: sqlite3.Connection, user_id: str) -> int:
     return int(db.execute("SELECT COUNT(*) FROM hackathons WHERE owner = ?", (owner_key(user_id),)).fetchone()[0])
 
 
-def get(store: Store, user_id: str, uid: str) -> Hackathon:
-    """The user's own listing added by hand, or ``NotYours``."""
-    h = store.get_for(uid, user_id)
-    if h is None or h.source is not Source.MANUAL or h.owner != owner_key(user_id):
+def get(store: Store, user_id: str, uid: str, *, need: Role | None = None) -> Hackathon:
+    """The user's own listing added by hand, or ``NotYours``. With ``need``,
+    also one a workspace owns if the user's role there is at least ``need``
+    (``Forbidden`` if it is lower; ``NotYours`` for a non-member)."""
+    h = store.get(uid)
+    if h is None or h.source is not Source.MANUAL or h.owner is None:
         raise NotYours(uid)
+    if h.owner == owner_key(user_id):
+        return h
+    if need is None or not h.owner.startswith("w:"):
+        raise NotYours(uid)
+    try:
+        scope_for(store.db, user_id, Scope.parse(h.owner).workspace_id, need)
+    except NotFound:
+        raise NotYours(uid) from None
     return h
 
 
@@ -181,21 +207,58 @@ def add(store: Store, user_id: str, fields: ListingFields) -> Hackathon:
 
 
 def edit(store: Store, user_id: str, uid: str, fields: ListingFields) -> Hackathon:
-    """Replace the fields of the user's own listing. A moved date is recorded in
-    ``date_changes`` like any listing's; only the owner can track this one, so
-    only they are alerted (``notify`` checks it again)."""
-    old = get(store, user_id, uid)
+    """Replace the fields of the user's own listing, or of one a workspace owns
+    (its editors may). A moved date is recorded in ``date_changes`` like any
+    listing's; only the board that owns it tracks it, so only its people are
+    alerted (``notify`` checks it again)."""
+    old = get(store, user_id, uid, need=Role.EDITOR)
     h = fields.to_hackathon(Source.MANUAL, old.source_id, owner=old.owner)
     store.upsert_many([h])
     return h
 
 
+def hand_to(db: sqlite3.Connection, uid: str, owner: str) -> None:
+    """Make ``owner`` (a scope key) the listing's owner, in the caller's transaction."""
+    row = db.execute("SELECT data FROM hackathons WHERE uid = ?", (uid,)).fetchone()
+    if row is None:
+        return
+    data = json.loads(row[0])
+    data["owner"] = owner
+    db.execute("UPDATE hackathons SET owner = ?, data = ? WHERE uid = ?", (owner, json.dumps(data, sort_keys=True),
+                                                                           uid))
+
+
+def adopt(db: sqlite3.Connection, uid: str, scope: Scope) -> bool:
+    """A workspace's board took this listing: if a person added it by hand, it
+    is the workspace's from now on (see the module docstring). In the caller's
+    transaction; True if it changed hands."""
+    if not scope.is_workspace:
+        return False
+    row = db.execute("SELECT owner FROM hackathons WHERE uid = ?", (uid,)).fetchone()
+    if row is None or row[0] is None or not row[0].startswith("u:"):
+        return False
+    hand_to(db, uid, scope.key)
+    return True
+
+
 def purge(db: sqlite3.Connection, uids: list[str]) -> int:
-    """Delete these listings and every row keyed on them, in the caller's
-    transaction. Tracking rows of anyone naming them go too: nobody else could
-    see them anyway."""
+    """Delete these listings, in the caller's transaction, with their owner's
+    tracking of them and every other row keyed on them; returns how many went.
+    Never another board's tracking: a listing some other board still tracks
+    (or has in its trash) isn't deleted but passes to that board (the one that
+    took it first), so one person can't destroy what a workspace tracks."""
     n = 0
     for uid in uids:
+        row = db.execute("SELECT owner FROM hackathons WHERE uid = ?", (uid,)).fetchone()
+        if row is None:
+            continue
+        for table in _BOARD_TABLES:
+            db.execute(f"DELETE FROM {table} WHERE scope_id = ? AND uid = ?", (row[0], uid))
+        heir = db.execute("SELECT scope_id FROM tracked WHERE uid = ? ORDER BY added_at, rowid LIMIT 1",
+                          (uid,)).fetchone()
+        if heir is not None:
+            hand_to(db, uid, heir[0])
+            continue
         for table in UID_TABLES:
             db.execute(f"DELETE FROM {table} WHERE uid = ?", (uid,))
         n += db.execute("DELETE FROM hackathons WHERE uid = ?", (uid,)).rowcount
@@ -203,10 +266,17 @@ def purge(db: sqlite3.Connection, uids: list[str]) -> int:
 
 
 def remove(store: Store, user_id: str, uid: str) -> Hackathon:
-    """Delete the user's own listing, with its history and their tracking of it."""
-    h = get(store, user_id, uid)
+    """Delete the user's own listing, with its history and their tracking of
+    it; or one a workspace owns, which only the workspace's owner may (its
+    tracking there goes too: like deleting it from the board for good)."""
+    h = get(store, user_id, uid, need=Role.OWNER)
     with store.db:
         purge(store.db, [h.uid])
+        if h.owner is not None and h.owner.startswith("w:"):  # in the workspace's activity log, as untracking is
+            store.db.execute("INSERT INTO workspace_events (workspace_id, uid, actor_id, kind, detail, at)"
+                             " VALUES (?,?,?,'deleted',NULL,?)",
+                             (Scope.parse(h.owner).workspace_id, h.uid, user_id,
+                              datetime.now(UTC).isoformat().replace("+00:00", "Z")))
     return h
 
 

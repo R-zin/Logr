@@ -77,6 +77,7 @@ await check("discover: sorts, filters, not interested", "/?no_prefs=1", async ()
 });
 await check("my hackathons", "/mine/", (t) => /Pipeline|not tracking|Track/i.test(t));
 await check("calendar", "/calendar/", (t) => /Mon|Tue/.test(t));
+await check("stats", "/stats/", (t) => /Stats/.test(t) && (/Month by month/.test(t) || /Nothing to count yet/.test(t))); // Phase 9.5
 await check("saved searches", "/searches/", (t) => t.length > 0);
 await check("settings", "/settings/", (t) => /sync|timezone/i.test(t) && /Download your data/.test(t) && /Are you a student\?/.test(t));
 await check("admin", "/admin/", (t) => /Admin/.test(t) && /Sync/.test(t));
@@ -89,6 +90,16 @@ await check("email confirmation, bad link", "/confirm-email/?token=not-a-real-to
   expected = "400 /api/email/confirm";
   await page.getByRole("button", { name: "Confirm" }).click();
   const shown = await page.getByText(/unknown, already used or expired/).waitFor().then(() => true, () => false);
+  await page.waitForLoadState("networkidle");
+  expected = null;
+  return shown;
+});
+// Phase 9.3: the one-click unsubscribe page asks for a click, and a bad token changes nothing
+await check("unsubscribe, bad link", "/unsubscribe/?token=not-a-real-token", async (t) => {
+  if (page.url().includes("token=") || !/Press Stop/.test(t)) return false;
+  expected = "400 /api/unsubscribe";
+  await page.getByRole("button", { name: "Stop these emails" }).click();
+  const shown = await page.getByText(/isn't valid/).waitFor().then(() => true, () => false);
   await page.waitForLoadState("networkidle");
   expected = null;
   return shown;
@@ -107,6 +118,9 @@ const legal = async (t, words) => {
 await check("privacy policy", "/privacy/", (t) => legal(t, /What Logr stores about you[\s\S]*logr_session[\s\S]*opt-in/));
 await check("terms of use", "/terms/", (t) => legal(t, /Always check the deadline/));
 await check("contact and takedown", "/contact/", (t) => legal(t, /If you run a site Logr lists hackathons from/));
+// Phase 9.2: shared workspaces are off in local mode, and say so; a join link without its token
+await check("workspaces", "/workspace/", (t) => /Workspaces are off on this server/.test(t));
+await check("join a workspace", "/join/", (t) => /This invite link doesn't work/.test(t));
 const first = await (await fetch(B + "/api/hackathons?limit=1&no_prefs=1")).json();
 if (first.items?.length) {
   await check("detail", "/hackathon/?uid=" + encodeURIComponent(first.items[0].uid), (t) => t.includes(first.items[0].title));

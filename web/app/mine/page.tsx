@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { IconChevronDown, IconChevronRight } from "@/components/icons";
+import { OfflineBanner } from "@/components/Offline";
+import { CardPeople, MoveToWorkspace } from "@/components/Workspaces";
 import {
   Approx,
   EmptyState,
@@ -19,16 +21,22 @@ import {
 } from "@/components/ui";
 import { api, ApiError, PIPELINE, STATUSES, TERMINAL, type Status, type TrackedOut } from "@/lib/api";
 import { STATUS_LABEL } from "@/lib/labels";
+import { loadTracked } from "@/lib/offline";
 import { useNow, useSession } from "@/lib/session";
+import { loadSite } from "@/lib/site";
 import { formatShort, relative, urgency } from "@/lib/time";
+import { useWorkspace } from "@/lib/workspace";
 
 type ColumnId = Status | "finished";
-const COLUMNS: ColumnId[] = [...PIPELINE, "finished"];
+// Phase 9.4: waitlisted cards sit under Applied and accepted ones under Registered,
+// so the board keeps six columns; each card's menu shows its exact status.
+const SHARES: Partial<Record<Status, Status>> = { waitlisted: "applied", accepted: "registered" };
+const COLUMNS: ColumnId[] = [...PIPELINE.filter((s) => !SHARES[s]), "finished"];
 const COLUMN_LABEL: Record<ColumnId, string> = { ...STATUS_LABEL, finished: "Finished" };
 const DRAG_TYPE = "application/x-logr-uid";
 
 function columnOf(s: Status): ColumnId {
-  return TERMINAL.includes(s) ? "finished" : s;
+  return TERMINAL.includes(s) ? "finished" : (SHARES[s] ?? s);
 }
 
 function titleOf(t: TrackedOut): string {
@@ -65,6 +73,7 @@ function BoardCard({
   onMove,
   dragging,
   setDragging,
+  onMoved,
 }: {
   t: TrackedOut;
   tz: string;
@@ -72,12 +81,14 @@ function BoardCard({
   onMove: (uid: string, s: Status) => void;
   dragging: string | null;
   setDragging: (uid: string | null) => void;
+  onMoved?: () => void;
 }) {
   const open = t.checklist.filter((c) => !c.done).length;
+  const { canEdit } = useWorkspace(); // Phase 9.2: a viewer can't change a workspace's board
   const selectId = `move-${t.uid}`;
   return (
     <li
-      draggable
+      draggable={canEdit}
       onDragStart={(e) => {
         e.dataTransfer.setData(DRAG_TYPE, t.uid);
         e.dataTransfer.setData("text/plain", t.uid);
@@ -100,6 +111,7 @@ function BoardCard({
       <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2">
         {t.hackathon && <SourceBadges sources={t.hackathon.sources.length ? t.hackathon.sources : [t.hackathon.source]} size="xs" />}
         {open > 0 && <span className="whitespace-nowrap text-[11px] text-faint">{open} to-do</span>}
+        <CardPeople t={t} />
         <label htmlFor={selectId} className="sr-only">
           Move {titleOf(t)} to status
         </label>
@@ -107,6 +119,7 @@ function BoardCard({
           id={selectId}
           value={t.status}
           onChange={(e) => onMove(t.uid, e.target.value as Status)}
+          disabled={!canEdit}
           className="ml-auto max-w-full cursor-pointer rounded-md border border-line bg-surface py-0.5 pl-1.5 pr-6 text-[11px] text-muted hover:text-ink"
         >
           {STATUSES.map((s) => (
@@ -115,6 +128,7 @@ function BoardCard({
             </option>
           ))}
         </select>
+        {onMoved && <MoveToWorkspace uid={t.uid} title={titleOf(t)} onMoved={onMoved} />}
       </div>
     </li>
   );
@@ -218,8 +232,8 @@ function Column({
 
 function BoardSkeleton() {
   return (
-    <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-5">
-      {Array.from({ length: 5 }, (_, i) => (
+    <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
+      {Array.from({ length: 6 }, (_, i) => (
         <div key={i} className="space-y-2 rounded-xl bg-sunken/60 p-2">
           <Skeleton className="m-1.5 h-3 w-20" />
           {Array.from({ length: 2 - (i % 2) }, (_, j) => (
@@ -233,8 +247,10 @@ function BoardSkeleton() {
 
 function Board() {
   const { tz } = useSession();
+  const ws = useWorkspace();
   const now = useNow();
   const [items, setItems] = useState<TrackedOut[] | null>(null);
+  const [savedAt, setSavedAt] = useState<string | null>(null); // Phase 9.5: the offline copy's time
   const [error, setError] = useState<unknown>(null);
   const [moveError, setMoveError] = useState<unknown>(null);
   const [finishedOpen, setFinishedOpen] = useState(false);
@@ -246,10 +262,14 @@ function Board() {
     if (pendingFinish) finishRef.current?.focus();
   }, [pendingFinish]);
 
+  const [loads, setLoads] = useState(0); // Phase 9.4: the archived and trash lists reload with the board
   const load = useCallback(async () => {
     setError(null);
     try {
-      setItems(await api.tracked());
+      const got = await loadTracked();
+      setItems(got.items);
+      setSavedAt(got.savedAt);
+      setLoads((n) => n + 1);
     } catch (e) {
       setError(e);
     }
@@ -281,12 +301,12 @@ function Board() {
     const t = items?.find((x) => x.uid === uid);
     if (!t) return;
     if (col === "finished") {
-      // Finished covers three outcomes; ask which one.
+      // Finished covers four outcomes; ask which one.
       if (!TERMINAL.includes(t.status)) {
         setFinishedOpen(true);
         setPendingFinish(t);
       }
-    } else void move(uid, col);
+    } else if (columnOf(t.status) !== col) void move(uid, col as Status);
   };
 
   const groups = useMemo(() => {
@@ -312,8 +332,12 @@ function Board() {
   return (
     <>
       <PageHeader
-        title="My hackathons"
-        subtitle="Drag cards between columns, or use the status menu on each card."
+        title={ws.current ? ws.current.name : "My hackathons"}
+        subtitle={
+          ws.current
+            ? `A shared board: everyone in the workspace sees it.${ws.canEdit ? " Drag cards between columns, or use the status menu on each card." : " You're a viewer, so you can't change it."}`
+            : "Drag cards between columns, or use the status menu on each card."
+        }
         actions={
           <>
             <Link href="/add/" className="btn-ghost">
@@ -328,6 +352,7 @@ function Board() {
       <p className="sr-only" aria-live="polite">
         {announce}
       </p>
+      {savedAt && <OfflineBanner savedAt={savedAt} tz={tz} onRetry={load} />}
 
       {items === null ? (
         <>
@@ -426,7 +451,7 @@ function Board() {
           <div
             className={cx(
               "grid gap-3 md:grid-cols-3",
-              finishedOpen ? "xl:grid-cols-6" : "xl:grid-cols-[repeat(5,minmax(0,1fr))_auto]",
+              finishedOpen ? "xl:grid-cols-7" : "xl:grid-cols-[repeat(6,minmax(0,1fr))_auto]",
             )}
           >
             {COLUMNS.map((c) => {
@@ -443,7 +468,7 @@ function Board() {
                   onToggle={isFinished ? () => setFinishedOpen((o) => !o) : undefined}
                 >
                   {list.map((t) => (
-                    <BoardCard key={t.uid} t={t} tz={tz} now={now} onMove={move} dragging={dragging} setDragging={setDragging} />
+                    <BoardCard key={t.uid} t={t} tz={tz} now={now} onMove={move} dragging={dragging} setDragging={setDragging} onMoved={load} />
                   ))}
                 </Column>
               );
@@ -451,7 +476,149 @@ function Board() {
           </div>
         </>
       )}
+      {items !== null && <PutAway loads={loads} tz={tz} now={now} onChanged={load} onAnnounce={setAnnounce} />}
     </>
+  );
+}
+
+// --- Phase 9.4: archive every finished one, the archived list and the trash ------------------------
+
+function PutAway({
+  loads,
+  tz,
+  now,
+  onChanged,
+  onAnnounce,
+}: {
+  loads: number;
+  tz: string;
+  now: Date;
+  onChanged: () => Promise<void>;
+  onAnnounce: (s: string) => void;
+}) {
+  const { current } = useWorkspace();
+  // on a workspace's board only its owner deletes for good: it takes every member's notes (Phase 9 review)
+  const canDelete = !current || current.role === "owner";
+  const [archived, setArchived] = useState<TrackedOut[]>([]);
+  const [trash, setTrash] = useState<TrackedOut[]>([]);
+  const [trashDays, setTrashDays] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+
+  useEffect(() => {
+    let live = true;
+    Promise.all([api.trackedArchived(), api.trash()])
+      .then(([a, t]) => {
+        if (!live) return;
+        setArchived(a.filter((x) => x.archived_at));
+        setTrash(t);
+      })
+      .catch((e) => live && setErr(e));
+    return () => {
+      live = false;
+    };
+  }, [loads]);
+  useEffect(() => {
+    loadSite()
+      .then((s) => setTrashDays(s.retention.trash_days))
+      .catch(() => setTrashDays(null));
+  }, []);
+
+  const act = async (fn: () => Promise<unknown>, said: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await fn();
+      if (said) onAnnounce(said);
+      await onChanged();
+    } catch (e) {
+      setErr(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section aria-labelledby="put-away" className="mt-10">
+      <SectionTitle
+        aside={
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            disabled={busy}
+            title="Every hackathon that's over, or that you marked won, lost, rejected or withdrawn"
+            onClick={() =>
+              act(async () => {
+                const r = await api.archiveFinished();
+                onAnnounce(r.archived.length ? `Archived ${r.archived.length} finished` : "Nothing finished to archive");
+              }, "")
+            }
+          >
+            Archive finished
+          </button>
+        }
+      >
+        <span id="put-away">Archived and trash</span>
+      </SectionTitle>
+      <InlineError error={err} />
+      <details className="card mb-3 px-4 py-3" data-testid="archived">
+        <summary className="cursor-pointer text-sm font-medium">
+          Archived <span className="text-faint">({archived.length})</span>
+        </summary>
+        <p className="mt-1 text-xs text-faint">Out of your board, reminders and calendar feed. Nothing is deleted.</p>
+        <ul className="mt-2 divide-y divide-line">
+          {archived.map((t) => (
+            <li key={t.uid} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+              <Link href={href(t.uid)} className="min-w-0 flex-1 truncate hover:underline">
+                {titleOf(t)}
+              </Link>
+              <StatusChip status={t.status} />
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                disabled={busy}
+                onClick={() => act(() => api.updateDepth(t.uid, { archived: false }), `Unarchived ${titleOf(t)}`)}
+              >
+                Unarchive
+              </button>
+            </li>
+          ))}
+        </ul>
+      </details>
+      <details className="card px-4 py-3" data-testid="trash">
+        <summary className="cursor-pointer text-sm font-medium">
+          Trash <span className="text-faint">({trash.length})</span>
+        </summary>
+        <p className="mt-1 text-xs text-faint">
+          Hackathons you untracked, with their notes, team and to-dos.
+          {trashDays !== null && ` Each is deleted for good ${trashDays} days after you untracked it.`}
+        </p>
+        <ul className="mt-2 divide-y divide-line">
+          {trash.map((t) => (
+            <li key={t.uid} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+              <span className="min-w-0 flex-1 truncate">{titleOf(t)}</span>
+              {t.deleted_at && <span className="text-xs text-faint">untracked {formatShort(t.deleted_at, tz, now)}</span>}
+              <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => act(() => api.restore(t.uid), `Restored ${titleOf(t)}`)}>
+                Restore
+              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm text-muted hover:text-warm"
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.confirm(`Delete ${titleOf(t)} for good, with its notes, team and to-dos?`))
+                      void act(() => api.deleteForever(t.uid), `Deleted ${titleOf(t)}`);
+                  }}
+                >
+                  Delete now
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </section>
   );
 }
 
@@ -459,7 +626,7 @@ export default function Page() {
   useDocTitle("My hackathons");
   return (
     <Suspense fallback={null}>
-      <RequireUser what="track hackathons">
+      <RequireUser what="track hackathons" offline>
         <Board />
       </RequireUser>
     </Suspense>

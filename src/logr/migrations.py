@@ -17,9 +17,11 @@ it's refused (``SchemaTooNew``) rather than half-understood.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 
 
 class SchemaTooNew(RuntimeError):
@@ -373,6 +375,207 @@ CREATE TABLE not_interested (
 """
 
 
+# --- 007: Phase 9 (scopes, workspaces, tracking depth, alerts) ------------------------
+
+# The four tracking tables, rebuilt with ``scope_id`` ("u:<user_id>" or
+# "w:<workspace_id>", ``logr.scopes``) where they had ``user_id``. SQLite can't
+# change a primary key in place, so each is rebuilt: create *_new, copy (ids and
+# row order kept), drop the old one, rename, recreate its index. No trigger, view or
+# foreign key names these tables.
+_SCOPED_TRACKING = {
+    "tracked": """
+CREATE TABLE tracked_new (
+    scope_id       TEXT NOT NULL,
+    uid            TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    added_at       TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    repo_url       TEXT,
+    -- 9.4 tracking depth: submission links, the outcome, housekeeping
+    demo_url       TEXT,
+    deck_url       TEXT,
+    submission_url TEXT,
+    placement      TEXT,
+    prize_won      TEXT,
+    payout_status  TEXT CHECK (payout_status IS NULL OR payout_status IN ('pending', 'paid')),
+    results_at     TEXT,
+    archived_at    TEXT,
+    deleted_at     TEXT,            -- in the trash since (untrack keeps it 30 days)
+    PRIMARY KEY (scope_id, uid)
+)""",
+    "tracked_status_history": """
+CREATE TABLE tracked_status_history_new (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_id   TEXT NOT NULL,
+    uid        TEXT NOT NULL,
+    old_status TEXT,
+    new_status TEXT NOT NULL,
+    changed_at TEXT NOT NULL,
+    note       TEXT
+)""",
+    "tracked_team": """
+CREATE TABLE tracked_team_new (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_id TEXT NOT NULL,
+    uid      TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    name_key TEXT NOT NULL,
+    UNIQUE (scope_id, uid, name_key)
+)""",
+    "tracked_checklist": """
+CREATE TABLE tracked_checklist_new (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_id    TEXT NOT NULL,
+    uid         TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    done        INTEGER NOT NULL DEFAULT 0,
+    due_at      TEXT,
+    assignee_id TEXT                -- a workspace member; NULL = everyone
+)""",
+}
+_SCOPED_INDEXES = (
+    "CREATE INDEX ix_tracked_hist ON tracked_status_history(scope_id, uid)",
+    "CREATE INDEX ix_tracked_checklist ON tracked_checklist(scope_id, uid)",
+)
+
+_PHASE9 = """
+-- Notes as entries (they were one text column, tracked.notes). author_id is
+-- who wrote it ('(deleted)' once their account is gone); edited_at is set when
+-- it's changed.
+CREATE TABLE tracked_notes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_id   TEXT NOT NULL,
+    uid        TEXT NOT NULL,
+    author_id  TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    edited_at  TEXT
+);
+CREATE INDEX ix_tracked_notes ON tracked_notes(scope_id, uid);
+
+-- 9.3: a member's mute of one tracked hackathon in one scope
+CREATE TABLE tracked_mutes (
+    user_id  TEXT NOT NULL,
+    scope_id TEXT NOT NULL,
+    uid      TEXT NOT NULL,
+    PRIMARY KEY (user_id, scope_id, uid)
+);
+
+-- 9.2 shared workspaces (docs/PLAN.md §4). No foreign keys (Logr runs without
+-- PRAGMA foreign_keys): code deletes a workspace's rows itself
+-- (userdata.delete_workspace).
+CREATE TABLE workspaces (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE workspace_members (
+    workspace_id INTEGER NOT NULL,
+    user_id      TEXT NOT NULL,
+    role         TEXT NOT NULL CHECK (role IN ('owner', 'editor', 'viewer')),
+    joined_at    TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, user_id)
+);
+CREATE INDEX ix_workspace_members_user ON workspace_members(user_id);
+-- by link or by email; only the token's hash is stored
+CREATE TABLE workspace_invites (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL,
+    token_hash   TEXT NOT NULL UNIQUE,
+    role         TEXT NOT NULL CHECK (role IN ('owner', 'editor', 'viewer')),
+    created_by   TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    expires_at   TEXT,
+    max_uses     INTEGER,            -- NULL = unlimited
+    uses         INTEGER NOT NULL DEFAULT 0,
+    revoked_at   TEXT,
+    email        TEXT                -- set for an invite sent by email
+);
+CREATE INDEX ix_workspace_invites ON workspace_invites(workspace_id);
+-- the activity log: who changed a status, added a note, completed a to-do...
+CREATE TABLE workspace_events (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_id INTEGER NOT NULL,
+    uid          TEXT,               -- the hackathon, if the event is about one
+    actor_id     TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    detail       TEXT,
+    at           TEXT NOT NULL
+);
+CREATE INDEX ix_workspace_events ON workspace_events(workspace_id, at);
+
+-- 9.1 saved-search alerts; alert_sent_at: when the last digest covered it
+ALTER TABLE saved_searches ADD COLUMN alert TEXT NOT NULL DEFAULT 'off'
+    CHECK (alert IN ('off', 'instant', 'daily', 'weekly'));
+ALTER TABLE saved_searches ADD COLUMN alert_sent_at TEXT;
+"""
+
+# "[2026-11-20 09:12 UTC] text", the line Tracker.append_note wrote before step 7
+_NOTE_LINE = re.compile(r"\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC\] ?(.*)", re.DOTALL)
+
+
+def split_legacy_notes(notes: str) -> list[tuple[str | None, str]]:
+    """The entries of a notes text as Logr wrote it before step 7, as
+    ``(created_at or None, text)``: each ``[YYYY-MM-DD HH:MM UTC]`` line starts
+    an entry and the lines after it, up to the next such line, continue it (a
+    note with line breaks was one entry, which the dashboard showed as several).
+    Text before the first timestamp is an entry without one. Used by step 7 and
+    by imports of version-1 exports, so the two agree."""
+    entries: list[tuple[str | None, list[str]]] = []
+    for line in notes.split("\n"):
+        m = _NOTE_LINE.fullmatch(line.strip("\r"))
+        at = None
+        if m:
+            try:
+                at = datetime.strptime(f"{m[1]} {m[2]}", "%Y-%m-%d %H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+            except ValueError:
+                pass  # not a real date: an ordinary line
+        if at is not None and m is not None:
+            entries.append((at, [m[3]]))
+        elif entries:
+            entries[-1][1].append(line)
+        else:
+            entries.append((None, [line]))
+    return [(at, text) for at, lines in entries if (text := "\n".join(lines).strip())]
+
+
+def _rebuild_scoped(db: sqlite3.Connection, table: str) -> None:
+    old_cols = _columns(db, table)
+    db.execute(_SCOPED_TRACKING[table])
+    new_cols = [r[1] for r in db.execute(f"PRAGMA table_info({table}_new)")]
+    copy = [c for c in new_cols if c in old_cols and c != "scope_id"]
+    owner = "'u:' || user_id" if "user_id" in old_cols else "'u:local'"
+    seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone() \
+        if "id" in old_cols else None
+    db.execute(f"INSERT INTO {table}_new (scope_id, {', '.join(copy)})"  # ids copied; rows kept in order
+               f" SELECT {owner}, {', '.join(copy)} FROM {table} ORDER BY rowid")
+    db.execute(f"DROP TABLE {table}")
+    db.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
+    if seq is not None:  # never hand out an id a deleted row had (to-dos are numbered for users)
+        db.execute("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = ?", (seq[0], table))
+        db.execute("INSERT INTO sqlite_sequence (name, seq) SELECT ?, ? WHERE NOT EXISTS"
+                   " (SELECT 1 FROM sqlite_sequence WHERE name = ?)", (table, seq[0], table))
+
+
+def _phase9(db: sqlite3.Connection) -> None:
+    for stmt in statements(_PHASE9):
+        db.execute(stmt)
+    # notes: one row per entry, by the user whose board it was
+    if "notes" in _columns(db, "tracked"):
+        owner = "user_id" if "user_id" in _columns(db, "tracked") else "'local'"
+        rows = db.execute(f"SELECT {owner}, uid, notes, updated_at FROM tracked"
+                          " WHERE notes IS NOT NULL AND notes != '' ORDER BY rowid").fetchall()
+        for user_id, uid, notes, updated_at in rows:
+            for at, text in split_legacy_notes(notes):
+                db.execute("INSERT INTO tracked_notes (scope_id, uid, author_id, text, created_at) VALUES (?,?,?,?,?)",
+                           (f"u:{user_id}", uid, user_id, text, at or updated_at))
+    for table in _SCOPED_TRACKING:
+        _rebuild_scoped(db, table)
+    for stmt in _SCOPED_INDEXES:
+        db.execute(stmt)
+
+
 def _accounts(db: sqlite3.Connection) -> None:
     for stmt in statements(_ACCOUNTS):
         db.execute(stmt)
@@ -400,15 +603,27 @@ STEPS: list[Migration] = [
     Migration(4, "email: confirmed reminder addresses, bounces; deliveries apart from skipped stages", _email),
     Migration(5, "catalog_version: bumped on every listing change, for the listings cache", _catalog),
     Migration(6, "model v3: owner, kind, country columns; suggestions; not interested", _discovery),
+    Migration(7, "Phase 9: tracking keyed by scope; workspaces; notes as rows; tracking depth; alerts", _phase9),
 ]
 
 # Tables holding one user's data, keyed by ``user_id`` (``users`` by ``id``):
-# what export, import and account deletion cover.
+# what account deletion covers (and export, for the ones in userdata.EXPORT_TABLES).
 USER_TABLES = (
-    "tracked", "tracked_status_history", "tracked_team", "tracked_checklist",
     "saved_searches", "preferences", "feed_tokens", "notify_sent", "notify_state", "notify_retry",
     "sessions", "email_addresses", "suggestions", "not_interested",
+    "workspace_members", "tracked_mutes",
 )
+# Tracking tables, keyed by ``scope_id`` (``logr.scopes``): a user's own rows are
+# those of ``Scope.user(user_id).key``; a workspace's go with the workspace.
+SCOPE_TABLES = ("tracked", "tracked_status_history", "tracked_team", "tracked_checklist", "tracked_notes")
+# Columns that name a user in rows that aren't theirs (a workspace's): account
+# deletion sets them to USER_GONE, or to NULL where NULL means "nobody".
+USER_GONE = "(deleted)"
+USER_REFS = (("tracked_notes", "author_id", USER_GONE), ("tracked_checklist", "assignee_id", None),
+             ("workspaces", "created_by", USER_GONE), ("workspace_invites", "created_by", USER_GONE),
+             ("workspace_events", "actor_id", USER_GONE),
+             # Phase 9.2: the member an owner removed, made an owner, or changed the role of
+             ("workspace_events", "detail", USER_GONE))
 # Listings a user added by hand are rows of ``hackathons`` with ``owner =
 # models.owner_key(user_id)``: export, import and account deletion cover them too.
 

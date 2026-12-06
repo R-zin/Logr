@@ -4,7 +4,9 @@
   60 days before its deadline (``notify.MAX_OFFSET``), so its deadline has
   passed; moved alerts are only produced for changes since the last pass. Kept:
   ``health:error|empty|drift`` keys of a source's latest run, which a pass
-  would otherwise send again if the source hasn't run since.
+  would otherwise send again if the source hasn't run since; and
+  ``payout:<uid>`` keys while some board still tracks that uid, because the
+  payout reminder fires once (Phase 9.4) and would fire again without its key.
 - Detail-page cache (``enrichments``) of listings delisted ``ENRICH_DAYS`` ago.
 - Listings delisted ``LISTING_DAYS`` ago that nobody tracks, with their date
   changes and cache.
@@ -14,6 +16,9 @@
   with their date changes and cache, at once: that's the takedown path when a
   source asks Logr to stop (docs/SOURCES.md). Tracked ones stay, so their
   users' reminders keep working.
+- Tracked hackathons in the trash for ``TRASH_DAYS`` (Phase 9.4: untrack moves
+  them there), with their notes, team, to-dos, history and mutes.
+- The address an expired workspace invite was emailed to (Phase 9.2).
 
 Runs after every scheduled sync, and as ``logr prune``.
 """
@@ -25,13 +30,15 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from logr import accounts, migrations
+from logr import accounts, migrations, tracking
 from logr.models import Source
 from logr.store import enabled_sources, source_enabled
+from logr.workspaces import forget_expired_emails
 
 SENT_DAYS = 90
 ENRICH_DAYS = 30
 LISTING_DAYS = 365
+TRASH_DAYS = tracking.TRASH_DAYS
 
 
 @dataclass
@@ -42,11 +49,19 @@ class Pruned:
     date_changes: int = 0
     sessions: int = 0
     disabled_listings: int = 0  # from sources LOGR_SOURCES turns off (date changes counted above)
+    trash: int = 0  # tracked hackathons emptied from the trash (Phase 9.4)
+    invite_emails: int = 0  # Phase 9.2: addresses of expired workspace invites, cleared
 
     @property
     def total(self) -> int:
         return (self.notify_sent + self.enrichments + self.listings + self.date_changes + self.sessions
-                + self.disabled_listings)
+                + self.disabled_listings + self.trash + self.invite_emails)
+
+
+def _kept_outcome_key(key: str, tracked: set[str]) -> bool:
+    """A ``payout:<uid>`` key of a hackathon still tracked somewhere: the
+    reminder it stands for must stay sent (``notify.PAYOUT_AFTER``)."""
+    return key.startswith("payout:") and key[len("payout:"):] in tracked
 
 
 def _iso(dt: datetime) -> str:
@@ -73,13 +88,16 @@ def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False,
                      for src, rid in db.execute("SELECT source, MAX(id) FROM sync_runs GROUP BY source")
                      for kind in ("error", "empty", "drift")}
 
+    trash_before = _iso(now - timedelta(days=TRASH_DAYS))
+
     if db.in_transaction:
         db.commit()
     db.execute("BEGIN IMMEDIATE")
     try:
+        tracked = {r[0] for r in db.execute("SELECT DISTINCT uid FROM tracked")}
         old_sent = [(r[0], r[1], r[2]) for r in db.execute(
             f"SELECT user_id, key, channel FROM notify_sent WHERE {_ts('sent_at')} < ?", (sent_before,))
-            if r[1] not in latest_health]
+            if r[1] not in latest_health and not _kept_outcome_key(r[1], tracked)]
         out.notify_sent = len(old_sent)
         db.executemany("DELETE FROM notify_sent WHERE user_id=? AND key=? AND channel=?", old_sent)
 
@@ -104,9 +122,16 @@ def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False,
             "DELETE FROM enrichments WHERE uid IN (SELECT uid FROM hackathons WHERE delisted_at IS NOT NULL"
             f" AND {_ts('delisted_at')} < ?)", (enrich_before,)).rowcount
 
+        emptied = db.execute(f"SELECT scope_id, uid FROM tracked WHERE deleted_at IS NOT NULL"
+                             f" AND {_ts('deleted_at')} < ?", (trash_before,)).fetchall()
+        out.trash = sum(tracking.delete_rows(db, scope_id, uid) for scope_id, uid in emptied)
+
         dead = accounts.expired_sessions(db, now)
         out.sessions = len(dead)
         db.executemany("DELETE FROM sessions WHERE id=?", [(i,) for i in dead])
+
+        # Phase 9.2: an expired email invite no longer needs its address
+        out.invite_emails = forget_expired_emails(db, now)
         if dry_run:
             db.rollback()
         else:

@@ -18,6 +18,14 @@ Two signed-in OAuth users (Alice and Bob), a signed-out caller and an admin.
 - every POST, PUT, PATCH and DELETE without ``X-Requested-With: logr`` is refused
   (403), changes nothing, and goes through with it.
 
+Phase 9.2, shared workspaces (workspaces on for this module): Alice and Bob
+each own one, with Dave as an editor in both and Carol as a viewer in Alice's.
+Every route that names a workspace (``WORKSPACE``), and every tracking route
+with ``?workspace_id=`` (``IN_WORKSPACE``), is checked: a non-member gets 404
+with the same body as for a made-up id, and nothing changes; a member below
+the role it needs gets 403, and nothing changes; a member with it gets
+through; a removed member gets 404 at once; with workspaces off, 404.
+
 Each test runs on a copy of one database built once through the API.
 """
 from __future__ import annotations
@@ -35,7 +43,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import logr.sync
-from logr import accounts, notify, userdata
+from logr import accounts, notify, unsubscribe, userdata
 from logr.api import create_app
 from logr.auth import SESSION_COOKIE, AuthConfig
 from logr.models import Hackathon, Source
@@ -68,6 +76,20 @@ class Owner:
     manual_uid: str  # a hackathon they added by hand (Phase 8.4)
     suggestion_id: int  # their suggestion waiting for review
     community_uid: str  # a community listing (the admin's own suggestion, approved)
+    # Phase 9.2: the workspace they own and what's in it
+    workspace: int
+    ws_member: str  # an editor in it (Dave)
+    ws_invite: int  # an open invite of it
+    ws_token: str  # that invite's token
+    ws_todo: int  # a to-do on its board, on ``uid``
+    ws_mate: str  # a teammate on its board, on ``uid``
+    # Phase 9.4
+    note: int = 0  # their note on ``uid``
+    shared_note: int = 0  # their note on SHARED
+    trashed: str = ""  # a hackathon they untracked (in their trash)
+    # Phase 9 together: on their workspace's board
+    ws_note: int = 0  # Dave's note on ``uid`` (an editor may change his own note; the owner anyone's)
+    ws_trashed: str = ""  # a hackathon untracked from it (in the workspace's trash)
 
 
 @dataclass(frozen=True)
@@ -76,6 +98,7 @@ class Call:
     path: str
     json: Any = None
     params: dict[str, str] | None = None
+    need: str | None = None  # WORKSPACE: this call needs more than its route (Phase 9 review: delete for good)
 
 
 PUBLIC = "public"  # anyone; a per-user part of the answer is the caller's own
@@ -85,8 +108,12 @@ KEYED = "per-user, names a key"  # the key is in the caller's own space
 ADMIN = "admin"
 AUTH = "auth-flow"
 TOKEN = "token"  # the credential is a token in the request, not the session
+ONE_CLICK = "one-click"  # a token, and no CSRF header: mail programs send it so (RFC 8058)
 DOCS = "docs"
 STATIC = "static"
+WORKSPACE = "per-workspace"  # names a workspace: a non-member gets 404, a low role 403 (Phase 9.2)
+WS_TOKEN = "workspace invite token"  # whoever holds the token may join; signed in
+VIEWER, EDITOR, OWNER = "viewer", "editor", "owner"
 
 
 @dataclass(frozen=True)
@@ -94,6 +121,7 @@ class Route:
     kind: str
     calls: Callable[[Owner], list[Call]]  # ids from the Owner (see each test for whose)
     ok: int = 200  # what a caller who may make the call gets
+    need: str | None = None  # WORKSPACE: the role it needs (viewer, editor, owner)
 
 
 def _one(method: str, path: str, json: Any = None, **params: str) -> Callable[[Owner], list[Call]]:
@@ -133,6 +161,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/auth/logout-everywhere"): Route(PER_USER, _one("POST", "/api/auth/logout-everywhere"), ok=204),
     # tracking
     ("GET", "/api/tracked"): Route(PER_USER, _one("GET", "/api/tracked")),
+    ("GET", "/api/stats"): Route(PER_USER, _one("GET", "/api/stats")),  # Phase 9.5
     ("POST", "/api/tracked"): Route(PER_USER, _one("POST", "/api/tracked", {"uid": OPEN}), ok=201),
     ("PATCH", "/api/tracked/{uid}"): Route(OWNED, lambda o: [
         Call("PATCH", f"/api/tracked/{o.uid}", {"status": "withdrawn", "repo_url": "https://example.com/x"})]),
@@ -141,7 +170,7 @@ ROUTES: dict[tuple[str, str], Route] = {
         Call("POST", f"/api/tracked/{o.uid}/notes", {"text": "mallory was here"})]),
     ("POST", "/api/tracked/{uid}/team"): Route(OWNED, lambda o: [
         Call("POST", f"/api/tracked/{o.uid}/team", {"name": "mallory"})]),
-    ("DELETE", "/api/tracked/{uid}/team/{name}"): Route(OWNED, lambda o: [
+    ("DELETE", "/api/tracked/{uid}/team/{name:path}"): Route(OWNED, lambda o: [
         Call("DELETE", f"/api/tracked/{o.uid}/team/{o.mate}"),
         Call("DELETE", f"/api/tracked/{SHARED}/team/{o.shared_mate}")]),
     ("POST", "/api/tracked/{uid}/todos"): Route(OWNED, lambda o: [
@@ -152,11 +181,28 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("DELETE", "/api/tracked/{uid}/todos/{item_id}"): Route(OWNED, lambda o: [
         Call("DELETE", f"/api/tracked/{o.uid}/todos/{o.todo}"),
         Call("DELETE", f"/api/tracked/{SHARED}/todos/{o.shared_todo}")]),
+    # Phase 9.4: archive, trash, editing notes and to-dos, any teammate's name; the portfolio
+    ("POST", "/api/tracked/archive-finished"): Route(PER_USER, _one("POST", "/api/tracked/archive-finished")),
+    ("POST", "/api/tracked/{uid}/restore"): Route(OWNED, lambda o: [
+        Call("POST", f"/api/tracked/{o.trashed}/restore")]),
+    ("PATCH", "/api/tracked/{uid}/notes/{note_id}"): Route(OWNED, lambda o: [
+        Call("PATCH", f"/api/tracked/{o.uid}/notes/{o.note}", {"text": "mallory was here"}),
+        Call("PATCH", f"/api/tracked/{SHARED}/notes/{o.shared_note}", {"text": "mallory was here"})]),
+    ("DELETE", "/api/tracked/{uid}/notes/{note_id}"): Route(OWNED, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/notes/{o.note}"),
+        Call("DELETE", f"/api/tracked/{SHARED}/notes/{o.shared_note}")]),
+    ("DELETE", "/api/tracked/{uid}/team"): Route(OWNED, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/team", params={"name": o.mate}),
+        Call("DELETE", f"/api/tracked/{SHARED}/team", params={"name": o.shared_mate})]),
+    ("GET", "/api/portfolio"): Route(PER_USER, lambda o: [
+        Call("GET", "/api/portfolio"), Call("GET", "/api/portfolio", params={"format": "md"})]),
     # saved searches and preferences
     ("GET", "/api/searches"): Route(PER_USER, _one("GET", "/api/searches")),
     ("PUT", "/api/searches/{name}"): Route(KEYED, lambda o: [
         Call("PUT", f"/api/searches/{o.search}", {"filter": {"search": "mallory"}})]),
     ("DELETE", "/api/searches/{name}"): Route(OWNED, lambda o: [Call("DELETE", f"/api/searches/{o.search}")], ok=204),
+    ("PUT", "/api/searches/{name}/alert"): Route(OWNED, lambda o: [
+        Call("PUT", f"/api/searches/{o.search}/alert", {"alert": "daily"})]),
     ("GET", "/api/prefs"): Route(PER_USER, _one("GET", "/api/prefs")),
     ("PUT", "/api/prefs/{key}"): Route(KEYED, _one("PUT", "/api/prefs/tz", {"value": "Asia/Kolkata"})),
     ("DELETE", "/api/prefs/{key}"): Route(KEYED, _one("DELETE", "/api/prefs/tz"), ok=204),
@@ -177,6 +223,16 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/notify/email/resend"): Route(PER_USER, _one("POST", "/api/notify/email/resend"), ok=400),
     ("POST", "/api/email/confirm"): Route(TOKEN, _one("POST", "/api/email/confirm", {"token": "no-such-token"}),
                                           ok=400),
+    # Phase 9.3: muting a hackathon on your board, and one-click unsubscribe from an email
+    ("GET", "/api/tracked/{uid}/mute"): Route(OWNED, lambda o: [Call("GET", f"/api/tracked/{o.uid}/mute")]),
+    ("PUT", "/api/tracked/{uid}/mute"): Route(OWNED, lambda o: [Call("PUT", f"/api/tracked/{o.uid}/mute")]),
+    ("DELETE", "/api/tracked/{uid}/mute"): Route(OWNED, lambda o: [Call("DELETE", f"/api/tracked/{o.uid}/mute")]),
+    ("POST", "/api/unsubscribe"): Route(ONE_CLICK, lambda o: [
+        Call("POST", "/api/unsubscribe", params={"token": unsubscribe.make(ENV["LOGR_SESSION_SECRET"], o.user_id,
+                                                                           "digest")})]),
+    ("GET", "/api/unsubscribe"): Route(TOKEN, lambda o: [
+        Call("GET", "/api/unsubscribe", params={"token": unsubscribe.make(ENV["LOGR_SESSION_SECRET"], o.user_id,
+                                                                          "digest")})], ok=303),
     # the account
     ("GET", "/api/me/export"): Route(PER_USER, _one("GET", "/api/me/export")),
     ("DELETE", "/api/me"): Route(PER_USER, _one("DELETE", "/api/me"), ok=204),
@@ -218,6 +274,117 @@ ROUTES: dict[tuple[str, str], Route] = {
         Call("POST", f"/api/admin/suggestions/{o.suggestion_id}/reject", {"reason": "a duplicate"})]),
     ("POST", "/api/admin/hackathons/{uid}/take-down"): Route(ADMIN, lambda o: [
         Call("POST", f"/api/admin/hackathons/{o.community_uid}/take-down", {"reason": "spam"})], ok=204),
+    # Phase 9.2: shared workspaces (the Owner's own workspace)
+    ("GET", "/api/workspaces"): Route(PER_USER, _one("GET", "/api/workspaces")),
+    ("POST", "/api/workspaces"): Route(PER_USER, lambda o: [
+        Call("POST", "/api/workspaces", {"name": f"{o.name}'s second team"})], ok=201),
+    ("GET", "/api/workspaces/{workspace_id}"): Route(WORKSPACE, lambda o: [
+        Call("GET", f"/api/workspaces/{o.workspace}")], need=VIEWER),
+    ("PATCH", "/api/workspaces/{workspace_id}"): Route(WORKSPACE, lambda o: [
+        Call("PATCH", f"/api/workspaces/{o.workspace}", {"name": "mallory's now"})], need=OWNER),
+    ("DELETE", "/api/workspaces/{workspace_id}"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/workspaces/{o.workspace}")], ok=204, need=OWNER),
+    ("GET", "/api/workspaces/{workspace_id}/members"): Route(WORKSPACE, lambda o: [
+        Call("GET", f"/api/workspaces/{o.workspace}/members")], need=VIEWER),
+    ("PATCH", "/api/workspaces/{workspace_id}/members/{user_id}"): Route(WORKSPACE, lambda o: [
+        Call("PATCH", f"/api/workspaces/{o.workspace}/members/{o.ws_member}", {"role": "viewer"})], need=OWNER),
+    ("DELETE", "/api/workspaces/{workspace_id}/members/{user_id}"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/workspaces/{o.workspace}/members/{o.ws_member}")], ok=204, need=OWNER),
+    # the owner can't leave without handing over (409); any other member may (204)
+    ("POST", "/api/workspaces/{workspace_id}/leave"): Route(WORKSPACE, lambda o: [
+        Call("POST", f"/api/workspaces/{o.workspace}/leave")], ok=409, need=VIEWER),
+    ("POST", "/api/workspaces/{workspace_id}/transfer"): Route(WORKSPACE, lambda o: [
+        Call("POST", f"/api/workspaces/{o.workspace}/transfer", {"user_id": o.ws_member})], need=OWNER),
+    ("GET", "/api/workspaces/{workspace_id}/invites"): Route(WORKSPACE, lambda o: [
+        Call("GET", f"/api/workspaces/{o.workspace}/invites")], need=OWNER),
+    ("POST", "/api/workspaces/{workspace_id}/invites"): Route(WORKSPACE, lambda o: [
+        Call("POST", f"/api/workspaces/{o.workspace}/invites", {"role": "viewer"})], ok=201, need=OWNER),
+    ("DELETE", "/api/workspaces/{workspace_id}/invites/{invite_id}"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/workspaces/{o.workspace}/invites/{o.ws_invite}")], ok=204, need=OWNER),
+    ("POST", "/api/workspaces/{workspace_id}/move"): Route(WORKSPACE, lambda o: [
+        Call("POST", f"/api/workspaces/{o.workspace}/move", {"uid": SHARED})], need=EDITOR),
+    ("GET", "/api/workspaces/{workspace_id}/events"): Route(WORKSPACE, lambda o: [
+        Call("GET", f"/api/workspaces/{o.workspace}/events"),
+        Call("GET", f"/api/workspaces/{o.workspace}/events", params={"uid": o.uid})], need=VIEWER),
+    ("GET", "/api/invites/{token}"): Route(WS_TOKEN, lambda o: [Call("GET", f"/api/invites/{o.ws_token}")]),
+    ("POST", "/api/invites/{token}/accept"): Route(WS_TOKEN, lambda o: [
+        Call("POST", f"/api/invites/{o.ws_token}/accept")]),
+    ("PUT", "/api/tracked/{uid}/todos/{item_id}/assignee"): Route(OWNED, lambda o: [
+        Call("PUT", f"/api/tracked/{o.uid}/todos/{o.todo}/assignee", {"assignee_id": None}),
+        Call("PUT", f"/api/tracked/{SHARED}/todos/{o.shared_todo}/assignee", {"assignee_id": o.user_id})]),
+}
+
+
+def _ws(o: Owner, **more: str) -> dict[str, str]:
+    return {"workspace_id": str(o.workspace), **more}
+
+
+# Phase 9.2: every tracking route on a workspace's board (``?workspace_id=``):
+# reading needs a viewer, anything else an editor.
+IN_WORKSPACE: dict[tuple[str, str], Route] = {
+    ("GET", "/api/tracked"): Route(WORKSPACE, lambda o: [
+        Call("GET", "/api/tracked", params=_ws(o)),
+        # Phase 9.4: the board's archived ones and its trash
+        Call("GET", "/api/tracked", params=_ws(o, archived="true")),
+        Call("GET", "/api/tracked", params=_ws(o, trash="true"))], need=VIEWER),
+    ("POST", "/api/tracked"): Route(WORKSPACE, lambda o: [
+        Call("POST", "/api/tracked", {"uid": OPEN}, _ws(o))], ok=201, need=EDITOR),
+    ("PATCH", "/api/tracked/{uid}"): Route(WORKSPACE, lambda o: [
+        Call("PATCH", f"/api/tracked/{o.uid}", {"status": "withdrawn", "repo_url": "https://example.com/x"},
+             _ws(o)),
+        # Phase 9.4: links, the outcome, archiving
+        Call("PATCH", f"/api/tracked/{o.uid}", {"demo_url": "https://example.com/demo", "placement": "mallory",
+                                                "payout_status": "pending", "archived": True}, _ws(o))],
+        need=EDITOR),
+    ("DELETE", "/api/tracked/{uid}"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}", params=_ws(o)),  # into the workspace's trash (Phase 9.4)
+        Call("DELETE", f"/api/tracked/{o.ws_trashed}", params=_ws(o, forever="true"), need=OWNER)], ok=204,
+        need=EDITOR),
+    ("POST", "/api/tracked/{uid}/notes"): Route(WORKSPACE, lambda o: [
+        Call("POST", f"/api/tracked/{o.uid}/notes", {"text": "mallory was here"}, _ws(o))], need=EDITOR),
+    ("POST", "/api/tracked/{uid}/team"): Route(WORKSPACE, lambda o: [
+        Call("POST", f"/api/tracked/{o.uid}/team", {"name": "mallory"}, _ws(o))], need=EDITOR),
+    ("DELETE", "/api/tracked/{uid}/team/{name:path}"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/team/{o.ws_mate}", params=_ws(o))], need=EDITOR),
+    ("POST", "/api/tracked/{uid}/todos"): Route(WORKSPACE, lambda o: [
+        Call("POST", f"/api/tracked/{o.uid}/todos", {"text": "mallory todo"}, _ws(o))], ok=201, need=EDITOR),
+    ("PATCH", "/api/tracked/{uid}/todos/{item_id}"): Route(WORKSPACE, lambda o: [
+        Call("PATCH", f"/api/tracked/{o.uid}/todos/{o.ws_todo}", {"done": True}, _ws(o))], need=EDITOR),
+    ("DELETE", "/api/tracked/{uid}/todos/{item_id}"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/todos/{o.ws_todo}", params=_ws(o))], need=EDITOR),
+    ("PUT", "/api/tracked/{uid}/todos/{item_id}/assignee"): Route(WORKSPACE, lambda o: [
+        Call("PUT", f"/api/tracked/{o.uid}/todos/{o.ws_todo}/assignee", {"assignee_id": o.ws_member}, _ws(o))],
+        need=EDITOR),
+    # Phase 9.4 on a workspace's board: archive, trash, editing notes, any teammate's name
+    ("POST", "/api/tracked/archive-finished"): Route(WORKSPACE, lambda o: [
+        Call("POST", "/api/tracked/archive-finished", params=_ws(o))], need=EDITOR),
+    ("POST", "/api/tracked/{uid}/restore"): Route(WORKSPACE, lambda o: [
+        Call("POST", f"/api/tracked/{o.ws_trashed}/restore", params=_ws(o))], need=EDITOR),
+    ("PATCH", "/api/tracked/{uid}/notes/{note_id}"): Route(WORKSPACE, lambda o: [
+        Call("PATCH", f"/api/tracked/{o.uid}/notes/{o.ws_note}", {"text": "mallory was here"}, _ws(o))],
+        need=EDITOR),
+    ("DELETE", "/api/tracked/{uid}/notes/{note_id}"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/notes/{o.ws_note}", params=_ws(o))], need=EDITOR),
+    ("DELETE", "/api/tracked/{uid}/team"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/team", params=_ws(o, name=o.ws_mate))], need=EDITOR),
+    # Phase 9.3: a mute is the member's own, so a viewer may mute a workspace's hackathon too
+    ("GET", "/api/tracked/{uid}/mute"): Route(WORKSPACE, lambda o: [
+        Call("GET", f"/api/tracked/{o.uid}/mute", params=_ws(o))], need=VIEWER),
+    ("PUT", "/api/tracked/{uid}/mute"): Route(WORKSPACE, lambda o: [
+        Call("PUT", f"/api/tracked/{o.uid}/mute", params=_ws(o))], need=VIEWER),
+    ("DELETE", "/api/tracked/{uid}/mute"): Route(WORKSPACE, lambda o: [
+        Call("DELETE", f"/api/tracked/{o.uid}/mute", params=_ws(o))], need=VIEWER),
+    # Phase 9.5: a board's record and its portfolio
+    ("GET", "/api/stats"): Route(WORKSPACE, lambda o: [Call("GET", "/api/stats", params=_ws(o))], need=VIEWER),
+    ("GET", "/api/portfolio"): Route(WORKSPACE, lambda o: [
+        Call("GET", "/api/portfolio", params=_ws(o)), Call("GET", "/api/portfolio", params=_ws(o, format="md"))],
+        need=VIEWER),
+    ("GET", "/api/hackathons"): Route(WORKSPACE, lambda o: [Call("GET", "/api/hackathons", params=_ws(o))],
+                                      need=VIEWER),
+    ("GET", "/api/hackathons/{uid}"): Route(WORKSPACE, lambda o: [
+        Call("GET", f"/api/hackathons/{o.uid}", params=_ws(o))], need=VIEWER),
+    ("GET", "/api/calendar"): Route(WORKSPACE, lambda o: [
+        Call("GET", "/api/calendar", params=_ws(o, **{"from": FROM, "to": TO}))], need=VIEWER),
 }
 
 
@@ -267,17 +434,21 @@ def _populate(c: TestClient, name: str, uid: str, n: int) -> dict[str, Any]:
     _ok(c.post("/api/tracked", headers=CSRF, json={"uid": uid, "status": "registered"}), 201)
     _ok(c.patch(f"/api/tracked/{uid}", headers=CSRF, json={
         "status": "team_formed", "status_note": f"{name} status note", "repo_url": f"https://github.com/{name}/repo"}))
-    _ok(c.post(f"/api/tracked/{uid}/notes", headers=CSRF, json={"text": f"{name} private note"}))
+    note = _ok(c.post(f"/api/tracked/{uid}/notes", headers=CSRF, json={"text": f"{name} private note"}))
     _ok(c.post(f"/api/tracked/{uid}/team", headers=CSRF, json={"name": f"{name}-mate"}))
     todo = _ok(c.post(f"/api/tracked/{uid}/todos", headers=CSRF, json={"text": f"{name} todo", "due_at": due}), 201)
     status = "registered" if name == "alice" else "interested"
     _ok(c.post("/api/tracked", headers=CSRF, json={"uid": SHARED, "status": status}), 201)
-    _ok(c.post(f"/api/tracked/{SHARED}/notes", headers=CSRF, json={"text": f"{name} shared note"}))
+    shared_note = _ok(c.post(f"/api/tracked/{SHARED}/notes", headers=CSRF, json={"text": f"{name} shared note"}))
     _ok(c.post(f"/api/tracked/{SHARED}/team", headers=CSRF, json={"name": f"{name}-shared-mate"}))
+    trashed = f"{uid}-old"  # Phase 9.4: tracked, then untracked into the trash
+    _ok(c.post("/api/tracked", headers=CSRF, json={"uid": trashed}), 201)
+    _ok(c.delete(f"/api/tracked/{trashed}", headers=CSRF), 204)
     shared = _ok(c.post(f"/api/tracked/{SHARED}/todos", headers=CSRF,
                         json={"text": f"{name} shared todo", "due_at": due}), 201)
     _ok(c.put(f"/api/searches/{name}-search", headers=CSRF, json={"filter": {"search": f"{name}query"}}))
     _ok(c.post("/api/not-interested", headers=CSRF, json={"uid": uid}), 201)
+    _ok(c.put(f"/api/tracked/{uid}/mute", headers=CSRF))
     for key, value in [("tz", "Pacific/Chatham" if name == "alice" else "Europe/Oslo"),
                        ("default_search", f"{name}-search"), ("notify_email", f"{name}@example.com"),
                        ("notify_discord_webhook", f"https://discord.com/api/webhooks/{10000 + n}/{name}{'x' * 30}"),
@@ -290,7 +461,43 @@ def _populate(c: TestClient, name: str, uid: str, n: int) -> dict[str, Any]:
     return {"manual_uid": own["uid"], "suggestion_id": suggestion["id"],
             "todo": next(i["id"] for i in todo["checklist"] if i["text"] == f"{name} todo"),
             "shared_todo": next(i["id"] for i in shared["checklist"] if i["text"] == f"{name} shared todo"),
-            "session_id": session["id"], "feed_token": feed["url"].split("token=")[1]}
+            "session_id": session["id"], "feed_token": feed["url"].split("token=")[1],
+            "note": note["note_entries"][-1]["id"], "shared_note": shared_note["note_entries"][-1]["id"],
+            "trashed": trashed}
+
+
+def _populate_workspace(c: dict[str, TestClient], name: str, uid: str) -> dict[str, Any]:
+    """The user's own workspace: Dave an editor, Carol a viewer in Alice's, and
+    on its board ``uid`` with a teammate, a to-do and a note, all saying ``name``."""
+    me = c[name]
+    wid = _ok(me.post("/api/workspaces", headers=CSRF, json={"name": f"{name}'s team"}), 201)["id"]
+    for who, role in [("dave", "editor"), *([("carol", "viewer")] if name == "alice" else [])]:
+        token = _ok(me.post(f"/api/workspaces/{wid}/invites", headers=CSRF, json={"role": role}), 201)["token"]
+        _ok(c[who].post(f"/api/invites/{token}/accept", headers=CSRF))
+    ws = {"workspace_id": str(wid)}
+    _ok(me.post("/api/tracked", headers=CSRF, params=ws, json={"uid": uid}), 201)
+    _ok(me.post(f"/api/tracked/{uid}/team", headers=CSRF, params=ws, json={"name": f"{name}-ws-mate"}))
+    _ok(me.post(f"/api/tracked/{uid}/notes", headers=CSRF, params=ws, json={"text": f"{name} ws note"}))
+    todo = _ok(me.post(f"/api/tracked/{uid}/todos", headers=CSRF, params=ws,
+                       json={"text": f"{name} ws todo", "due_at": (NOW + timedelta(days=3)).isoformat()}), 201)
+    invite = _ok(me.post(f"/api/workspaces/{wid}/invites", headers=CSRF, json={"role": "viewer", "max_uses": None}),
+                 201)
+    # Phase 9 together: Dave's note on the board, and a hackathon in the workspace's trash
+    dave = _ok(c["dave"].post(f"/api/tracked/{uid}/notes", headers=CSRF, params=ws, json={"text": "dave ws note"}))
+    trashed = f"{uid}-old"
+    _ok(me.post("/api/tracked", headers=CSRF, params=ws, json={"uid": trashed}), 201)
+    _ok(me.delete(f"/api/tracked/{trashed}", headers=CSRF, params=ws), 204)
+    return {"workspace": wid, "ws_member": "github:1004", "ws_invite": invite["invite"]["id"],
+            "ws_token": invite["token"], "ws_todo": todo["checklist"][0]["id"], "ws_mate": f"{name}-ws-mate",
+            "ws_note": next(n["id"] for n in dave["note_entries"] if n["author_id"] == "github:1004"),
+            "ws_trashed": trashed}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _workspaces_on():
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("LOGR_WORKSPACES", "on")
+        yield
 
 
 @dataclass(frozen=True)
@@ -311,9 +518,10 @@ def template(tmp_path_factory) -> Template:
     db = root / "template.db"
     s = Store(db)
     s.upsert_many([_hackathon("a", "Hack A"), _hackathon("b", "Hack B"), _hackathon("shared", "Shared Hack"),
-                   _hackathon("open", "Open Hack")])
+                   _hackathon("open", "Open Hack"), _hackathon("a-old", "Old A"), _hackathon("b-old", "Old B")])
     tokens = {}
-    for user_id, login in [("github:1001", "alice"), ("github:1002", "bob"), ("github:42", "root")]:
+    for user_id, login in [("github:1001", "alice"), ("github:1002", "bob"), ("github:42", "root"),
+                           ("github:1003", "carol"), ("github:1004", "dave")]:
         s.db.execute("INSERT INTO users (id, provider, login, name, created_at) VALUES (?, 'github', ?, ?, ?)",
                      (user_id, login, login.title(), NOW.isoformat()))
         s.db.commit()
@@ -327,7 +535,7 @@ def template(tmp_path_factory) -> Template:
     community = _ok(clients["root"].post(f"/api/admin/suggestions/{mine['id']}/approve", headers=CSRF))["uid"]
     owners = {}
     for n, (login, uid) in enumerate([("alice", "devpost:a"), ("bob", "devpost:b")]):
-        ids = _populate(clients[login], login, uid, n)
+        ids = _populate(clients[login], login, uid, n) | _populate_workspace(clients, login, uid)
         owners[login] = Owner(user_id=f"github:{1001 + n}", name=login, uid=uid, mate=f"{login}-mate",
                               shared_mate=f"{login}-shared-mate", search=f"{login}-search",
                               invite_id=invite["invite"]["id"], community_uid=community, **ids)
@@ -345,6 +553,8 @@ class World:
     admin: TestClient
     anon: TestClient  # signed out
     posted: list[str]  # URLs the notification channels POSTed to (none leave the machine)
+    carol: TestClient  # a viewer in Alice's workspace
+    dave: TestClient  # an editor in both workspaces
 
     def state_of(self, user_id: str) -> dict[str, Any]:
         """Everything Logr keeps for one user, as it is in the database now."""
@@ -357,9 +567,25 @@ class World:
             out["feed"] = db.execute("SELECT token, created_at FROM feed_tokens WHERE user_id = ?",
                                      (user_id,)).fetchall()
             out["account"] = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchall()
+            out["workspaces"] = self._workspaces_of(db, user_id)
             return out
         finally:
             db.close()
+
+    @staticmethod
+    def _workspaces_of(db: sqlite3.Connection, user_id: str) -> dict[int, Any]:
+        """Phase 9.2: everything in each workspace the user is in (a workspace
+        that goes, or that they're taken out of, changes this too)."""
+        out: dict[int, Any] = {}
+        for (wid,) in db.execute("SELECT workspace_id FROM workspace_members WHERE user_id = ? ORDER BY 1",
+                                 (user_id,)).fetchall():
+            out[wid] = {t: db.execute(f"SELECT * FROM {t} WHERE workspace_id = ? ORDER BY rowid", (wid,)).fetchall()
+                        for t in ("workspace_members", "workspace_invites", "workspace_events")}
+            out[wid]["workspace"] = db.execute("SELECT * FROM workspaces WHERE id = ?", (wid,)).fetchall()
+            out[wid] |= {t: db.execute(f"SELECT * FROM {t} WHERE scope_id = ? ORDER BY rowid", (f"w:{wid}",)).fetchall()
+                         for t in ("tracked", "tracked_status_history", "tracked_team", "tracked_checklist",
+                                   "tracked_notes")}
+        return out
 
     def state(self) -> dict[str, Any]:
         db = sqlite3.connect(self.db)
@@ -392,7 +618,7 @@ def world(template: Template, tmp_path, monkeypatch) -> World:
         return TestClient(app, cookies=cookies, follow_redirects=False)
 
     return World(app, db, template.alice, template.bob, client("alice"), client("bob"), client("root"), client(None),
-                 posted)
+                 posted, client("carol"), client("dave"))
 
 
 def assert_nothing_of_alice(w: World, r: httpx.Response) -> None:
@@ -414,17 +640,21 @@ def test_every_route_is_classified(world):
 
 def test_signed_out_callers_get_401_on_per_user_and_admin_routes(world):
     before = world.state()
-    for key in of_kind(PER_USER, OWNED, KEYED, ADMIN):
+    for key in of_kind(PER_USER, OWNED, KEYED, ADMIN, WORKSPACE, WS_TOKEN):
         for call in ROUTES[key].calls(world.alice):
             r = send(world.anon, call)
             assert (r.status_code, r.json()) == (401, {"detail": "login required"}), (key, call)
     # public routes with a part that needs a user
     assert world.anon.get("/api/calendar", params={"from": FROM, "to": TO, "scope": "tracked"}).status_code == 401
     assert world.anon.get("/api/hackathons", params={"saved": world.alice.search}).status_code == 401
+    for key, route in IN_WORKSPACE.items():  # Phase 9.2: a workspace's board
+        for call in route.calls(world.alice):
+            r = send(world.anon, call)
+            assert (r.status_code, r.json()) == (401, {"detail": "login required"}), (key, call)
     assert world.state() == before
 
 
-@pytest.mark.parametrize("key", of_kind(OWNED), ids=" ".join)
+@pytest.mark.parametrize("key", of_kind(OWNED, WORKSPACE), ids=" ".join)
 def test_another_users_resource_is_not_found_and_stays_as_it_was(world, key):
     route = ROUTES[key]
     before = world.state_of(world.alice.user_id)
@@ -483,7 +713,8 @@ def test_nothing_bob_can_read_shows_alices_data(world):
     assert [s["id"] for s in world.b.get("/api/me/sessions").json()["sessions"]] == [bob.session_id]
     assert world.b.get("/api/feed").json()["url"].endswith(bob.feed_token)
     export = world.b.get("/api/me/export").json()
-    assert export["user_id"] == bob.user_id and {t["uid"] for t in export["tables"]["tracked"]} == {bob.uid, SHARED}
+    assert export["user_id"] == bob.user_id and {t["uid"] for t in export["tables"]["tracked"]} == {
+        bob.uid, SHARED, bob.trashed}  # what's in his trash is his data too (Phase 9.4)
     assert world.b.get("/api/hackathons", params={"saved": alice.search}).status_code == 404
     ics = world.b.get("/api/calendar.ics", params={"token": bob.feed_token}).text
     assert "Shared Hack" in ics and "Hack A" not in ics
@@ -515,7 +746,29 @@ def test_reveals_bug_a_disabled_accounts_calendar_feed_kept_working(world):
     assert world.anon.get("/api/calendar.ics", params=url).status_code == 200  # same URL works again
 
 
-UNSAFE = [k for k in ROUTES if k[0] in ("POST", "PUT", "PATCH", "DELETE")]
+UNSAFE = [k for k in ROUTES if k[0] in ("POST", "PUT", "PATCH", "DELETE") and ROUTES[k].kind != ONE_CLICK]
+
+
+def test_one_click_unsubscribe_needs_its_token_not_a_session_or_the_header(world):
+    """The one route a POST may reach without ``X-Requested-With``: it reads no
+    cookie, and only the token (made and signed by the server) says whose
+    email stops. Nothing else changes, for anyone."""
+    from logr.api.deps import CSRF_EXEMPT
+    assert CSRF_EXEMPT == {"/api/unsubscribe"}
+    before = world.state()
+    for bad in ("x", unsubscribe.make("t" * 40, world.alice.user_id, "digest"),
+                unsubscribe.make(ENV["LOGR_SESSION_SECRET"], world.alice.user_id, "digest")[:-3]):
+        r = send(world.anon, Call("POST", "/api/unsubscribe", params={"token": bad}), csrf=False)
+        assert r.status_code == 400 and "alice" not in r.text.lower()
+    assert world.state() == before
+    [call] = ROUTES[("POST", "/api/unsubscribe")].calls(world.alice)
+    r = send(world.b, call, csrf=False)  # whoever sends it: the token says it's Alice's digests
+    assert r.status_code == 200 and r.json() == {"kind": "digest", "done": True}
+    after = world.state()
+    assert after["bob"] == before["bob"] and after["admin"] == before["admin"]
+    prefs = {r["key"]: r["value"] for r in after["alice"]["tables"]["preferences"]}
+    assert prefs["notify_routes"] == "digest=telegram,discord,ntfy,webhook"
+    assert send(world.anon, call, csrf=False).status_code == 200  # twice is harmless
 
 
 @pytest.mark.parametrize("key", UNSAFE, ids=" ".join)
@@ -530,3 +783,138 @@ def test_unsafe_methods_without_the_csrf_header_are_refused(world, key):
     assert world.state() == before
     for call in route.calls(world.alice):
         assert send(caller, call).status_code == route.ok, call
+
+
+# --- Phase 9.2: every workspace endpoint ------------------------------------------------------
+
+NO_WORKSPACE = {"detail": "no such workspace"}
+WS_ROUTES = [*((k, ROUTES[k]) for k in of_kind(WORKSPACE)), *IN_WORKSPACE.items()]
+WS_IDS = [f"{'?ws ' if k in IN_WORKSPACE and r is IN_WORKSPACE[k] else ''}{' '.join(k)}" for k, r in WS_ROUTES]
+RANK = {VIEWER: 0, EDITOR: 1, OWNER: 2}
+
+
+def test_every_tracking_route_takes_a_workspace(world):
+    tracking = {k for k in app_routes(world.app) if k[1].startswith("/api/tracked")}
+    tracking |= {("GET", "/api/hackathons"), ("GET", "/api/hackathons/{uid}"), ("GET", "/api/calendar"),
+                 ("GET", "/api/stats"), ("GET", "/api/portfolio")}  # Phase 9.5: a board's record
+    missing = sorted(tracking - IN_WORKSPACE.keys())
+    assert not missing, f"say how these routes behave on a workspace's board (add them to IN_WORKSPACE): {missing}"
+    assert all(r.need in RANK for _, r in WS_ROUTES)
+
+
+def _body(r: httpx.Response) -> Any:
+    """The JSON answer, or the text of another kind (the Markdown portfolio)."""
+    if not r.content:
+        return None
+    return r.json() if r.headers.get("content-type", "").startswith("application/json") else r.text
+
+
+def _made_up(o: Owner) -> Owner:
+    from dataclasses import replace
+    return replace(o, workspace=10**6)
+
+
+@pytest.mark.parametrize("key,route", WS_ROUTES, ids=WS_IDS)
+def test_a_non_member_gets_the_same_404_as_for_a_workspace_that_doesnt_exist(world, key, route):
+    before = world.state_of(world.alice.user_id)
+    for theirs, nobodys in zip(route.calls(world.alice), route.calls(_made_up(world.alice)), strict=True):
+        a, b = send(world.b, theirs), send(world.b, nobodys)
+        assert (a.status_code, a.json()) == (b.status_code, b.json()) == (404, NO_WORKSPACE), (theirs, a.text, b.text)
+        assert a.headers.get("content-length") == b.headers.get("content-length")
+        if theirs.json is not None:  # decided before the body is read: a malformed one changes nothing
+            bad = send(world.b, Call(theirs.method, theirs.path, {"unexpected": ["x"]}, theirs.params))
+            assert (bad.status_code, bad.json()) == (404, NO_WORKSPACE), (theirs, bad.text)
+    assert world.state_of(world.alice.user_id) == before
+
+
+@pytest.mark.parametrize("key,route", WS_ROUTES, ids=WS_IDS)
+@pytest.mark.parametrize("who,role", [("carol", VIEWER), ("dave", EDITOR)])
+def test_a_member_needs_the_role_the_route_needs(world, key, route, who, role):
+    caller = getattr(world, who)
+    before = world.state_of(world.alice.user_id)
+    changed = False
+    for call in route.calls(world.alice):
+        allowed = RANK[role] >= RANK[call.need or route.need or OWNER]
+        changed = changed or allowed
+        r = send(caller, call)
+        if allowed:  # through the check: whatever the action itself answers, never 401/403 or "no such workspace"
+            assert r.status_code not in (401, 403) and (r.status_code, _body(r)) != (
+                404, NO_WORKSPACE), (who, call, r.status_code, r.text)
+        else:
+            assert r.status_code == 403 and role in r.json()["detail"], (who, call, r.status_code, r.text)
+            if call.json is not None:  # refused before the body is read
+                bad = send(caller, Call(call.method, call.path, {"unexpected": ["x"]}, call.params))
+                assert bad.status_code == 403, (who, call, bad.status_code, bad.text)
+    if not changed:
+        assert world.state_of(world.alice.user_id) == before
+
+
+@pytest.mark.parametrize("key,route", WS_ROUTES, ids=WS_IDS)
+def test_a_removed_member_loses_access_at_once(world, key, route):
+    alice = world.alice
+    assert send(world.carol, Call("GET", "/api/tracked", params=_ws(alice))).status_code == 200
+    r = send(world.a, Call("DELETE", f"/api/workspaces/{alice.workspace}/members/github:1003"))
+    assert r.status_code == 204
+    before = world.state_of(alice.user_id)
+    for call in route.calls(alice):
+        r = send(world.carol, call)  # the same session, right after
+        assert (r.status_code, r.json()) == (404, NO_WORKSPACE), (call, r.text)
+    assert world.state_of(alice.user_id) == before
+
+
+@pytest.mark.parametrize("key,route", WS_ROUTES, ids=WS_IDS)
+def test_with_workspaces_off_every_workspace_route_is_404(world, key, route, monkeypatch):
+    before = world.state_of(world.alice.user_id)
+    monkeypatch.setenv("LOGR_WORKSPACES", "off")
+    for call in route.calls(world.alice):  # even its owner
+        r = send(world.a, call)
+        assert (r.status_code, r.json()) == (404, NO_WORKSPACE), (call, r.text)
+    monkeypatch.setenv("LOGR_WORKSPACES", "on")
+    assert world.state_of(world.alice.user_id) == before
+
+
+@pytest.mark.parametrize("key,route", WS_ROUTES, ids=WS_IDS)
+def test_the_owner_may_make_every_call(world, key, route):
+    for call in route.calls(world.alice):
+        r = send(world.a, call)
+        assert r.status_code == route.ok, (call, r.status_code, r.text)
+
+
+def test_an_invite_token_is_the_credential(world):
+    alice = world.alice
+    for call in ROUTES[("GET", "/api/invites/{token}")].calls(alice):
+        assert send(world.b, call).json()["workspace_name"] == "alice's team"
+    made_up = Call("POST", "/api/invites/not-a-real-token/accept")
+    assert send(world.b, made_up).status_code == 404
+    assert send(world.b, Call("GET", "/api/tracked", params=_ws(alice))).json() == NO_WORKSPACE
+    for call in ROUTES[("POST", "/api/invites/{token}/accept")].calls(alice):
+        assert send(world.b, call).json()["role"] == "viewer"
+    assert send(world.b, Call("GET", "/api/tracked", params=_ws(alice))).status_code == 200
+
+
+# --- Phase 9 together: a note on a workspace's board -----------------------------------------------
+
+
+def test_a_note_on_a_workspace_board_is_changed_by_its_author_or_an_owner(world):
+    """The role decides first (a viewer never writes); then, among editors,
+    only the note's author may change it, and an owner may change anyone's.
+    ``can_edit`` says the same to each caller."""
+    alice = world.alice
+    path = f"/api/tracked/{alice.uid}"
+    board = send(world.dave, Call("GET", "/api/tracked", params=_ws(alice))).json()
+    alices = next(n for n in board[0]["note_entries"] if n["author_id"] == alice.user_id)
+    daves = next(n for n in board[0]["note_entries"] if n["id"] == alice.ws_note)
+    assert (alices["can_edit"], daves["can_edit"]) == (False, True)  # as Dave sees them
+    r = send(world.dave, Call("PATCH", f"{path}/notes/{alices['id']}", {"text": "dave was here"}, _ws(alice)))
+    assert r.status_code == 403 and "author" in r.json()["detail"]
+    r = send(world.dave, Call("DELETE", f"{path}/notes/{alices['id']}", params=_ws(alice)))
+    assert r.status_code == 403
+    r = send(world.a, Call("PATCH", f"{path}/notes/{daves['id']}", {"text": "tidied by the owner"}, _ws(alice)))
+    assert r.status_code == 200 and any(n["text"] == "tidied by the owner" for n in r.json()["note_entries"])
+    # Dave, made a viewer, may no longer change even his own note, and is told so
+    assert send(world.a, Call("PATCH", f"/api/workspaces/{alice.workspace}/members/github:1004",
+                              {"role": "viewer"})).status_code == 200
+    board = send(world.dave, Call("GET", "/api/tracked", params=_ws(alice))).json()
+    assert not any(n["can_edit"] for n in board[0]["note_entries"])
+    r = send(world.dave, Call("DELETE", f"{path}/notes/{daves['id']}", params=_ws(alice)))
+    assert r.status_code == 403 and "viewer" in r.json()["detail"]

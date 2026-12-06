@@ -555,6 +555,27 @@ Status of Phase 8: built by four agents in parallel on the 8.1 contract, then me
 - A Stats page.
 - PWA: a manifest and a service worker for reading "My hackathons" offline.
 
+**Phase 9 contract** (built first; the four agents build on it and add no migration step):
+- **Migration step 7** holds all of Phase 9's schema.
+  - The tracking tables (`tracked`, `tracked_status_history`, `tracked_team`, `tracked_checklist`) are keyed by `scope_id` instead of `user_id`: `u:<user_id>` or `w:<workspace_id>`, the same form as `hackathons.owner`. Existing rows became `u:<their user_id>`; ids and order are kept.
+  - Notes are rows: `tracked_notes(id, scope_id, uid, author_id, text, created_at, edited_at)`. The old `tracked.notes` text was split into one row per `[YYYY-MM-DD HH:MM UTC]` entry (a note with line breaks stays one entry), and the column is gone. `Tracked.notes` still renders the same text, so the API is unchanged.
+  - New columns, all NULL until set: `tracked.demo_url, deck_url, submission_url, placement, prize_won, payout_status ('pending'|'paid'), results_at, archived_at, deleted_at`; `tracked_checklist.assignee_id`; `saved_searches.alert` (`off` by default, or `instant`, `daily`, `weekly`) and `alert_sent_at`.
+  - New tables: `workspaces`, `workspace_members` (role `owner`, `editor` or `viewer`), `workspace_invites` (only the token's hash; `max_uses` NULL means unlimited), `workspace_events`, and `tracked_mutes(user_id, scope_id, uid)`.
+- **`logr.scopes`**:
+  - `Scope.user(id)`, `Scope.workspace(id)` and `Scope.parse(key)`, with `.key` giving the `scope_id`.
+  - `Role` is ordered viewer < editor < owner.
+  - `scope_for(db, user_id, workspace_id, need)` is the one authorization check. `None` means the user's own board. For a workspace, a non-member (or workspaces turned off) gets `NotFound`, answered with 404; a member below `need` gets `Forbidden` (403).
+  - Also `members_of`, `workspaces_of`, `scopes_of` (own board first, then workspaces) and `recipients(scope)` (who hears about a scope).
+  - `workspaces_enabled()` reads `LOGR_WORKSPACES`. `logr serve` and `logr daemon` refuse a bad value.
+- **Tracker**: `Tracker(db, scope, *, actor_id=None, migrate=True)`. The actor defaults to a personal scope's user. A workspace tracker needs an actor to write notes, which record their author.
+- **Reminders and the calendar feed** go over `scopes_of(user)`. Every member collects a workspace's reminders; a hackathon on two of a user's boards gives one message and one set of events. Agent (a) adds mutes and quiet hours on top.
+- **Export** is format version 2 (notes as rows, the new columns). Import still reads version 1. Only the user's own board is exported.
+- **Account deletion**:
+  - removes memberships and mutes;
+  - sets the user's notes in workspaces to author `(deleted)` and unassigns their to-dos;
+  - deletes a workspace left with no members (`userdata.delete_workspace`);
+  - makes someone owner of a workspace left without one: the remaining member with the highest role who joined first.
+
 **Agents:**
 - (a) digests, controls and channels;
 - (b) workspaces: back end and authorization;
@@ -566,6 +587,56 @@ Status of Phase 8: built by four agents in parallel on the 8.1 contract, then me
 - The workspace checks in §4 pass.
 - The 30-day payout reminder fires.
 - Lighthouse reports the dashboard as installable.
+
+**Status of Phase 9:** built by a contract agent, then four agents in parallel, then a merge agent that wired the parts together; reviewed by two adversarial reviewers, whose findings a fixer agent fixed. Every test was seen failing before its fix and checked by reverting the fix (the agents' own reverts, and 21 more by the lead).
+- **9.0 contract:** migration step 7 holds all of Phase 9's schema; tracking rows belong to a scope (`u:<user>` or `w:<workspace>`); `scopes.scope_for` is the one authorization check (a non-member gets 404, never 403). The export format is version 2, and version 1 files still import.
+- **9.1 + 9.3 alerts and channels:**
+  - saved-search alerts off/instant/daily/weekly, sent as one digest per period (08:00 local time; weekly on Monday), none when nothing matches;
+  - quiet hours that never hold a reminder past its deadline, per-member mute, routing by kind;
+  - HTML email with one-click unsubscribe (RFC 8058);
+  - ntfy and webhooks through `logr.netguard`, an SSRF guard Phase 10 reuses.
+- **9.2 workspaces:** owner/editor/viewer roles, invites by link or email, "Move to workspace…", to-do assignees, an activity log, the switcher, `logr ws` and `--ws` on every tracking command.
+- **9.4 tracking depth:** statuses applied/waitlisted/accepted/rejected, submission links, outcome, archive, a 30-day trash with restore, editable notes and to-dos, payout and "results are out" alerts (each once), `logr portfolio`.
+- **9.5:** a Stats page and `logr stats`; an installable app whose service worker keeps each user's "My hackathons" for offline reading and deletes it on sign-out, on a change of user, or when the server refuses the board.
+- **Merging found:**
+  - muted hackathons still sent payout alerts;
+  - a removed member kept a board's offline copy;
+  - an empty cache left after sign-out made the browser test fail 1 run in 3;
+  - the offline loader ignored the switcher.
+- **The review found (proved, then fixed):**
+  - one member could wipe a workspace's tracking of a listing they had added by hand. Such a listing now belongs to the workspace once it tracks it, and deleting a listing never deletes another board's tracking;
+  - a slow server could hold a webhook request for hours: there is now a hard deadline over the whole request, including DNS and TLS;
+  - owner checks ran outside their transaction;
+  - a removed member could rejoin through an old link;
+  - queued alerts went out after a mute, untrack or removal;
+  - editors could delete a hackathon for good: that now needs the workspace's owner;
+  - invitation emails had no per-recipient cap;
+  - unsubscribe tokens leaked their kind by length;
+  - the calendar feed dropped a workspace's copy of a hackathon also tracked personally;
+  - the feed alarmed for other members' to-dos;
+  - new members got "moved" alerts from before they joined;
+  - "results are out" missed non-Devpost copies;
+  - editing a to-do re-sent its reminder;
+  - quiet hours ended early in a repeated DST hour;
+  - a workspace board went over its statement budget;
+  - the portfolio's Markdown let GitHub auto-link titles;
+  - a digest that couldn't be delivered still used up its period.
+- **Budgets:** a personal tracked list is 9 statements and a workspace board 10 (limit 10); stats are 7 (8 for a workspace).
+- **Not verified:**
+  - real SMTP, ntfy, Slack and DNS (all mocked);
+  - how mail clients render the HTML part or act on the unsubscribe headers;
+  - Lighthouse (not installed; `web/scripts/pwa-check.mjs` checks the installable criteria instead);
+  - mobile layout.
+- **Owner decisions:**
+  - digest time (08:00, Monday);
+  - private addresses are refused for ntfy and webhooks even with `LOGR_NOTIFY_ALLOW_HTTP`;
+  - a hand-added listing becomes the workspace's once it tracks it (the person who added it loses it from their own board if they leave);
+  - one owner per workspace;
+  - the activity log is never pruned;
+  - payout and results alerts still come for archived hackathons;
+  - results alerts rarely fire because Devpost is synced only for open and upcoming events;
+  - no dashboard editor yet for workspace-owned listings (API and CLI only);
+  - rate-limit counters stay in memory.
 
 ### Phase 10: Ingestion and recommendations
 

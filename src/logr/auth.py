@@ -241,7 +241,7 @@ def _resolve_user(request: Request) -> User | None:
     if not raw:
         return None
     with _connect(request.app.state.db_path) as db:
-        found = accounts.session_user(db, raw)
+        found = accounts.session_user(db, raw, migrate=False)  # ensure_users_table ran at startup
     if found is None:
         return None
     sid, row = found

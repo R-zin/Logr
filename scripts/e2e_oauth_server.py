@@ -7,6 +7,7 @@ The fake authorize page approves at once as the user named by the browser's
 `fake_who` cookie ("admin", an admin, or "ada"); the token and profile calls
 are answered in-process. Email goes to an in-memory outbox that
 /api/fake-smtp/last shows. Nothing leaves the machine."""
+import os
 import sys
 from urllib.parse import parse_qs
 
@@ -56,6 +57,7 @@ class FakeSMTP:
 
 notify.smtplib.SMTP = FakeSMTP  # type: ignore[misc]
 db, static, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+os.environ.setdefault("LOGR_WORKSPACES", "on")  # Phase 9.2: the two-user workspace steps
 cfg = AuthConfig.from_env({"LOGR_AUTH": "oauth", "LOGR_SESSION_SECRET": "x" * 40, "LOGR_GITHUB_CLIENT_ID": "id",
                            "LOGR_GITHUB_CLIENT_SECRET": "s", "LOGR_ADMINS": "github:42",
                            "LOGR_BASE_URL": f"http://127.0.0.1:{port}"})
@@ -78,7 +80,16 @@ def fake_smtp_last():
     em = OUTBOX[-1] if OUTBOX else None
     if em is None:
         return {"count": 0}
-    return {"count": len(OUTBOX), "to": em["To"], "subject": em["Subject"], "body": em.get_content()}
+    body = em.get_body(("plain",))  # Phase 9.3: emails are text + HTML
+    return {"count": len(OUTBOX), "to": em["To"], "subject": em["Subject"], "body": body.get_content() if body else ""}
+
+
+# --- Phase 9.3 (agent p9a): the token an email's unsubscribe link would carry ---
+@app.get("/api/fake-unsubscribe/token")
+def fake_unsubscribe_token(user: str, kind: str):
+    from logr import unsubscribe
+
+    return {"token": unsubscribe.make(cfg.session_secret or "", user, kind)}
 
 
 uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

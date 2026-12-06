@@ -14,6 +14,7 @@ import pytest
 from logr import manual, migrations, suggestions, userdata
 from logr.manual import ListingFields
 from logr.models import Hackathon, Source, owner_key
+from logr.scopes import Scope
 from logr.store import Store
 from logr.tracking import Status, Tracker
 
@@ -44,7 +45,7 @@ def alices_world(s: Store) -> dict:
     doesn't, a pending suggestion and an approved one (credited to her)."""
     mine = manual.add(s, ALICE, listing())
     other = manual.add(s, ALICE, listing("Second Hack"))
-    tr = Tracker(s.db, ALICE)
+    tr = Tracker(s.db, Scope.user(ALICE))
     tr.track(mine.uid, Status.REGISTERED)
     tr.add_todo(mine.uid, "deck")
     tr.track("devpost:pub")
@@ -86,7 +87,7 @@ def test_import_restores_listings_added_by_hand_under_the_importing_user(store, 
     mine = {h.title: h for h in dst.owned(owner_key("github:9"))}
     assert set(mine) == {"Garage Hack", "Second Hack"}
     assert mine["Garage Hack"].registration_closes_at == SOON + timedelta(days=1)
-    t = Tracker(dst.db, "github:9").get(mine["Garage Hack"].uid)
+    t = Tracker(dst.db, Scope.user("github:9")).get(mine["Garage Hack"].uid)
     assert t is not None and t.status is Status.REGISTERED and [c.text for c in t.checklist] == ["deck"]
     assert dst.get_for(mine["Garage Hack"].uid, "github:9") is not None
     assert w["mine"] == mine["Garage Hack"].uid  # a new database: the same uid is free
@@ -101,9 +102,9 @@ def test_import_into_the_same_database_never_takes_another_users_listing(store):
     assert store.get(w["mine"]).owner == owner_key(ALICE)  # still hers
     bobs = {h.title: h.uid for h in store.owned(owner_key(BOB))}
     assert set(bobs) == {"Garage Hack", "Second Hack"} and w["mine"] not in bobs.values()
-    tracked = {t.uid for t in Tracker(store.db, BOB).all()}
+    tracked = {t.uid for t in Tracker(store.db, Scope.user(BOB)).all()}
     assert tracked == {bobs["Garage Hack"], "devpost:pub"}  # his tracking names his own copy
-    assert [c.text for c in Tracker(store.db, BOB).get(bobs["Garage Hack"]).checklist] == ["deck"]
+    assert [c.text for c in Tracker(store.db, Scope.user(BOB)).get(bobs["Garage Hack"]).checklist] == ["deck"]
 
 
 @pytest.mark.parametrize("mutate,error", [
@@ -121,7 +122,7 @@ def test_bad_listings_in_an_import_are_refused_and_nothing_is_written(store, tmp
     with pytest.raises(userdata.BadExport, match=error):
         userdata.import_user(dst.db, data, "github:9")
     assert dst.db.execute("SELECT COUNT(*) FROM hackathons").fetchone()[0] == 0
-    assert Tracker(dst.db, "github:9").all() == []
+    assert Tracker(dst.db, Scope.user("github:9")).all() == []
 
 
 def test_an_import_cant_track_someone_elses_listing_added_by_hand(store):
@@ -131,7 +132,7 @@ def test_an_import_cant_track_someone_elses_listing_added_by_hand(store):
          "updated_at": "2026-01-01T00:00:00Z", "notes": "", "repo_url": None}]}}
     with pytest.raises(userdata.BadExport, match="added by hand"):
         userdata.import_user(store.db, forged, BOB)
-    assert Tracker(store.db, BOB).all() == []
+    assert Tracker(store.db, Scope.user(BOB)).all() == []
 
 
 def test_an_import_respects_the_limit(store, tmp_path, monkeypatch):
@@ -160,7 +161,7 @@ def test_replace_swaps_your_listings_added_by_hand_and_keeps_out_otherwise(store
 
 def test_deleting_an_account_deletes_its_listings_and_suggestions_and_credit(store):
     w = alices_world(store)
-    Tracker(store.db, BOB).track(w["community"])
+    Tracker(store.db, Scope.user(BOB)).track(w["community"])
     bob_own = manual.add(store, BOB, listing("Bob's Hack"))
     version = store.catalog_version()
     out = userdata.delete_user(store.db, ALICE)
@@ -174,7 +175,7 @@ def test_deleting_an_account_deletes_its_listings_and_suggestions_and_credit(sto
     assert community is not None and community.suggested_by is None  # the listing stays, uncredited
     assert store.catalog_version() > version, "the public listings cache must drop her login"
     assert "alice" not in store.db.execute("SELECT data FROM hackathons WHERE uid=?", (w["community"],)).fetchone()[0]
-    assert store.get(bob_own.uid) is not None and Tracker(store.db, BOB).get(w["community"]) is not None
+    assert store.get(bob_own.uid) is not None and Tracker(store.db, Scope.user(BOB)).get(w["community"]) is not None
 
 
 def test_deleting_an_admin_keeps_their_decisions_without_their_id(store):

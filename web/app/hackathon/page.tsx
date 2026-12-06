@@ -33,6 +33,36 @@ import {
 import { useNow, useSession } from "@/lib/session";
 import { formatDate, formatShort, parse, relative, urgency } from "@/lib/time";
 
+/** Phase 9.4: untracking moves it to the trash; undo right here. */
+function TrashedNotice({ uid, onRestored }: { uid: string; onRestored: (t: TrackedOut) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <p role="status" className="mb-4 flex flex-wrap items-center gap-2 rounded-lg bg-sunken px-3 py-2 text-sm">
+      Moved to the trash, with its notes, team and to-dos.
+      <button
+        type="button"
+        className="btn-secondary btn-sm"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setErr(null);
+          try {
+            onRestored(await api.restore(uid));
+          } catch (e) {
+            setErr(e instanceof ApiError ? e.detail : "Couldn't restore it");
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Undo
+      </button>
+      {err && <span className="text-xs text-warm">{err}</span>}
+    </p>
+  );
+}
+
 const KEY_DATES: Array<[keyof HackathonDetail, string]> = [
   ["registration_opens_at", "Registration opens"],
   ["registration_closes_at", "Registration closes"],
@@ -184,6 +214,7 @@ function Detail() {
   const now = useNow();
   const [h, setH] = useState<HackathonDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [trashed, setTrashed] = useState(false); // untracked just now: offer to undo (Phase 9.4)
 
   const load = useCallback(async () => {
     if (!uid) return;
@@ -352,9 +383,28 @@ function Detail() {
 
         <aside className="min-w-0 lg:sticky lg:top-20">
           {h.tracking ? (
-            <TrackingPanel key={h.tracking.uid} t={h.tracking} tz={tz} now={now} onChange={setTracking} onUntracked={() => setTracking(null)} />
+            <TrackingPanel
+              key={h.tracking.uid}
+              t={h.tracking}
+              tz={tz}
+              now={now}
+              onChange={setTracking}
+              onUntracked={() => {
+                setTracking(null);
+                setTrashed(true);
+              }}
+            />
           ) : (
             <div className="card px-5 py-6">
+              {trashed && (
+                <TrashedNotice
+                  uid={h.uid}
+                  onRestored={(t) => {
+                    setTrashed(false);
+                    setTracking(t);
+                  }}
+                />
+              )}
               <h2 className="text-sm font-semibold">Track this hackathon</h2>
               <p className="mt-1 text-sm text-muted">
                 Keep your status, team, notes and a checklist in one place. Deadlines adapt to where you are in the pipeline.

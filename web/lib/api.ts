@@ -16,12 +16,16 @@ export type Source =
 export type Mode = "online" | "offline" | "hybrid" | "unknown";
 export type Status =
   | "interested"
+  | "applied"
+  | "waitlisted"
+  | "accepted"
   | "registered"
   | "team_formed"
   | "submitted"
   | "shortlisted"
   | "won"
   | "lost"
+  | "rejected"
   | "withdrawn";
 export type RoundKind = "registration" | "submission" | "judging" | "results" | "event" | "other";
 export type EventKind = "deadline" | "round_end" | "start" | "end" | "todo";
@@ -31,8 +35,18 @@ export type Provider = "local" | "github" | "google";
 
 export const SOURCES: Source[] = ["devpost", "devfolio", "unstop", "hack2skill", "luma"];
 export const MODES: Mode[] = ["online", "offline", "hybrid"];
-export const PIPELINE: Status[] = ["interested", "registered", "team_formed", "submitted", "shortlisted"];
-export const TERMINAL: Status[] = ["won", "lost", "withdrawn"];
+export const PIPELINE: Status[] = [
+  "interested",
+  "applied",
+  "waitlisted",
+  "accepted",
+  "registered",
+  "team_formed",
+  "submitted",
+  "shortlisted",
+];
+/** Outcomes: nothing left to act on (Phase 9.4 adds rejected). */
+export const TERMINAL: Status[] = ["won", "lost", "rejected", "withdrawn"];
 export const STATUSES: Status[] = [...PIPELINE, ...TERMINAL];
 
 export interface User {
@@ -213,6 +227,8 @@ export interface ChecklistItem {
   text: string;
   done: boolean;
   due_at: string | null;
+  /** Phase 9.2: the member it's for, on a workspace's board. */
+  assignee_id?: string | null;
 }
 
 export interface StatusChange {
@@ -234,6 +250,67 @@ export interface TrackedOut {
   next_action: Deadline | null;
   history: StatusChange[];
   hackathon: ListingOut | null;
+  // Phase 9.4: submission links, the outcome, housekeeping
+  demo_url?: string | null;
+  deck_url?: string | null;
+  submission_url?: string | null;
+  placement?: string | null;
+  prize_won?: string | null;
+  payout_status?: PayoutStatus | null;
+  results_at?: string | null;
+  /** Put away: out of the active list, reminders and the calendar feed. */
+  archived_at?: string | null;
+  /** In the trash since (untracked); it can be restored for the trash period. */
+  deleted_at?: string | null;
+  /** The notes one by one (`notes` is the same as one text), with who wrote each. */
+  note_entries?: NoteOut[];
+  /** Phase 9.2: the workspace whose board this is (null: your own). */
+  workspace_id?: number | null;
+}
+
+// --- Phase 9.4: tracking depth; 9.5: portfolio --------------------------------
+
+export type PayoutStatus = "pending" | "paid";
+
+export interface NoteOut {
+  id: number;
+  text: string;
+  created_at: string;
+  edited_at: string | null;
+  author_id: string;
+  /** In a workspace only the note's author or an owner may edit or delete it. */
+  can_edit: boolean;
+}
+
+/** What PATCH /tracked/{uid} takes besides status and repo_url (null clears a field). */
+export interface TrackedDepthPatch {
+  demo_url?: string | null;
+  deck_url?: string | null;
+  submission_url?: string | null;
+  placement?: string | null;
+  prize_won?: string | null;
+  payout_status?: PayoutStatus | null;
+  results_at?: string | null;
+  archived?: boolean;
+}
+
+export interface PortfolioItem {
+  uid: string;
+  title: string;
+  url: string | null;
+  organizer: string | null;
+  source: string;
+  /** When it ended (or the results date); null if unknown. */
+  date: string | null;
+  status: Status;
+  placement: string | null;
+  prize_won: string | null;
+  payout_status: PayoutStatus | null;
+  results_at: string | null;
+  /** repo, demo, deck, submission → URL */
+  links: Record<string, string>;
+  team: string[];
+  archived: boolean;
 }
 
 export interface HackathonDetail extends ListingOut {
@@ -273,11 +350,16 @@ export interface SyncStatus {
   running: boolean;
 }
 
+/** Phase 9.1: new matches sent as a digest after each sync, daily, weekly, or not at all. */
+export type AlertLevel = "off" | "instant" | "daily" | "weekly";
+export const ALERT_LEVELS: AlertLevel[] = ["off", "instant", "daily", "weekly"];
+
 export interface SavedSearch {
   name: string;
   filter: FilterDict;
   description: string;
   is_default: boolean;
+  alert: AlertLevel;
 }
 
 export type PrefKey =
@@ -293,20 +375,34 @@ export type PrefKey =
   | "profile_country"
   | "profile_age"
   | "skills"
-  | "discover_seen_at";
+  | "discover_seen_at"
+  // Phase 9.3: controls and two more channels
+  | "quiet_hours"
+  | "notify_routes"
+  | "notify_ntfy"
+  | "notify_webhook"
+  | "notify_webhook_format"
+  // Phase 9.2: "no" leaves your workspaces out of your calendar feed
+  | "feed_workspaces";
 /** GET /api/prefs. Secret keys (the Discord webhook) come back masked. */
 export type Prefs = Record<string, { value: string | null; description: string }>;
 
 // --- notifications and calendar feed (Phase 5) ----------------------------
 
-export type Channel = "email" | "telegram" | "discord";
-export const CHANNELS: Channel[] = ["email", "telegram", "discord"];
+export type Channel = "email" | "telegram" | "discord" | "ntfy" | "webhook";
+export const CHANNELS: Channel[] = ["email", "telegram", "discord", "ntfy", "webhook"];
 /** The pref that holds each channel's destination. */
 export const CHANNEL_PREF: Record<Channel, PrefKey> = {
   email: "notify_email",
   telegram: "notify_telegram_chat",
   discord: "notify_discord_webhook",
+  ntfy: "notify_ntfy",
+  webhook: "notify_webhook",
 };
+
+/** Phase 9.3: the kinds of message that can be routed to chosen channels. */
+export type RouteKind = "reminder" | "moved" | "digest" | "account";
+export const ROUTE_KINDS: RouteKind[] = ["reminder", "moved", "digest", "account"];
 
 export interface ChannelStatus {
   /** The user has set a destination. */
@@ -333,6 +429,18 @@ export interface NotifyStatus {
   channels: Record<Channel, ChannelStatus>;
   remind_offsets: string | null;
   last_pass_at: string | null;
+  /** Phase 9.3: "22:00-07:00" in the user's timezone, or null. */
+  quiet_hours?: string | null;
+  /** Phase 9.3: the channels each kind goes to (every channel unless the user chose). */
+  routes?: Partial<Record<RouteKind, Channel[]>>;
+  webhook_format?: "json" | "slack";
+}
+
+/** Phase 9.3: a hackathon muted on one board, for the caller only. */
+export interface MuteStatus {
+  uid: string;
+  workspace_id: number | null;
+  muted: boolean;
 }
 
 /** POST /api/notify/test: {channel: "ok" | error message}. */
@@ -449,9 +557,10 @@ export async function request<T>(method: string, path: string, opts: { query?: Q
   const headers: Record<string, string> = { Accept: "application/json" };
   if (method !== "GET" && method !== "HEAD") headers["X-Requested-With"] = "logr";
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const query = await withWorkspace(method, path, opts.query); // Phase 9.2: the board picked
   let res: Response;
   try {
-    res = await fetch(`/api${path}${buildQuery(opts.query)}`, {
+    res = await fetch(`/api${path}${buildQuery(query)}`, {
       method,
       headers,
       credentials: "same-origin",
@@ -509,15 +618,33 @@ export const api = {
   untrack: (uid: string) => request<void>("DELETE", `/tracked/${enc(uid)}`),
   addNote: (uid: string, text: string) => request<TrackedOut>("POST", `/tracked/${enc(uid)}/notes`, { body: { text } }),
   addTeammate: (uid: string, name: string) => request<TrackedOut>("POST", `/tracked/${enc(uid)}/team`, { body: { name } }),
-  removeTeammate: (uid: string, name: string) => request<TrackedOut>("DELETE", `/tracked/${enc(uid)}/team/${enc(name)}`),
+  // the name as a query parameter: any name works, "AC/DC" too (Phase 9.4)
+  removeTeammate: (uid: string, name: string) => request<TrackedOut>("DELETE", `/tracked/${enc(uid)}/team`, { query: { name } }),
   addTodo: (uid: string, text: string, due_at?: string | null) =>
     request<TrackedOut>("POST", `/tracked/${enc(uid)}/todos`, { body: due_at ? { text, due_at } : { text } }),
   setTodoDone: (uid: string, id: number, done: boolean) =>
     request<TrackedOut>("PATCH", `/tracked/${enc(uid)}/todos/${id}`, { body: { done } }),
   deleteTodo: (uid: string, id: number) => request<TrackedOut>("DELETE", `/tracked/${enc(uid)}/todos/${id}`),
+  // Phase 9.4: archive, the trash, links and outcome, editing notes and to-dos
+  trackedArchived: () => request<TrackedOut[]>("GET", "/tracked", { query: { archived: "true" } }),
+  trash: () => request<TrackedOut[]>("GET", "/tracked", { query: { trash: "true" } }),
+  restore: (uid: string) => request<TrackedOut>("POST", `/tracked/${enc(uid)}/restore`),
+  deleteForever: (uid: string) => request<void>("DELETE", `/tracked/${enc(uid)}`, { query: { forever: "true" } }),
+  archiveFinished: () => request<{ archived: string[] }>("POST", "/tracked/archive-finished"),
+  updateDepth: (uid: string, body: TrackedDepthPatch) => request<TrackedOut>("PATCH", `/tracked/${enc(uid)}`, { body }),
+  editNote: (uid: string, id: number, text: string) =>
+    request<TrackedOut>("PATCH", `/tracked/${enc(uid)}/notes/${id}`, { body: { text } }),
+  deleteNote: (uid: string, id: number) => request<TrackedOut>("DELETE", `/tracked/${enc(uid)}/notes/${id}`),
+  editTodo: (uid: string, id: number, body: { text?: string; due_at?: string | null }) =>
+    request<TrackedOut>("PATCH", `/tracked/${enc(uid)}/todos/${id}`, { body }),
+  // Phase 9.5: finished hackathons with outcome, links and team
+  portfolio: () => request<{ items: PortfolioItem[] }>("GET", "/portfolio"),
 
   searches: () => request<SavedSearch[]>("GET", "/searches"),
-  saveSearch: (name: string, filter: FilterDict) => request<SavedSearch>("PUT", `/searches/${enc(name)}`, { body: { filter } }),
+  saveSearch: (name: string, filter: FilterDict, alert?: AlertLevel) =>
+    request<SavedSearch>("PUT", `/searches/${enc(name)}`, { body: alert ? { filter, alert } : { filter } }),
+  setSearchAlert: (name: string, alert: AlertLevel) =>
+    request<SavedSearch>("PUT", `/searches/${enc(name)}/alert`, { body: { alert } }),
   deleteSearch: (name: string) => request<void>("DELETE", `/searches/${enc(name)}`),
 
   prefs: () => request<Prefs>("GET", "/prefs"),
@@ -529,6 +656,12 @@ export const api = {
   resendConfirmation: () => request<{ detail: string }>("POST", "/notify/email/resend"),
   /** The token from a confirmation email; works without a session. */
   confirmEmail: (token: string) => request<{ address: string }>("POST", "/email/confirm", { body: { token } }),
+  // Phase 9.3: mutes (per board, for the caller only) and one-click unsubscribe (no session)
+  muted: (uid: string, workspaceId?: number | null) =>
+    request<MuteStatus>("GET", `/tracked/${enc(uid)}/mute`, { query: { workspace_id: workspaceId ?? undefined } }),
+  setMuted: (uid: string, muted: boolean, workspaceId?: number | null) =>
+    request<MuteStatus>(muted ? "PUT" : "DELETE", `/tracked/${enc(uid)}/mute`, { query: { workspace_id: workspaceId ?? undefined } }),
+  unsubscribe: (token: string) => request<{ kind: RouteKind; done: boolean }>("POST", "/unsubscribe", { query: { token } }),
   /** Creates the feed token on first call, so only call it when the user asks. */
   feed: () => request<Feed>("GET", "/feed"),
   rotateFeed: () => request<Feed>("POST", "/feed/rotate"),
@@ -612,3 +745,246 @@ export const contributions = {
   reject: (id: number, reason: string) => request<AdminSuggestion>("POST", `/admin/suggestions/${id}/reject`, { body: { reason } }),
   takeDown: (uid: string, reason: string) => request<void>("POST", `/admin/hackathons/${enc(uid)}/take-down`, { body: { reason } }),
 };
+
+// --- stats (Phase 9.5) ---------------------------------------------------------
+
+export interface StatsMonth {
+  /** "YYYY-MM" in the timezone the stats were counted in */
+  month: string;
+  entered: number;
+  submitted: number;
+  finished: number;
+}
+
+export interface StatsPlacement {
+  uid: string;
+  /** null when the listing is gone, or isn't one you may see */
+  title: string | null;
+  status: string;
+  placement: string | null;
+  prize_won: string | null;
+  payout_status: "pending" | "paid" | null;
+  results_at: string | null;
+}
+
+export interface StatsOut {
+  scope: "user" | "workspace";
+  workspace_id: number | null;
+  tz: string;
+  total: number;
+  /** Every status in pipeline order (zeros too), then any other stored. */
+  by_status: { status: string; count: number }[];
+  entered: number;
+  submitted: number;
+  finished: number;
+  /** submitted / entered; null when nothing was entered */
+  submission_rate: number | null;
+  wins: number;
+  /** oldest first, ending with this month */
+  months: StatsMonth[];
+  /** wins and recorded outcomes, latest results first */
+  placements: StatsPlacement[];
+  prizes: {
+    totals: { currency: string; amount: number }[];
+    approx_usd: number | null;
+    unparsed: number;
+    pending: number;
+    paid: number;
+  };
+  sources: { name: string; count: number }[];
+  themes: { name: string; count: number }[];
+}
+
+export const stats = {
+  /** The board picked in the switcher unless `workspace_id` says which. */
+  get: (q: { workspace_id?: number | null; months?: number; tz?: string }) =>
+    request<StatsOut>("GET", "/stats", { query: q }),
+};
+// --- shared workspaces (Phase 9.2) --------------------------------------------
+
+/** Session storage key of the board the dashboard shows (a workspace id). */
+export const WORKSPACE_KEY = "logr_ws";
+
+/** The workspace picked in the switcher, or null for your own board. */
+export function currentWorkspaceId(): number | null {
+  try {
+    const v = Number(sessionStorage.getItem(WORKSPACE_KEY));
+    return Number.isInteger(v) && v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCurrentWorkspaceId(id: number | null) {
+  try {
+    if (id) sessionStorage.setItem(WORKSPACE_KEY, String(id));
+    else sessionStorage.removeItem(WORKSPACE_KEY);
+  } catch {
+    /* private mode: the choice lasts this page */
+  }
+  checked = Promise.resolve(id); // picked from your own list (or a join): no need to ask again
+}
+
+let checked: Promise<number | null> | null = null;
+
+/** The stored board, checked once per page load against your workspaces, so a
+ * page never asks for the board of a workspace you've left or were removed
+ * from (it shows your own instead). Once checked, a later refusal is the
+ * server's 404, as it should be. */
+function checkedWorkspace(): Promise<number | null> {
+  const id = currentWorkspaceId();
+  if (!id) return Promise.resolve(null);
+  checked ??= fetch("/api/workspaces", { headers: { Accept: "application/json" }, credentials: "same-origin" })
+    .then((r) => (r.ok ? (r.json() as Promise<Workspaces>) : null))
+    .then((j) => {
+      if (j?.workspaces.some((w) => w.id === id)) return id;
+      setCurrentWorkspaceId(null);
+      return null;
+    })
+    .catch(() => id); // unreachable server: the request itself says so
+  return checked;
+}
+
+/** Reads that show the picked board: listings (what it tracks), the calendar,
+ * and Phase 9.5's stats and portfolio. */
+const BOARD_READS = ["/hackathons", "/calendar", "/stats", "/portfolio"];
+
+/** Tracking requests, and reading listings, the calendar, stats and the
+ * portfolio, go to the picked workspace's board (`?workspace_id=`); everything
+ * else is per user. A query that names `workspace_id` itself (even as
+ * undefined: your own board) keeps it. Exported for the offline copy
+ * (lib/offline.ts), which must ask for the same board. */
+export async function withWorkspace(method: string, path: string, query?: Query): Promise<Query | undefined> {
+  if (query && "workspace_id" in query) return query;
+  const read = method === "GET" && BOARD_READS.some((p) => path === p || path.startsWith(p + "/"));
+  if (!read && !path.startsWith("/tracked")) return query;
+  const id = await checkedWorkspace();
+  return id ? { ...query, workspace_id: id } : query;
+}
+
+export type WorkspaceRole = "owner" | "editor" | "viewer";
+export type MemberRole = "editor" | "viewer";
+
+/** A note with who wrote it (Phase 9.2's name for Phase 9.4's `NoteOut`). */
+export type NoteEntry = NoteOut;
+
+export interface Workspace {
+  id: number;
+  name: string;
+  /** Yours */
+  role: WorkspaceRole;
+  members: number;
+  created_at: string;
+}
+
+export interface Workspaces {
+  /** false: this server has workspaces off */
+  enabled: boolean;
+  workspaces: Workspace[];
+}
+
+/** A member's public profile: never an email address. */
+export interface Member {
+  user_id: string;
+  role: WorkspaceRole;
+  joined_at: string;
+  /** A GitHub user name; null for Google accounts. */
+  login: string | null;
+  name: string | null;
+  avatar_url: string | null;
+}
+
+export type WsInviteStatus = "open" | "used" | "expired" | "revoked";
+
+export interface WsInvite {
+  id: number;
+  role: MemberRole;
+  created_by: string;
+  created_at: string;
+  expires_at: string | null;
+  /** null: anyone with the link */
+  max_uses: number | null;
+  uses: number;
+  /** The address an email invite went to, until it's used, revoked or expired. */
+  email: string | null;
+  status: WsInviteStatus;
+}
+
+export interface WsInviteCreated {
+  invite: WsInvite;
+  /** Shown once: the server keeps only its hash. */
+  token: string;
+  url: string;
+  emailed: boolean;
+}
+
+export interface InvitePreview {
+  workspace_id: number;
+  workspace_name: string;
+  role: MemberRole;
+  invited_by: string;
+  expires_at: string | null;
+  /** You're in it already. */
+  member: boolean;
+}
+
+export type WsEventKind =
+  | "tracked"
+  | "untracked"
+  | "status"
+  | "note"
+  | "todo_done"
+  | "joined"
+  | "left"
+  | "removed"
+  | "role"
+  | "owner"
+  | "moved_in"
+  // Phase 9.4's housekeeping on a workspace's board
+  | "restored"
+  | "deleted"
+  | "archived"
+  | "unarchived"
+  | string;
+
+export interface WsEvent {
+  id: number;
+  uid: string | null;
+  actor_id: string;
+  kind: WsEventKind;
+  detail: string | null;
+  at: string;
+}
+
+const wsPath = (id: number) => `/workspaces/${id}`;
+const noScope = { workspace_id: undefined };
+
+export const workspacesApi = {
+  list: () => request<Workspaces>("GET", "/workspaces"),
+  create: (name: string) => request<Workspace>("POST", "/workspaces", { body: { name } }),
+  get: (id: number) => request<Workspace>("GET", wsPath(id)),
+  rename: (id: number, name: string) => request<Workspace>("PATCH", wsPath(id), { body: { name } }),
+  remove: (id: number) => request<void>("DELETE", wsPath(id)),
+  members: (id: number) => request<{ members: Member[] }>("GET", `${wsPath(id)}/members`),
+  setRole: (id: number, userId: string, role: MemberRole) =>
+    request<Member>("PATCH", `${wsPath(id)}/members/${enc(userId)}`, { body: { role } }),
+  removeMember: (id: number, userId: string) => request<void>("DELETE", `${wsPath(id)}/members/${enc(userId)}`),
+  leave: (id: number) => request<void>("POST", `${wsPath(id)}/leave`),
+  transfer: (id: number, userId: string) => request<Workspace>("POST", `${wsPath(id)}/transfer`, { body: { user_id: userId } }),
+  invites: (id: number) => request<{ invites: WsInvite[] }>("GET", `${wsPath(id)}/invites`),
+  invite: (id: number, body: { role: MemberRole; max_uses: number | null; email?: string }) =>
+    request<WsInviteCreated>("POST", `${wsPath(id)}/invites`, { body }),
+  revokeInvite: (id: number, inviteId: number) => request<void>("DELETE", `${wsPath(id)}/invites/${inviteId}`),
+  /** From your own board onto the workspace's, with its notes, to-dos and history. */
+  move: (id: number, uid: string) => request<TrackedOut>("POST", `${wsPath(id)}/move`, { body: { uid } }),
+  events: (id: number, q: { uid?: string; limit?: number; before?: number } = {}) =>
+    request<{ events: WsEvent[] }>("GET", `${wsPath(id)}/events`, { query: q }),
+  preview: (token: string) => request<InvitePreview>("GET", `/invites/${enc(token)}`),
+  accept: (token: string) => request<Workspace>("POST", `/invites/${enc(token)}/accept`),
+  /** Assign a to-do on the current board (null: nobody). */
+  assign: (uid: string, itemId: number, assigneeId: string | null) =>
+    request<TrackedOut>("PUT", `/tracked/${enc(uid)}/todos/${itemId}/assignee`, { body: { assignee_id: assigneeId } }),
+  /** Your own board, whichever workspace is picked. */
+  myBoard: () => request<TrackedOut[]>("GET", "/tracked", { query: noScope }),
+};
+

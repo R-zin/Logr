@@ -24,6 +24,9 @@ same policy with no inline scripts allowed, so the dashboard won't start, and
 the log says once how to fix it: failing closed beats silently allowing inline
 script. A hash that isn't a plain ``sha256-<base64>`` is ignored, so an edited
 manifest can't add sources.
+
+The service worker at ``/sw.js`` (Phase 9.5) gets ``SW_CSP`` instead: a worker
+runs under its own script's policy, and it needs to fetch from this origin.
 """
 
 from __future__ import annotations
@@ -71,6 +74,11 @@ COMMON_HEADERS = {
 # base-uri and form-action don't fall back to default-src, so they're set too.
 API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 API_CACHE = "private, no-store"
+# The service worker (web/sw/sw.js, served as /sw.js; Phase 9.5) runs under the
+# policy of its own script's response, so API_CSP would stop it fetching at
+# all. It may fetch from this origin and nothing else, and runs nothing more.
+SW_PATH = "sw.js"
+SW_CSP = "default-src 'none'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 # Profile pictures in the navigation: GitHub's and Google's avatar hosts.
 AVATAR_HOSTS = ("https://avatars.githubusercontent.com", "https://lh3.googleusercontent.com")
 # FastAPI's interactive docs page loads Swagger UI from this CDN.
@@ -104,6 +112,9 @@ def dashboard_csp(page: PageHashes) -> str:
         " ".join(["style-src", *style]),
         " ".join(["img-src", "'self'", *AVATAR_HOSTS]),
         "connect-src 'self'",
+        # Phase 9.5: the installable app's service worker and manifest, from here only
+        "worker-src 'self'",
+        "manifest-src 'self'",
         "object-src 'none'",
         "frame-ancestors 'none'",
         "base-uri 'self'",
@@ -201,6 +212,9 @@ class DashboardFiles(StaticFiles):
     def _with_policy(self, response: Response, full_path: str | os.PathLike[str]) -> Response:
         if str(full_path).endswith(".html"):
             response.headers[CSP] = self.policy.for_file(full_path)
+        elif os.path.realpath(full_path) == os.path.join(self.policy.directory, SW_PATH):
+            response.headers[CSP] = SW_CSP
+            response.headers["Cache-Control"] = "no-cache"  # browsers see a new build's worker at once
         return response
 
     def file_response(self, full_path: Any, stat_result: os.stat_result, scope: Scope,

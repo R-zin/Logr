@@ -32,6 +32,7 @@ from pathlib import Path
 from logr import accounts
 from logr.dedupe import group
 from logr.models import Hackathon, Mode, Round, Source
+from logr.scopes import Scope
 from logr.searches import Filter, Preferences, SavedSearches
 from logr.store import Store
 from logr.tracking import Status, Tracker
@@ -136,7 +137,7 @@ def make_listings(rng: random.Random, now: datetime, count: int) -> tuple[list[H
 
 
 def track_for(rng: random.Random, store: Store, user_id: str, uids: list[str], k: int, now: datetime) -> None:
-    tr = Tracker(store.db, user_id)
+    tr = Tracker(store.db, Scope.user(user_id))
     for uid in rng.sample(uids, k):
         tr.track(uid, Status.INTERESTED)
         for _ in range(rng.randint(0, 2)):
