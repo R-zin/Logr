@@ -690,6 +690,49 @@ expect(/My hackathons/.test(await main(ada)), "her dashboard falls back to her o
   await boss.context().close();
 }
 
+// ===== Phase 10.1-10.2 (p10b): "From text or a link" on the Add page, with the server's fake extractor =====
+// Ada (her email is confirmed in 4b) pastes an announcement, sees each field with its confidence and quoted
+// words, corrects the name and saves; nothing existed before she did. The admin, with no confirmed email,
+// is refused; a LinkedIn link asks for the text.
+{
+  const p10 = await as("ada", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
+  await p10.goto(B + "/?no_prefs=1");
+  await signIn(p10);
+  const closes = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+  const announcement = `Pasted Hack 2027 is open! Register by ${closes} 18:00 IST at https://pasted.example.org/ - a thousand dollars in prizes.`;
+  await p10.goto(B + "/add/");
+  await p10.getByRole("heading", { name: "From text or a link" }).waitFor()
+    .then(() => ok("10.1: the Add page offers “From text or a link”"), () => fail("10.1: the Add page offers “From text or a link”"));
+  expect(/sent to this server's AI provider/.test(await main(p10)) && /LinkedIn posts: paste the text/.test(await main(p10)),
+    "10.1: it says the text goes to the AI provider, and that LinkedIn must be pasted");
+  const owned = async () => (await getJson(p10, "/api/hackathons?source=manual&include_closed=true&no_prefs=1")).items.filter((h) => h.title.startsWith("Pasted Hack"));
+  await p10.getByLabel("Paste the announcement").fill(announcement);
+  await p10.getByRole("button", { name: "Read it" }).click();
+  await p10.getByRole("heading", { name: "Check what Logr read" }).waitFor()
+    .then(() => ok("10.1: the draft is shown for review"), () => fail("10.1: the draft is shown for review"));
+  const review = await p10.getByTestId("draft-review").innerText();
+  expect(/Pasted Hack/.test(review) && /Sure/.test(review) && /Not sure: check it/.test(review) && /“Pasted Hack 2027”/.test(review),
+    "10.1: each field shows its confidence and the words it was read from");
+  expect((await owned()).length === 0, "10.1: nothing is saved before she confirms");
+  await p10.getByTestId("draft-review").getByLabel("Name", { exact: true }).fill("Pasted Hack 2027");
+  await p10.getByTestId("draft-review").getByRole("button", { name: "Save for me" }).click();
+  await p10.getByText("You added this hackathon").waitFor()
+    .then(() => ok("10.1: saved, and her hackathon's page opens"), () => fail("10.1: saved, and her hackathon's page opens"));
+  const saved = await owned();
+  expect(saved.length === 1 && saved[0].title === "Pasted Hack 2027" && saved[0].url === "https://pasted.example.org/",
+    "10.1: saved with her correction, as a hackathon only she sees");
+  const drafts = (await getJson(p10, "/api/ingest/drafts")).drafts;
+  expect(drafts.length === 1 && drafts[0].status === "saved" && drafts[0].saved_uid === saved[0].uid, "10.1: the draft is marked saved");
+  const linked = await wsFetch(p10, "POST", "/api/ingest", { url: "https://www.linkedin.com/posts/club_pasted-hack" });
+  expect(linked.status === 400 && linked.body?.paste_instead === true && /LinkedIn/.test(linked.body?.detail || ""),
+    "10.2: a LinkedIn link asks for the text instead");
+  // (the admin's first browser, still signed in: one more sign-in would meet the sign-in rate limit)
+  const refused = await wsFetch(admin, "POST", "/api/ingest", { text: announcement });
+  expect(refused.status === 403 && /confirm an email address/.test(refused.body?.detail || ""), "10.1: without a confirmed email, extraction is refused");
+  await p10.context().close();
+}
+// ===== end of Phase 10.1-10.2 (p10b) =====
+
 await browser.close();
 if (problems.length) { console.log("problems:\n  " + [...new Set(problems)].join("\n  ")); process.exitCode = 1; }
 console.log(process.exitCode ? "FAILED" : "all good");
