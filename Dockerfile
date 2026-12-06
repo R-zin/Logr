@@ -22,7 +22,7 @@ COPY web/ ./
 RUN npm run build
 
 # --- the app ----------------------------------------------------------------
-FROM python:3.13-slim-bookworm
+FROM python:3.15-slim-bookworm
 ARG LOGR_EXTRAS=web
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
