@@ -576,6 +576,116 @@ def _phase9(db: sqlite3.Connection) -> None:
         db.execute(stmt)
 
 
+# --- 008: Phase 10 (ingestion, the LLM extractor, access tokens, round checks) -------------------
+# The whole of Phase 10's schema (docs/PLAN.md, "Phase 10 contract"): the agents
+# building on it add no step. No CHECK on values those agents choose
+# (llm_usage.purpose and outcome, llm_formats.json_mode, round_checks.last_outcome).
+
+_PHASE10 = """
+-- 10.2 personal access tokens (the browser extension sends Authorization: Bearer).
+-- Only the token's SHA-256 is stored; prefix is its first few characters, shown
+-- in Settings so the user can tell their tokens apart. revoked_at/expires_at set:
+-- refused. Deleted with the account, and by retention a while after either.
+CREATE TABLE api_tokens (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    token_hash   TEXT NOT NULL UNIQUE,
+    prefix       TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT,
+    expires_at   TEXT,
+    revoked_at   TEXT
+);
+CREATE INDEX ix_api_tokens_user ON api_tokens(user_id);
+
+-- 10.1 one row per extraction request (a cache hit too, with cached = 1): the
+-- monthly budget, the per-user daily cap and the admin's cost page. user_id NULL:
+-- Logr's own request (a round check), or the account was deleted or the row is
+-- old enough that retention forgot whose it was. No text of the request is kept.
+CREATE TABLE llm_usage (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       TEXT,
+    at            TEXT NOT NULL,
+    purpose       TEXT NOT NULL,            -- e.g. 'ingest', 'round_check'
+    base_url      TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    json_mode     TEXT,                     -- the structured-output format used; NULL for a cache hit
+    input_tokens  INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd      REAL NOT NULL DEFAULT 0,
+    cached        INTEGER NOT NULL DEFAULT 0 CHECK (cached IN (0, 1)),
+    outcome       TEXT NOT NULL             -- e.g. 'ok', 'invalid', 'error'
+);
+CREATE INDEX ix_llm_usage_at ON llm_usage(at);
+CREATE INDEX ix_llm_usage_user ON llm_usage(user_id, at);
+
+-- extraction results by input, so repeating one is free (extract.cache_key: the
+-- SHA-256 of the model, the schema version and the normalized input). Not keyed
+-- by user; retention deletes entries after a while.
+CREATE TABLE llm_cache (
+    key        TEXT PRIMARY KEY,
+    result     TEXT NOT NULL,               -- the validated Extraction, as JSON
+    created_at TEXT NOT NULL
+);
+
+-- the structured-output format that worked for each endpoint and model (§5 auto mode)
+CREATE TABLE llm_formats (
+    base_url    TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    json_mode   TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (base_url, model)
+);
+
+-- 10.1 what an extraction proposed, waiting for the user to confirm (nothing is
+-- saved without that): draft is extract.Draft as JSON; saved_uid is the listing
+-- a confirmed draft became (a hackathon added by hand).
+CREATE TABLE ingest_drafts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    source_kind  TEXT NOT NULL CHECK (source_kind IN ('text', 'url', 'email', 'extension')),
+    source_url   TEXT,
+    input_sha256 TEXT NOT NULL,
+    draft        TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'saved', 'discarded')),
+    saved_uid    TEXT
+);
+CREATE INDEX ix_ingest_drafts_user ON ingest_drafts(user_id, created_at);
+
+-- 10.2 forwarded email: each user's plus-address token (logr+<token>@...), and the
+-- messages already turned into drafts, so a poll never processes one twice.
+-- Keyed by user too: one email can be sent to two users' addresses.
+CREATE TABLE ingest_mailboxes (
+    user_id       TEXT PRIMARY KEY,
+    address_token TEXT NOT NULL UNIQUE,
+    created_at    TEXT NOT NULL
+);
+CREATE TABLE ingest_messages (
+    user_id     TEXT NOT NULL,
+    message_id  TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    draft_id    INTEGER,
+    PRIMARY KEY (user_id, message_id)
+);
+
+-- 10.3 Hack2skill rounds read by the extractor from a tracked event's public
+-- page, re-checked weekly. Rows of listings that no longer exist are pruned.
+CREATE TABLE round_checks (
+    uid             TEXT PRIMARY KEY,
+    last_checked_at TEXT,
+    next_check_at   TEXT NOT NULL,
+    last_outcome    TEXT
+);
+"""
+
+
+def _phase10(db: sqlite3.Connection) -> None:
+    for stmt in statements(_PHASE10):
+        db.execute(stmt)
+
+
 def _accounts(db: sqlite3.Connection) -> None:
     for stmt in statements(_ACCOUNTS):
         db.execute(stmt)
@@ -604,6 +714,8 @@ STEPS: list[Migration] = [
     Migration(5, "catalog_version: bumped on every listing change, for the listings cache", _catalog),
     Migration(6, "model v3: owner, kind, country columns; suggestions; not interested", _discovery),
     Migration(7, "Phase 9: tracking keyed by scope; workspaces; notes as rows; tracking depth; alerts", _phase9),
+    Migration(8, "Phase 10: access tokens; extractor usage, cache and formats; ingestion drafts and email; "
+                 "round checks", _phase10),
 ]
 
 # Tables holding one user's data, keyed by ``user_id`` (``users`` by ``id``):
@@ -612,7 +724,14 @@ USER_TABLES = (
     "saved_searches", "preferences", "feed_tokens", "notify_sent", "notify_state", "notify_retry",
     "sessions", "email_addresses", "suggestions", "not_interested",
     "workspace_members", "tracked_mutes",
+    # Phase 10
+    "api_tokens", "llm_usage", "ingest_drafts", "ingest_mailboxes", "ingest_messages",
 )
+# Of USER_TABLES, those whose rows outlive the account without saying whose they
+# were: account deletion sets their ``user_id`` to NULL instead of deleting them.
+# llm_usage is the cost record the monthly LLM budget is counted from; deleting
+# an account mustn't hand that money back.
+USER_FORGOTTEN = ("llm_usage",)
 # Tracking tables, keyed by ``scope_id`` (``logr.scopes``): a user's own rows are
 # those of ``Scope.user(user_id).key``; a workspace's go with the workspace.
 SCOPE_TABLES = ("tracked", "tracked_status_history", "tracked_team", "tracked_checklist", "tracked_notes")

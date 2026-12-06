@@ -19,6 +19,12 @@
 - Tracked hackathons in the trash for ``TRASH_DAYS`` (Phase 9.4: untrack moves
   them there), with their notes, team, to-dos, history and mutes.
 - The address an expired workspace invite was emailed to (Phase 9.2).
+- Phase 10, at the ages in ``logr.limits``: extraction drafts (whatever their
+  status), the ids of forwarded emails already read, cached extraction results,
+  access tokens revoked or expired a while ago, and round checks of listings
+  that no longer exist. LLM usage records first forget whose they were
+  (``LLM_USAGE_USER_DAYS``), then go (``LLM_USAGE_DAYS``): until then the
+  monthly budget and the admin's cost page count them.
 
 Runs after every scheduled sync, and as ``logr prune``.
 """
@@ -30,7 +36,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from logr import accounts, migrations, tracking
+from logr import accounts, limits, migrations, tracking
 from logr.models import Source
 from logr.store import enabled_sources, source_enabled
 from logr.workspaces import forget_expired_emails
@@ -51,11 +57,20 @@ class Pruned:
     disabled_listings: int = 0  # from sources LOGR_SOURCES turns off (date changes counted above)
     trash: int = 0  # tracked hackathons emptied from the trash (Phase 9.4)
     invite_emails: int = 0  # Phase 9.2: addresses of expired workspace invites, cleared
+    # Phase 10
+    drafts: int = 0
+    ingest_messages: int = 0
+    llm_cache: int = 0
+    llm_usage: int = 0  # deleted
+    llm_usage_forgotten: int = 0  # kept, no longer saying whose they were
+    api_tokens: int = 0
+    round_checks: int = 0
 
     @property
     def total(self) -> int:
         return (self.notify_sent + self.enrichments + self.listings + self.date_changes + self.sessions
-                + self.disabled_listings + self.trash + self.invite_emails)
+                + self.disabled_listings + self.trash + self.invite_emails + self.drafts + self.ingest_messages
+                + self.llm_cache + self.llm_usage + self.llm_usage_forgotten + self.api_tokens + self.round_checks)
 
 
 def _kept_outcome_key(key: str, tracked: set[str]) -> bool:
@@ -132,6 +147,7 @@ def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False,
 
         # Phase 9.2: an expired email invite no longer needs its address
         out.invite_emails = forget_expired_emails(db, now)
+        _prune_phase10(db, now, out)
         if dry_run:
             db.rollback()
         else:
@@ -140,3 +156,27 @@ def prune(db: sqlite3.Connection, now: datetime, *, dry_run: bool = False,
         db.rollback()
         raise
     return out
+
+
+def _before(now: datetime, days: int) -> str:
+    return _iso(now - timedelta(days=days))
+
+
+def _prune_phase10(db: sqlite3.Connection, now: datetime, out: Pruned) -> None:
+    """Phase 10's records, in the caller's transaction (ages in ``logr.limits``)."""
+    out.drafts = db.execute(f"DELETE FROM ingest_drafts WHERE {_ts('created_at')} < ?",
+                            (_before(now, limits.INGEST_DRAFT_DAYS),)).rowcount
+    out.ingest_messages = db.execute(f"DELETE FROM ingest_messages WHERE {_ts('received_at')} < ?",
+                                     (_before(now, limits.INGEST_MESSAGE_DAYS),)).rowcount
+    out.llm_cache = db.execute(f"DELETE FROM llm_cache WHERE {_ts('created_at')} < ?",
+                               (_before(now, limits.LLM_CACHE_DAYS),)).rowcount
+    out.llm_usage = db.execute(f"DELETE FROM llm_usage WHERE {_ts('at')} < ?",
+                               (_before(now, limits.LLM_USAGE_DAYS),)).rowcount
+    out.llm_usage_forgotten = db.execute(
+        f"UPDATE llm_usage SET user_id = NULL WHERE user_id IS NOT NULL AND {_ts('at')} < ?",
+        (_before(now, limits.LLM_USAGE_USER_DAYS),)).rowcount
+    gone = _before(now, limits.API_TOKEN_GONE_DAYS)
+    out.api_tokens = db.execute(
+        f"DELETE FROM api_tokens WHERE (revoked_at IS NOT NULL AND {_ts('revoked_at')} < ?)"
+        f" OR (expires_at IS NOT NULL AND {_ts('expires_at')} < ?)", (gone, gone)).rowcount
+    out.round_checks = db.execute("DELETE FROM round_checks WHERE uid NOT IN (SELECT uid FROM hackathons)").rowcount

@@ -390,6 +390,33 @@ start-up with a message.
 | `LOGR_GRIEVANCE_NAME` / `LOGR_GRIEVANCE_EMAIL` | The grievance officer India's DPDP Act asks you to publish. Default: `LOGR_OPERATOR_NAME` and `LOGR_CONTACT_EMAIL`. |
 | `LOGR_SOURCES` | Comma-separated sources to use: `devpost,devfolio,unstop,hack2skill,luma,hackclub,mlh,hackquest,hackerearth`, or `none`. Default (unset or empty): `devpost,devfolio,unstop,hack2skill,luma`. `hackclub`, `mlh`, `hackquest` and `hackerearth` are off until named here, because their owners haven't agreed yet (MLH's terms allow only non-commercial use: ask first). A misspelled name stops start-up. A source left out is not synced (scheduler, `logr sync`), its listings disappear from every public list, search and calendar at once, and health checks ignore it. Hackathons users already track stay visible to them. Untracked listings of the source are deleted at the next prune (after every scheduled sync, or `logr prune`). See [SOURCES.md](SOURCES.md) for takedown requests. |
 
+### Reading hackathons from text: the LLM extractor (Phase 10)
+
+Off unless set. With it, users can paste a post, give a page's address or
+forward an email, and Logr proposes a listing for them to check and save. Any
+OpenAI-compatible Chat Completions API works. Setting any of the provider,
+base URL, model or key switches it on; then every value is checked when
+`logr serve` and `logr daemon` start, and a wrong one stops them with a message
+naming the variable (never showing the key). `GET /api/site` says only whether
+extraction is available (`extraction: true|false`). What users paste is sent
+to the provider you choose: name it on the privacy page (the sentence marked
+`[Operator: ...]`), and prefer one that doesn't keep or train on requests.
+
+| Variable | What it does |
+|---|---|
+| `LOGR_LLM_PROVIDER` | `openrouter`, `nim` (NVIDIA NIM) or `custom` (default when only a base URL is set). OpenRouter is asked to route only to endpoints that honour the JSON schema and don't collect data, and reports each request's cost. |
+| `LOGR_LLM_BASE_URL` | The API's address, up to `/v1` (e.g. `https://api.openai.com/v1`). Required with `custom`; defaults to the preset's otherwise (a self-hosted NIM: set it). https, or http only to this machine, a private address or a container name. |
+| `LOGR_LLM_API_KEY` | The provider's key. Secret: never logged or shown. Required for OpenRouter and NVIDIA's hosted NIM. |
+| `LOGR_LLM_MODEL` | The model id, e.g. `meta-llama/llama-3.3-70b-instruct`. Required. |
+| `LOGR_LLM_FALLBACK_MODEL` | Optional: a second model tried when the first fails or answers badly. |
+| `LOGR_LLM_JSON_MODE` | How the answer's format is asked for: `auto` (default: tried in order and remembered per model), `json_schema`, `guided_json` (vLLM, NIM), `json_object` or `prompt`. |
+| `LOGR_LLM_EXTRA_BODY` | Optional JSON object merged into every request (e.g. `{"reasoning": {"effort": "low"}}`), over the preset's. It can't set the model, messages, tools or output format. |
+| `LOGR_LLM_PRICE_IN_PER_M` / `LOGR_LLM_PRICE_OUT_PER_M` | US dollars per million input / output tokens, to count the budget. Required except with OpenRouter, which reports the cost (0 for a model you host). |
+| `LOGR_LLM_BUDGET_USD` | The most spent in a calendar month, over all users (default `10`). When it is reached, extraction pauses until the next month. |
+| `LOGR_LLM_USER_DAILY` | Extractions one user may start in a day (default `10`). |
+| `LOGR_LLM_MAX_INPUT_TOKENS` | The most text sent per request, in tokens (default `24000`). Longer pages are shortened, keeping the beginning and the parts with dates, and the user is told. |
+| `LOGR_LLM_MAX_OUTPUT_TOKENS` | The longest answer, in tokens (default `2000`; raise it for reasoning models). |
+
 ### Logs and error reporting
 
 | Variable | What it does |

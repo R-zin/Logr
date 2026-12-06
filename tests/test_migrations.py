@@ -20,6 +20,9 @@ TABLES = {
     "catalog_version", "suggestions", "not_interested",
     # Phase 9 (step 7)
     "tracked_notes", "tracked_mutes", "workspaces", "workspace_members", "workspace_invites", "workspace_events",
+    # Phase 10 (step 8)
+    "api_tokens", "llm_usage", "llm_cache", "llm_formats", "ingest_drafts", "ingest_mailboxes", "ingest_messages",
+    "round_checks",
 }
 
 
@@ -124,7 +127,7 @@ def test_v2_database_with_users_upgrades_to_sessions(tmp_path, monkeypatch):
     db.execute("INSERT INTO users (id, provider, login, name, created_at) VALUES ('github:1','github','a','A','t')")
     db.commit()
     monkeypatch.undo()
-    assert migrations.migrate(db) == [3, 4, 5, 6, 7]
+    assert migrations.migrate(db) == [3, 4, 5, 6, 7, 8]
     assert db.execute("SELECT id, disabled_at FROM users").fetchall() == [("github:1", None)]
     assert {"sessions", "invites"} <= tables(db)
 
@@ -140,7 +143,7 @@ def test_v3_database_upgrades_to_email_confirmation(tmp_path, monkeypatch):
                " VALUES ('u','k','email','2026-01-01T00:00:00Z')")
     db.commit()
     monkeypatch.undo()
-    assert migrations.migrate(db) == [4, 5, 6, 7]
+    assert migrations.migrate(db) == [4, 5, 6, 7, 8]
     assert "email_addresses" in tables(db)
     assert db.execute("SELECT suppressed FROM notify_sent").fetchall() == [(0,)]
 
@@ -155,7 +158,7 @@ def test_v4_database_with_listings_gets_a_working_catalog_version(tmp_path, monk
                " VALUES ('devpost:a','devpost','a','A','https://a','{}','t','t')")
     db.commit()
     monkeypatch.undo()
-    assert migrations.migrate(db) == [5, 6, 7]
+    assert migrations.migrate(db) == [5, 6, 7, 8]
     v = db.execute("SELECT version FROM catalog_version").fetchone()[0]
     with db:
         db.execute("UPDATE hackathons SET last_seen_at = 'u'")
@@ -220,7 +223,7 @@ def _fill_v6(db):
 def test_v6_tracking_moves_to_scopes_and_notes_become_rows(tmp_path, monkeypatch):
     db = _db_at(tmp_path / "v6.db", 6, monkeypatch)
     _fill_v6(db)
-    assert migrations.migrate(db) == [7]
+    assert migrations.migrate(db) == [7, 8]
     assert migrations.migrate(db) == []
 
     assert db.execute("SELECT scope_id, uid, status, added_at, updated_at, repo_url FROM tracked ORDER BY rowid"
@@ -283,12 +286,19 @@ def test_v6_tracking_moves_to_scopes_and_notes_become_rows(tmp_path, monkeypatch
         "ix_workspace_invites": "workspace_invites", "ix_workspace_events": "workspace_events"}
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])
 def test_every_older_database_with_tracking_upgrades_to_the_fresh_schema(tmp_path, monkeypatch, version):
     db = _db_at(tmp_path / f"v{version}.db", version, monkeypatch)
-    db.execute("INSERT INTO tracked (user_id, uid, status, added_at, updated_at, notes) VALUES"
-               " ('local', 'devpost:a', 'interested', 't0', '2026-01-02T03:04:05Z', '[2026-01-01 10:00 UTC] hi')")
-    db.execute("INSERT INTO tracked_checklist (user_id, uid, text) VALUES ('github:1', 'devpost:a', 'x')")
+    if version < 7:  # tracking keyed by user, notes as one text
+        db.execute("INSERT INTO tracked (user_id, uid, status, added_at, updated_at, notes) VALUES ('local',"
+                   " 'devpost:a', 'interested', 't0', '2026-01-02T03:04:05Z', '[2026-01-01 10:00 UTC] hi')")
+        db.execute("INSERT INTO tracked_checklist (user_id, uid, text) VALUES ('github:1', 'devpost:a', 'x')")
+    else:  # Phase 9: by scope, notes as rows
+        db.execute("INSERT INTO tracked (scope_id, uid, status, added_at, updated_at) VALUES"
+                   " ('u:local', 'devpost:a', 'interested', 't0', '2026-01-02T03:04:05Z')")
+        db.execute("INSERT INTO tracked_notes (scope_id, uid, author_id, text, created_at) VALUES"
+                   " ('u:local', 'devpost:a', 'local', 'hi', '2026-01-01T10:00:00Z')")
+        db.execute("INSERT INTO tracked_checklist (scope_id, uid, text) VALUES ('u:github:1', 'devpost:a', 'x')")
     db.commit()
     assert migrations.migrate(db) == list(range(version + 1, migrations.latest() + 1))
     fresh = Store(tmp_path / "fresh.db").db
@@ -305,3 +315,125 @@ def test_fresh_database_has_no_rows_to_backfill(tmp_path):
     s = Store(tmp_path / "a.db")
     for t in ("tracked", "tracked_notes", "workspaces", "workspace_members", "tracked_mutes"):
         assert s.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] == 0
+
+
+# --- step 8: Phase 10's ingestion, extractor, tokens and round checks ----------------------------
+
+PHASE10 = {"api_tokens", "llm_usage", "llm_cache", "llm_formats", "ingest_drafts", "ingest_mailboxes",
+           "ingest_messages", "round_checks"}
+
+
+def _shape(db, t):
+    """(name, type, not null, default, position in the primary key) per column, in order."""
+    return [(r[1], r[2], r[3], r[4], r[5]) for r in db.execute(f"PRAGMA table_info({t})")]
+
+
+def _index_cols(db, name):
+    return [r[2] for r in db.execute(f"PRAGMA index_info({name})")]
+
+
+def _fill_v7(db):
+    """A few Phase 9 rows: they must come through step 8 untouched."""
+    db.execute("INSERT INTO users (id, provider, login, name, created_at) VALUES ('github:1','github','a','A','t')")
+    db.execute("INSERT INTO hackathons (uid, source, source_id, title, url, data, first_seen_at, last_seen_at)"
+               " VALUES ('hack2skill:x','hack2skill','x','X','https://x.example','{}','t','t')")
+    db.execute("INSERT INTO tracked (scope_id, uid, status, added_at, updated_at) VALUES"
+               " ('u:github:1', 'hack2skill:x', 'registered', 't0', 't1')")
+    db.execute("INSERT INTO workspaces (name, created_by, created_at) VALUES ('Team', 'github:1', 't')")
+    db.execute("INSERT INTO workspace_members VALUES (1, 'github:1', 'owner', 't')")
+    db.execute("INSERT INTO saved_searches (user_id, name, filter, updated_at, alert) VALUES"
+               " ('github:1', 'ai', '{}', 't', 'daily')")
+    db.commit()
+
+
+def test_step8_adds_phase10s_tables_and_changes_nothing_else(tmp_path, monkeypatch):
+    db = _db_at(tmp_path / "v7.db", 7, monkeypatch)
+    _fill_v7(db)
+    before = {t: db.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables(db)}
+    shapes = {t: _shape(db, t) for t in before}
+    assert migrations.migrate(db) == [8]
+    assert migrations.migrate(db) == []  # applied once
+    assert tables(db) - set(before) == PHASE10
+    for t, rows in before.items():
+        assert _shape(db, t) == shapes[t], t
+        assert db.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() == rows, t
+    for t in PHASE10:
+        assert db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] == 0, t
+
+    assert _shape(db, "api_tokens") == [
+        ("id", "INTEGER", 0, None, 1), ("user_id", "TEXT", 1, None, 0), ("name", "TEXT", 1, None, 0),
+        ("token_hash", "TEXT", 1, None, 0), ("prefix", "TEXT", 1, None, 0), ("created_at", "TEXT", 1, None, 0),
+        ("last_used_at", "TEXT", 0, None, 0), ("expires_at", "TEXT", 0, None, 0),
+        ("revoked_at", "TEXT", 0, None, 0)]
+    assert _shape(db, "llm_usage") == [
+        ("id", "INTEGER", 0, None, 1), ("user_id", "TEXT", 0, None, 0), ("at", "TEXT", 1, None, 0),
+        ("purpose", "TEXT", 1, None, 0), ("base_url", "TEXT", 1, None, 0), ("model", "TEXT", 1, None, 0),
+        ("json_mode", "TEXT", 0, None, 0), ("input_tokens", "INTEGER", 1, "0", 0),
+        ("output_tokens", "INTEGER", 1, "0", 0), ("cost_usd", "REAL", 1, "0", 0), ("cached", "INTEGER", 1, "0", 0),
+        ("outcome", "TEXT", 1, None, 0)]
+    assert _shape(db, "llm_cache") == [
+        ("key", "TEXT", 0, None, 1), ("result", "TEXT", 1, None, 0), ("created_at", "TEXT", 1, None, 0)]
+    assert _shape(db, "llm_formats") == [
+        ("base_url", "TEXT", 1, None, 1), ("model", "TEXT", 1, None, 2), ("json_mode", "TEXT", 1, None, 0),
+        ("recorded_at", "TEXT", 1, None, 0)]
+    assert _shape(db, "ingest_drafts") == [
+        ("id", "INTEGER", 0, None, 1), ("user_id", "TEXT", 1, None, 0), ("created_at", "TEXT", 1, None, 0),
+        ("source_kind", "TEXT", 1, None, 0), ("source_url", "TEXT", 0, None, 0),
+        ("input_sha256", "TEXT", 1, None, 0), ("draft", "TEXT", 1, None, 0),
+        ("status", "TEXT", 1, "'pending'", 0), ("saved_uid", "TEXT", 0, None, 0)]
+    assert _shape(db, "ingest_mailboxes") == [
+        ("user_id", "TEXT", 0, None, 1), ("address_token", "TEXT", 1, None, 0), ("created_at", "TEXT", 1, None, 0)]
+    assert _shape(db, "ingest_messages") == [
+        ("user_id", "TEXT", 1, None, 1), ("message_id", "TEXT", 1, None, 2), ("received_at", "TEXT", 1, None, 0),
+        ("draft_id", "INTEGER", 0, None, 0)]
+    assert _shape(db, "round_checks") == [
+        ("uid", "TEXT", 0, None, 1), ("last_checked_at", "TEXT", 0, None, 0), ("next_check_at", "TEXT", 1, None, 0),
+        ("last_outcome", "TEXT", 0, None, 0)]
+
+    new_indexes = {k: v for k, v in _indexes(db).items() if v in PHASE10}
+    assert new_indexes == {"ix_api_tokens_user": "api_tokens", "ix_llm_usage_at": "llm_usage",
+                           "ix_llm_usage_user": "llm_usage", "ix_ingest_drafts_user": "ingest_drafts"}
+    assert _index_cols(db, "ix_api_tokens_user") == ["user_id"]
+    assert _index_cols(db, "ix_llm_usage_at") == ["at"]
+    assert _index_cols(db, "ix_llm_usage_user") == ["user_id", "at"]
+    assert _index_cols(db, "ix_ingest_drafts_user") == ["user_id", "created_at"]
+
+
+def test_step8_constraints(tmp_path):
+    db = Store(tmp_path / "a.db").db
+    db.execute("INSERT INTO api_tokens (user_id, name, token_hash, prefix, created_at)"
+               " VALUES ('u', 'cli', 'h1', 'lg_a', 't')")
+    db.execute("INSERT INTO ingest_drafts (user_id, created_at, source_kind, input_sha256, draft)"
+               " VALUES ('u', 't', 'url', 's', '{}')")
+    assert tuple(db.execute("SELECT status FROM ingest_drafts").fetchone()) == ("pending",)
+    db.execute("INSERT INTO ingest_mailboxes VALUES ('u', 'tok1', 't')")
+    db.execute("INSERT INTO ingest_messages (user_id, message_id, received_at) VALUES ('u', '<m@x>', 't')")
+    # the same email may reach two users' addresses: processed once for each
+    db.execute("INSERT INTO ingest_messages (user_id, message_id, received_at) VALUES ('v', '<m@x>', 't')")
+    db.execute("INSERT INTO llm_formats VALUES ('https://openrouter.ai/api/v1', 'm', 'json_schema', 't')")
+    db.execute("INSERT INTO llm_usage (at, purpose, base_url, model, outcome) VALUES ('t','round_check','b','m','ok')")
+    db.execute("INSERT INTO llm_cache VALUES ('k', '{}', 't')")
+    db.execute("INSERT INTO round_checks (uid, next_check_at) VALUES ('hack2skill:x', 't')")
+    db.commit()
+    for bad in (
+        "INSERT INTO api_tokens (user_id, name, token_hash, prefix, created_at) VALUES ('v','x','h1','lg_b','t')",
+        "INSERT INTO ingest_drafts (user_id, created_at, source_kind, input_sha256, draft)"
+        " VALUES ('u', 't', 'pdf', 's', '{}')",
+        "INSERT INTO ingest_drafts (user_id, created_at, source_kind, input_sha256, draft, status)"
+        " VALUES ('u', 't', 'text', 's', '{}', 'approved')",
+        "INSERT INTO ingest_drafts (user_id, created_at, source_kind, input_sha256) VALUES ('u', 't', 'text', 's')",
+        "INSERT INTO ingest_mailboxes VALUES ('v', 'tok1', 't')",  # one address, one user
+        "INSERT INTO ingest_mailboxes VALUES ('u', 'tok2', 't')",  # one address per user
+        "INSERT INTO ingest_messages (user_id, message_id, received_at) VALUES ('u', '<m@x>', 't')",
+        "INSERT INTO llm_formats VALUES ('https://openrouter.ai/api/v1', 'm', 'guided_json', 't')",
+        "INSERT INTO llm_usage (at, purpose, base_url, model, outcome, cached) VALUES ('t','x','b','m','ok', 2)",
+        "INSERT INTO llm_cache VALUES ('k', '[]', 't')",
+        "INSERT INTO round_checks (uid, next_check_at) VALUES ('hack2skill:x', 't')",
+        "INSERT INTO round_checks (uid) VALUES ('hack2skill:y')",
+    ):
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(bad)
+    for kind in ("text", "url", "email", "extension"):
+        db.execute("INSERT INTO ingest_drafts (user_id, created_at, source_kind, input_sha256, draft, status)"
+                   " VALUES ('u', 't', ?, 's', '{}', 'saved')", (kind,))
+    db.execute("UPDATE ingest_drafts SET status = 'discarded'")

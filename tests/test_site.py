@@ -9,7 +9,7 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from logr import accounts, emailconfirm, notify, retention
+from logr import accounts, emailconfirm, limits, notify, retention
 from logr.api import create_app
 from logr.auth import AuthConfig, OAuthProvider
 from logr.notify import NotifierConfig
@@ -93,7 +93,13 @@ def test_retention_periods_are_the_ones_the_code_uses(tmp_path, env):
         "email_link_hours": int(emailconfirm.LINK_TTL.total_seconds() // 3600),
         "retry_days": notify.RETRY_FOR.days, "invite_days": accounts.INVITE_DAYS,
         "trash_days": retention.TRASH_DAYS,  # Phase 9.4: untracked hackathons
+        # Phase 10: drafts, forwarded emails' ids, the extraction cache, usage records, revoked tokens
+        "draft_days": limits.INGEST_DRAFT_DAYS, "ingest_message_days": limits.INGEST_MESSAGE_DAYS,
+        "llm_cache_days": limits.LLM_CACHE_DAYS, "llm_usage_user_days": limits.LLM_USAGE_USER_DAYS,
+        "llm_usage_days": limits.LLM_USAGE_DAYS, "api_token_gone_days": limits.API_TOKEN_GONE_DAYS,
     }
+    env.setattr(limits, "LLM_CACHE_DAYS", 3)
+    assert site(tmp_path)["retention"]["llm_cache_days"] == 3
     # read from the code at request time, not copied into the page
     env.setattr(accounts, "IDLE", timedelta(days=30))
     env.setattr(retention, "SENT_DAYS", 60)

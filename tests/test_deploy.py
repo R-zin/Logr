@@ -211,7 +211,7 @@ def test_healthcheck_command_passes_on_a_live_server_and_fails_without_one(tmp_p
 
 def test_compose_passes_unset_settings_as_empty_strings_and_they_mean_unset():
     pytest.importorskip("fastapi")
-    from logr import error_reporting, logging_config
+    from logr import error_reporting, llmconfig, logging_config
     from logr.api.app import trusted_proxies
     from logr.auth import AuthConfig
     from logr.notify import NotifierConfig
@@ -225,6 +225,7 @@ def test_compose_passes_unset_settings_as_empty_strings_and_they_mean_unset():
     assert logging_config.log_format(empty) == "text"
     assert logging_config.log_level(empty) == logging_config.log_level({})
     assert error_reporting.init("web", env=empty) is False
+    assert llmconfig.load(empty) is None  # extraction stays off
 
 
 # --- SQLite and Litestream -----------------------------------------------------------

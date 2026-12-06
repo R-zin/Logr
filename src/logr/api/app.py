@@ -11,7 +11,7 @@ from starlette.routing import Match, Mount
 from starlette.types import Scope
 
 from logr import auth as auth_mod
-from logr import limits
+from logr import limits, llmconfig
 from logr.auth import AuthConfig
 from logr.catalog import ListingsCache
 from logr.logging_config import AccessTiming
@@ -58,6 +58,7 @@ def create_app(
     # Phase 7.4-7.5: bad LOGR_SOURCES or operator details stop the server here (ValueError)
     enabled_sources()
     site_config = site.SiteConfig.from_env()
+    llm_config = llmconfig.load()  # Phase 10: LOGR_LLM_*; None = extraction is off
     # CSRF is an app-wide dependency so it covers every router, auth's included.
     app = FastAPI(title="Logr", docs_url="/api/docs" if docs else None, redoc_url=None,
                   openapi_url="/api/openapi.json", dependencies=[Depends(csrf)])
@@ -65,6 +66,7 @@ def create_app(
     app.state.auth = config
     app.state.notifier = notifier_config
     app.state.site = site_config
+    app.state.llm = llm_config
     app.state.limiter = RateLimiter()
     app.state.listings = ListingsCache()  # merged listings between requests (logr.catalog)
     app.add_middleware(BodyLimit)  # 413 over bodylimit.MAX_BODY; inside the rate limit, which counts it

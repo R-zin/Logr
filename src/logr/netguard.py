@@ -38,18 +38,28 @@ import ipaddress
 import socket
 import threading
 import time
+import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from typing import Any, TypeVar
+from urllib.parse import urljoin, urlsplit
 
 import httpx
+
+from logr.http import USER_AGENT
 
 TIMEOUT = 5.0  # seconds for the whole request: connect, send, and read the answer
 MAX_RESPONSE = 64 * 1024  # bytes of the answer read at most
 MAX_URL = 2048
+# fetch (Phase 10.2): a page a user asks Logr to read
+FETCH_TIMEOUT = 10.0  # seconds for everything, every redirect included
+FETCH_MAX_BYTES = 2_000_000  # of the page, after decompression
+FETCH_ACCEPT = ("text/html", "application/json", "text/plain")
+MAX_HOPS = 5  # redirects followed at most
 
 Resolver = Callable[[str, int], list[str]]
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+_T = TypeVar("_T")
 
 
 class Refused(ValueError):
@@ -243,29 +253,67 @@ def post(url: str, *, content: bytes, headers: Mapping[str, str] | None = None, 
     t = check_url(url, allow_http=allow_http)
     # A fresh transport per request: a pooled connection made for one name must
     # never carry a request for another name on the same address.
-    own = transport is None
-    tr = transport if transport is not None else _new_transport()
-    result: list[Reply | BaseException] = []
+    transports = _Transports(transport)
+    return _within(timeout, "netguard-post", transports,
+                   lambda: _post(t, content, headers, timeout, max_bytes, transports.new(), resolver))
+
+
+class _Transports:
+    """The transports one call opens (one per request), all closed when the
+    call ends or its deadline passes. A transport given by a test is used for
+    every request and never closed."""
+
+    def __init__(self, given: httpx.BaseTransport | None) -> None:
+        self.given = given
+        self.opened: list[httpx.BaseTransport] = []
+        self.closed = False
+        self.lock = threading.Lock()
+
+    def new(self) -> httpx.BaseTransport:
+        if self.given is not None:
+            return self.given
+        tr = _new_transport()
+        with self.lock:
+            if self.closed:  # the deadline passed while this hop was being prepared
+                tr.close()
+                raise NetError("stopped at the deadline")
+            self.opened.append(tr)
+        return tr
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            opened, self.opened = self.opened, []
+        for tr in opened:
+            try:
+                tr.close()  # at the deadline: the worker's next read fails, and it ends
+            except Exception:  # noqa: BLE001,S110 - closing is all that's left to do
+                pass
+
+
+def _within(timeout: float, name: str, transports: _Transports, work: Callable[[], _T]) -> _T:
+    """``work()`` in a worker thread that the caller stops waiting for after
+    ``timeout`` seconds (``NetError``): a hard deadline over everything it
+    does, the name lookup (``getaddrinfo`` has no timeout of its own), connecting,
+    TLS and headers sent a byte at a time included. Its transports are closed
+    then, so the worker ends at its next read."""
+    result: list[Any] = []
     finished = threading.Event()
 
-    def work() -> None:
+    def run() -> None:
         try:
-            result.append(_post(t, content, headers, timeout, max_bytes, tr, resolver))
+            result.append(work())
         except BaseException as exc:  # noqa: BLE001 - handed to the caller's thread
             result.append(exc)
         finally:
             finished.set()
 
-    threading.Thread(target=work, name="netguard-post", daemon=True).start()
+    threading.Thread(target=run, name=name, daemon=True).start()
     try:
         if not finished.wait(timeout):
             raise NetError(f"no answer within {timeout:g} s")
     finally:
-        if own:
-            try:
-                tr.close()  # at the deadline: the worker's next read fails, and it ends
-            except Exception:  # noqa: BLE001,S110 - closing is all that's left to do
-                pass
+        transports.close()
     out = result[0]
     if isinstance(out, BaseException):
         raise out
@@ -304,3 +352,152 @@ def _post(t: Target, content: bytes, headers: Mapping[str, str] | None, timeout:
         return Reply(response.status_code, bytes(body), dict(response.headers))
     finally:
         response.close()
+
+
+# --- fetch: GET a page a user gave (Phase 10.2) ---------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Page:
+    url: str  # where it was found, after redirects (without a fragment)
+    status_code: int
+    content_type: str  # the Content-Type header as sent ("" if none)
+    body: bytes  # decompressed; at most the max_bytes asked for
+    headers: Mapping[str, str]  # of the last response, names in lower case
+    redirects: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status_code < 300
+
+    @property
+    def media_type(self) -> str:
+        """``text/html`` of ``text/html; charset=utf-8``, in lower case."""
+        return _media_type(self.content_type)
+
+
+def _media_type(content_type: str) -> str:
+    return content_type.split(";", 1)[0].strip().lower()
+
+
+_HTML_ALIASES = {"text/html": ("application/xhtml+xml",)}
+
+
+def fetch(url: str, *, max_bytes: int = FETCH_MAX_BYTES, timeout: float = FETCH_TIMEOUT,
+          accept: tuple[str, ...] = FETCH_ACCEPT, check: Callable[[str], None] | None = None,
+          transport: httpx.BaseTransport | None = None, resolver: Resolver | None = None) -> Page:
+    """GET ``url`` for a user (the page of a hackathon), under the same rules as
+    ``post``: an address checked before connecting, the connection made to the
+    address checked, no proxy, no cookie, Logr's own User-Agent (never a
+    browser's), and a hard deadline of ``timeout`` seconds over everything.
+
+    http and https are allowed. Redirects are followed by hand, at most
+    ``MAX_HOPS``, and every hop is checked again from the start: its scheme and
+    host (``check_url``), then ``check(hop_url)`` if given (the caller's own
+    rules: Phase 10's ``ingest_policy`` refuses LinkedIn and honours
+    robots.txt there), then the addresses its name resolves to. A loop is
+    refused. A successful answer must be one of the ``accept`` media types
+    (``text/html`` takes ``application/xhtml+xml`` too) and at most
+    ``max_bytes`` once decompressed (gzip or deflate). Any other final status
+    comes back as a ``Page`` for the caller to judge: an error page can be a
+    bot wall it must give up at.
+
+    Raises ``Refused`` (not allowed) or ``NetError`` (failed), never naming the
+    address's path or query."""
+    first = check_url(url, allow_http=True)
+    transports = _Transports(transport)
+    return _within(timeout, "netguard-fetch", transports,
+                   lambda: _fetch(first, url, max_bytes, timeout, accept, check, transports, resolver))
+
+
+def _canonical(t: Target) -> str:
+    return f"{t.scheme}://{t.host_header}{t.target}"
+
+
+def _fetch(t: Target, url: str, max_bytes: int, timeout: float, accept: tuple[str, ...],
+           check: Callable[[str], None] | None, transports: _Transports, resolver: Resolver | None) -> Page:
+    start = _monotonic()
+    seen: set[str] = set()
+    current = url.strip().split("#", 1)[0]
+    for hop in range(MAX_HOPS + 1):
+        seen.add(_canonical(t))
+        if check is not None:
+            check(current)
+        response = _get(t, accept, timeout, transports.new(), resolver)
+        try:
+            if 300 <= response.status_code < 400:
+                location = response.headers.get("location", "").strip()
+                if not location:
+                    raise NetError(f"the site answered {response.status_code} without saying where to go")
+                if hop == MAX_HOPS:
+                    raise Refused(f"the page sent Logr through too many redirects (more than {MAX_HOPS})")
+                current = urljoin(current, location).split("#", 1)[0]
+                t = check_url(current, allow_http=True)
+                if _canonical(t) in seen:
+                    raise Refused("the page redirects in a loop")
+                continue
+            ctype = response.headers.get("content-type", "")
+            if 200 <= response.status_code < 300 and not _accepted(_media_type(ctype), accept):
+                raise Refused(f"the address isn't a web page Logr can read (it is {_media_type(ctype) or 'unknown'})")
+            body = _read(response, max_bytes, start, timeout)
+            return Page(current, response.status_code, ctype, body,
+                        {k.lower(): v for k, v in response.headers.items()}, hop)
+        finally:
+            response.close()
+    raise AssertionError("unreachable")  # pragma: no cover - the loop returns or raises
+
+
+def _accepted(media_type: str, accept: tuple[str, ...]) -> bool:
+    return any(media_type == a or media_type in _HTML_ALIASES.get(a, ()) for a in accept)
+
+
+def _get(t: Target, accept: tuple[str, ...], timeout: float, tr: httpx.BaseTransport,
+         resolver: Resolver | None) -> httpx.Response:
+    """One GET to the address ``t`` resolves to (checked), its headers read."""
+    ip = resolve_public(t, resolver)
+    host = f"[{ip}]" if ":" in ip else ip
+    extensions: dict = {"timeout": {"connect": timeout, "read": timeout, "write": timeout, "pool": timeout}}
+    if not t.is_ip:
+        extensions["sni_hostname"] = t.host
+    request = httpx.Request("GET", f"{t.scheme}://{host}:{t.port}{t.target}", extensions=extensions,
+                            headers={"Host": t.host_header, "User-Agent": USER_AGENT, "Accept": ", ".join(accept),
+                                     "Accept-Encoding": "gzip, deflate"})
+    try:
+        return tr.handle_request(request)
+    except httpx.HTTPError as exc:
+        raise NetError(f"network error ({type(exc).__name__})") from None
+
+
+def _read(response: httpx.Response, max_bytes: int, start: float, timeout: float) -> bytes:
+    """The body, decompressed, refused past ``max_bytes`` (a compression bomb
+    included: it is unpacked a piece at a time)."""
+    too_big = Refused(f"the page is larger than {max_bytes / 1_000_000:g} MB, more than Logr reads")
+    declared = response.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > max_bytes:
+        raise too_big
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if encoding not in ("", "identity", "gzip", "x-gzip", "deflate"):
+        raise NetError(f"the page is compressed in a way Logr doesn't read ({encoding[:20]})")
+    unpack = zlib.decompressobj(wbits=47) if encoding not in ("", "identity") else None  # 47: gzip or zlib header
+    body = bytearray()
+    try:
+        for chunk in response.stream:  # type: ignore[union-attr]
+            if _monotonic() - start > timeout:
+                raise NetError(f"the page took too long (over {timeout:g} s)")
+            if unpack is None:
+                body += chunk
+            else:
+                body += unpack.decompress(chunk, max_bytes + 1 - len(body))
+                if unpack.unconsumed_tail:
+                    raise too_big
+            if len(body) > max_bytes:
+                raise too_big
+        if unpack is not None:
+            body += unpack.flush()
+    except httpx.HTTPError as exc:
+        raise NetError(f"network error ({type(exc).__name__})") from None
+    except zlib.error:
+        raise NetError("the page's compressed data is broken") from None
+    if len(body) > max_bytes:
+        raise too_big
+    return bytes(body)

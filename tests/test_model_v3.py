@@ -206,7 +206,7 @@ def test_a_v5_database_gets_the_columns_filled_from_its_records(tmp_path, monkey
     db.commit()
     monkeypatch.undo()
     v = db.execute("SELECT version FROM catalog_version").fetchone()[0]
-    assert migrations.migrate(db) == [6, 7]
+    assert migrations.migrate(db) == [6, 7, 8]
     assert db.execute("SELECT owner, kind, country_code FROM hackathons").fetchone() == (None, "case_study", "GB")
     assert db.execute("SELECT version FROM catalog_version").fetchone()[0] == v
     with db:

@@ -4,6 +4,7 @@ import {
   ChannelState,
   ContactEmail,
   EnabledSources,
+  ExtractionState,
   ForOperator,
   GrievanceContact,
   LegalPage,
@@ -147,6 +148,40 @@ export default function PrivacyPage() {
             until you undo it or delete your account; they are in your data download.
           </li>
           <li>
+            <strong>Hackathons read from text.</strong> Where this server offers it, you can ask Logr to read a
+            hackathon from text you paste, from a page whose address you give, from an email you forward or from the
+            browser extension. Each time, Logr keeps a draft for you to check: the details it read, the words of the
+            text each came from, where the text came from (and the page&apos;s address), a fingerprint (hash) of the
+            text, and whether you saved or discarded it. The text you send is not kept, only those quoted words.
+            Nothing becomes a hackathon until you confirm it, and what you confirm is kept like a hackathon you add by
+            hand (above). Drafts are deleted after <Period k="draft_days" />, are in your data download, and are
+            deleted with your account.
+          </li>
+          <li>
+            <strong>Forwarding email to Logr.</strong> If you turn it on, Logr gives you a private address to forward
+            announcements to and keeps its secret part until you turn it off or delete your account. For each email
+            that arrives there, it keeps the email&apos;s message id and when it came, so that no email is read twice,
+            for <Period k="ingest_message_days" />. The email itself is read and not kept; what it says becomes a draft
+            (above).
+          </li>
+          <li>
+            <strong>Access tokens.</strong> If you create one (for the browser extension or your own scripts): the name
+            you give it, a fingerprint (hash) of the token, never the token itself, its first few characters so you can
+            tell your tokens apart, when it was created and last used, and when it expires or was revoked. You can
+            revoke a token in Settings at any time; a revoked or expired one is deleted{" "}
+            <Period k="api_token_gone_days" /> later. Token names are in your data download, never the fingerprints.
+            Deleted with your account.
+          </li>
+          <li>
+            <strong>Use of the AI provider.</strong> Each time Logr asks the AI provider (below) to read a text for you:
+            when, what for, the model, how many tokens it took, what it cost and whether it worked, to keep to the daily
+            limit per person and this server&apos;s monthly budget. These records show who asked for{" "}
+            <Period k="llm_usage_user_days" />; after that, and as soon as you delete your account, they no longer say
+            whose they were, and they are deleted after <Period k="llm_usage_days" />. So that the same text isn&apos;t
+            paid for twice, the server keeps the provider&apos;s answer for a text (the details read and their quoted
+            words, not the text and not who sent it) for <Period k="llm_cache_days" />.
+          </li>
+          <li>
             <strong>Email addresses you confirm.</strong> Each address you asked reminders to go to, when you confirmed
             it, and whether mail to it bounced. While a confirmation link is outstanding, a fingerprint of its token;
             the link works for <Period k="email_link_hours" unit="hours" />. An address you never confirmed is dropped
@@ -238,9 +273,21 @@ export default function PrivacyPage() {
             <ForOperator>name your hosting and backup providers and the country the data is in</ForOperator>
           </li>
           <li>
-            <strong>An AI (LLM) provider: not used today.</strong> A later version of Logr may send text that users paste
-            in (such as a hackathon announcement) to an AI provider to read the dates. This page will name the provider
-            before that is switched on.
+            <strong>An AI (LLM) provider</strong>
+            <ExtractionState />, if you ask Logr to read a hackathon from text: the text you paste or forward, or the
+            text of the page whose address you give, is sent to it with that address, today&apos;s date and your
+            timezone, so it can read the details. Nothing else that identifies you is sent (not your name, email address
+            or account), but the text itself may name people, so send only what you are happy for it to read.{" "}
+            {/* PHASE 10 (a): name the provider presets the client supports and what each keeps of a request. */}
+            <ForOperator>
+              name your AI provider and model host, the country they process data in, and whether they keep or train
+              on what they are sent
+            </ForOperator>
+          </li>
+          <li>
+            <strong>Pages you ask Logr to read:</strong> Logr fetches the page from its site itself, saying it is Logr;
+            the site sees this server&apos;s address, not yours. Logr reads no LinkedIn pages and none whose site asks
+            automated programs to stay away; for those it asks you to paste the text instead.
           </li>
           <li>
             <strong>The hackathon sources:</strong> when Logr syncs, it fetches their public listings. Nothing about you
@@ -305,8 +352,9 @@ export default function PrivacyPage() {
         <ul>
           <li>
             <strong>See and take your data:</strong> <Link href="/settings/#account-h">Settings → Account</Link> →
-            &quot;Download your data&quot; gives a file with your account, tracked hackathons, saved searches, preferences
-            and email addresses. For anything not in it (for example reminder records), write to <ContactEmail />.
+            &quot;Download your data&quot; gives a file with your account, tracked hackathons, saved searches, preferences,
+            email addresses, drafts read from text and the names of your access tokens. For anything not in it (for
+            example reminder records), write to <ContactEmail />.
           </li>
           <li>
             <strong>Correct it:</strong> change anything you entered in the dashboard. Your name and picture come from
@@ -314,8 +362,9 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>Delete it:</strong> <Link href="/settings/#account-h">Settings → Account</Link> → &quot;Delete
-            account&quot; removes your account and everything listed above at once. Copies in backups disappear as the
-            backups are replaced. <ForOperator>how long backups are kept</ForOperator>
+            account&quot; removes your account and everything listed above at once, except that records of the AI
+            provider&apos;s use stay, no longer saying whose they were, so the monthly budget still counts them. Copies
+            in backups disappear as the backups are replaced. <ForOperator>how long backups are kept</ForOperator>
           </li>
           <li>
             <strong>Stop reminders:</strong> remove the destination in Settings. <strong>Sign out everywhere:</strong>{" "}
@@ -366,7 +415,8 @@ export default function PrivacyPage() {
 
       <Section id="security" title="Security">
         <p>
-          Session tokens, confirmation links and invite codes are stored only as fingerprints. The server must run over
+          Session tokens, access tokens, confirmation links and invite codes are stored only as fingerprints. The server
+          must run over
           HTTPS. Every change needs a header other sites can&apos;t send, and request rates are limited. If a breach puts
           your data at risk, the operator will tell you and the authorities as the law requires.
         </p>

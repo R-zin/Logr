@@ -34,6 +34,13 @@ hand that isn't in the file is refused. ``not_interested`` (hidden listings)
 keeps only listings that exist here and the importer may see. ``suggestions``
 are for the user to see and aren't imported: they were decisions on this
 server.
+
+Phase 10 added two lists for the user to read, which import ignores (so the
+format is still version 2): ``ingest_drafts`` (what extractions proposed) and
+``api_tokens`` (personal access tokens by name and dates; never their hash or
+prefix). Not exported: the forwarding address's token (a credential, like the
+calendar feed's), the ids of emails already read and LLM usage records
+(bookkeeping, like ``notify_*``).
 """
 
 from __future__ import annotations
@@ -130,7 +137,34 @@ def export_user(db: sqlite3.Connection, user_id: str) -> dict[str, Any]:
     return {"format": FORMAT, "version": VERSION, "schema_version": migrations.version(db),
             "exported_at": _now_iso(), "user_id": user_id, "user": user, "tables": tables,
             "email_addresses": emails, "hackathons": _own_listings(db, user_id),
-            "suggestions": _suggestions(db, user_id), "workspaces": _memberships(db, user_id)}
+            "suggestions": _suggestions(db, user_id), "workspaces": _memberships(db, user_id),
+            "ingest_drafts": _drafts(db, user_id), "api_tokens": _token_names(db, user_id)}
+
+
+def _drafts(db: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:
+    """What extractions proposed to the user (Phase 10.1), for them to read; not
+    imported (a draft is short-lived, and a confirmed one is a listing already).
+    Without the input's hash: bookkeeping."""
+    out = []
+    for created_at, kind, url, status, saved_uid, draft in db.execute(
+            "SELECT created_at, source_kind, source_url, status, saved_uid, draft FROM ingest_drafts"
+            " WHERE user_id = ? ORDER BY id", (user_id,)):
+        try:
+            parsed = json.loads(draft)
+        except ValueError:
+            parsed = None
+        out.append({"created_at": created_at, "source_kind": kind, "source_url": url, "status": status,
+                     "saved_uid": saved_uid, "draft": parsed})
+    return out
+
+
+def _token_names(db: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:
+    """The user's personal access tokens (Phase 10.2) by name and dates, for them
+    to read; not imported. Never the hash or the prefix: no part of a credential
+    goes into a file."""
+    cols = ("name", "created_at", "last_used_at", "expires_at", "revoked_at")
+    return [dict(zip(cols, tuple(r), strict=True)) for r in db.execute(
+        f"SELECT {', '.join(cols)} FROM api_tokens WHERE user_id = ? ORDER BY id", (user_id,))]
 
 
 def _memberships(db: sqlite3.Connection, user_id: str) -> list[dict[str, Any]]:
@@ -506,8 +540,10 @@ def import_user(db: sqlite3.Connection, data: Any, user_id: str, *, replace: boo
 def delete_user(db: sqlite3.Connection, user_id: str) -> dict[str, int]:
     """Delete every row of ``user_id`` (all of ``migrations.USER_TABLES``, their
     own board's ``SCOPE_TABLES`` rows and the ``users`` row) in one transaction;
-    return rows deleted per table. Invites the user created or used are kept for
-    the admin's records, without the id. So are suggestions they reviewed as an
+    return rows deleted per table. Rows of ``migrations.USER_FORGOTTEN`` (the
+    LLM usage records the monthly budget counts) stay without their ``user_id``.
+    Invites the user created or used are kept for the admin's records, without
+    the id. So are suggestions they reviewed as an
     admin. The hackathons they added by hand go, with everything keyed on them;
     community listings they suggested stay public, without their login.
 
@@ -525,7 +561,8 @@ def delete_user(db: sqlite3.Connection, user_id: str) -> dict[str, int]:
         own = Scope.user(user_id).key
         out = {t: db.execute(f"DELETE FROM {t} WHERE scope_id=?", (own,)).rowcount
                for t in migrations.SCOPE_TABLES}
-        out |= {t: db.execute(f"DELETE FROM {t} WHERE user_id=?", (user_id,)).rowcount
+        out |= {t: db.execute(f"UPDATE {t} SET user_id = NULL WHERE user_id=?" if t in migrations.USER_FORGOTTEN
+                              else f"DELETE FROM {t} WHERE user_id=?", (user_id,)).rowcount
                 for t in migrations.USER_TABLES}
         for table, col, gone in migrations.USER_REFS:
             db.execute(f"UPDATE {table} SET {col} = ? WHERE {col} = ?", (gone, user_id))

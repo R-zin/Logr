@@ -137,3 +137,10 @@ export function ChannelState({ channel }: { channel: keyof SiteInfo["channels"] 
   if (value === false) return <span className="text-muted"> (not set up on this server)</span>;
   return null;
 }
+
+/** "(not used on this server)" when reading hackathons from text isn't set up. */
+export function ExtractionState() {
+  const { value } = useField((s) => s.extraction);
+  if (value === false) return <span className="text-muted"> (not used on this server)</span>;
+  return null;
+}

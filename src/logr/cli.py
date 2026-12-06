@@ -42,6 +42,7 @@ from logr import (
     error_reporting,
     ics,
     limits,
+    llmconfig,
     locks,
     logging_config,
     manual,
@@ -669,6 +670,7 @@ def _check_log_format() -> None:
         scopes.workspaces_enabled()  # LOGR_WORKSPACES
         limits.workspaces_per_user()  # LOGR_WORKSPACES_PER_USER (Phase 9.2)
         limits.workspace_members()  # LOGR_WORKSPACE_MEMBERS
+        llmconfig.load()  # LOGR_LLM_* (Phase 10): the message never holds the API key
     except ValueError as exc:
         raise CliError(str(exc), 2) from None
 
@@ -963,7 +965,14 @@ def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
           f"(+{p.date_changes} date changes), {p.sessions} expired sessions, "
           f"{p.disabled_listings} listings from sources turned off (LOGR_SOURCES) that nobody tracks, "
           f"{p.trash} untracked hackathons in the trash > {retention.TRASH_DAYS} days, "
-          f"{p.invite_emails} addresses of expired workspace invites.")
+          f"{p.invite_emails} addresses of expired workspace invites, "
+          f"{p.drafts} drafts (> {limits.INGEST_DRAFT_DAYS} days), "
+          f"{p.ingest_messages} ids of forwarded emails (> {limits.INGEST_MESSAGE_DAYS} days), "
+          f"{p.llm_cache} cached extractions (> {limits.LLM_CACHE_DAYS} days), "
+          f"{p.llm_usage} extraction usage records (> {limits.LLM_USAGE_DAYS} days; "
+          f"{p.llm_usage_forgotten} more no longer say whose, > {limits.LLM_USAGE_USER_DAYS} days), "
+          f"{p.api_tokens} access tokens revoked or expired > {limits.API_TOKEN_GONE_DAYS} days ago, "
+          f"{p.round_checks} round checks of listings that are gone.")
     return 0
 
 

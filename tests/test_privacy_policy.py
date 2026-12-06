@@ -56,6 +56,12 @@ TABLES = {
     "tracked_notes": "your notes",
     "workspace_members": "your membership and role",
     "tracked_mutes": "which of its hackathons you muted",
+    # Phase 10: reading hackathons from text, forwarding email, access tokens, the AI provider's use
+    "ingest_drafts": "Logr keeps a draft for you to check",
+    "ingest_mailboxes": "a private address to forward announcements to and keeps its secret part",
+    "ingest_messages": "it keeps the email's message id and when it came, so that no email is read twice",
+    "api_tokens": "a fingerprint (hash) of the token, never the token itself",
+    "llm_usage": "Each time Logr asks the AI provider (below) to read a text for you",
 }
 
 # Phase 9.2: what other members see, and what a workspace keeps
@@ -118,7 +124,7 @@ def test_sign_in_providers_and_the_permissions_asked_for(privacy):
 def test_every_outside_service_is_named(privacy):
     section = privacy.split('<Section id="third-parties"', 1)[1].split("<Section ", 1)[0]
     for service in ("GitHub or Google", "The operator's email provider", "Telegram", "Discord", "ntfy", "Your webhook",
-                    "Hosting and backups:", "An AI (LLM) provider: not used today."):
+                    "Hosting and backups:", "An AI (LLM) provider", "Pages you ask Logr to read:"):
         assert f"<strong>{service}</strong>" in section, service
 
 
@@ -256,3 +262,35 @@ def test_the_four_parts_of_phase_9_together_are_described(privacy):
                   "and of each workspace board you open on it (with what its members added)",
                   "the copy of a workspace's board goes once you are no longer in that workspace"):
         assert words in privacy, words
+
+
+def test_reading_hackathons_from_text_is_described(privacy, tmp_path):
+    # Phase 10: what an extraction keeps, what the provider gets, and what an account deletion leaves
+    from logr import ingest_policy, userdata
+    from logr.store import Store
+
+    db = Store(tmp_path / "p.db").db
+    columns = {t: {r[1] for r in db.execute(f"PRAGMA table_info({t})")} for t in ("ingest_drafts", "llm_cache")}
+    assert not {"text", "input", "input_text"} & columns["ingest_drafts"]  # only a fingerprint of the text
+    assert "user_id" not in columns["llm_cache"]  # the cache doesn't say who sent it
+    assert migrations.USER_FORGOTTEN == ("llm_usage",)
+    export = userdata.export_user(db, "nobody")
+    assert {"ingest_drafts", "api_tokens"} <= set(export) and "llm_usage" not in export
+    assert "linkedin.com" in ingest_policy.NEVER_FETCH
+    for words in ("The text you send is not kept, only those quoted words.",
+                  "Nothing becomes a hackathon until you confirm it",
+                  "they no longer say whose they were",
+                  "the provider's answer for a text (the details read and their quoted words, not the text and not who "
+                  "sent it)",
+                  "Token names are in your data download, never the fingerprints.",
+                  "drafts read from text and the names of your access tokens",
+                  "except that records of the AI provider's use stay, no longer saying whose they were",
+                  "Session tokens, access tokens, confirmation links and invite codes are stored only as fingerprints.",
+                  "with that address, today's date and your timezone",
+                  "Nothing else that identifies you is sent (not your name, email address or account)",
+                  "Logr reads no LinkedIn pages and none whose site asks automated programs to stay away"):
+        assert words in privacy, words
+    # whether it is on comes from the server; naming the provider is left to fill in, and marked
+    assert "<ExtractionState />" in privacy and "extraction: boolean" in (WEB / "lib" / "site.ts").read_text()
+    section = privacy.split("<strong>An AI (LLM) provider</strong>", 1)[1].split("</li>", 1)[0]
+    assert "PHASE 10 (a): name the provider" in section and "<ForOperator> name your AI provider" in section
