@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { CreditChoice, MySuggestions, useCanCredit } from "@/components/Contributions";
+import { IngestPanel } from "@/components/IngestPanel";
 import { ListingForm } from "@/components/ListingForm";
 import { PageHeader, PageSection, RequireUser, Skeleton, cx, useDocTitle } from "@/components/ui";
 import { api, contributions, type ListingOut } from "@/lib/api";
@@ -111,6 +112,7 @@ function Add() {
   return (
     <RequireUser what="add hackathons">
       <PageHeader title="Add a hackathon" subtitle="Know of one Logr doesn't list? Add it for yourself, or suggest it for everyone." />
+      <IngestPanel tz={tz} now={now} />
       <AddForm onSuggested={suggested} />
       <PageSection id="added-h" title="Added by you" subtitle="Only you see these." className="mt-10">
         <AddedByYou tz={tz} now={now} />

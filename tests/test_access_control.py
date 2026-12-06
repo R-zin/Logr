@@ -26,6 +26,12 @@ with the same body as for a made-up id, and nothing changes; a member below
 the role it needs gets 403, and nothing changes; a member with it gets
 through; a removed member gets 404 at once; with workspaces off, 404.
 
+Phase 10.1-10.2: each user has a pending draft read from text (``draft``),
+made through ``POST /api/ingest`` with a ``FakeExtractor`` standing in for the
+extractor and a confirmed email address (extraction needs one). Saving it
+with ``?workspace_id=`` (to track it on that board) is checked like every
+tracking route.
+
 Each test runs on a copy of one database built once through the API.
 """
 from __future__ import annotations
@@ -43,7 +49,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import logr.sync
-from logr import accounts, notify, unsubscribe, userdata
+from logr import accounts, extract, notify, unsubscribe, userdata
 from logr.api import create_app
 from logr.auth import SESSION_COOKIE, AuthConfig
 from logr.models import Hackathon, Source
@@ -90,6 +96,7 @@ class Owner:
     # Phase 9 together: on their workspace's board
     ws_note: int = 0  # Dave's note on ``uid`` (an editor may change his own note; the owner anyone's)
     ws_trashed: str = ""  # a hackathon untracked from it (in the workspace's trash)
+    draft: int = 0  # Phase 10.1: their pending draft read from text
 
 
 @dataclass(frozen=True)
@@ -312,6 +319,17 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("PUT", "/api/tracked/{uid}/todos/{item_id}/assignee"): Route(OWNED, lambda o: [
         Call("PUT", f"/api/tracked/{o.uid}/todos/{o.todo}/assignee", {"assignee_id": None}),
         Call("PUT", f"/api/tracked/{SHARED}/todos/{o.shared_todo}/assignee", {"assignee_id": o.user_id})]),
+    # Phase 10.1-10.2: drafts read from text (each user's pending one, made in _populate)
+    ("POST", "/api/ingest"): Route(PER_USER, lambda o: [
+        Call("POST", "/api/ingest", {"text": f"{o.name} pasted another hackathon"})], ok=201),
+    ("GET", "/api/ingest/drafts"): Route(PER_USER, lambda o: [
+        Call("GET", "/api/ingest/drafts"), Call("GET", "/api/ingest/drafts", params={"status": "pending"})]),
+    ("GET", "/api/ingest/drafts/{draft_id}"): Route(OWNED, lambda o: [Call("GET", f"/api/ingest/drafts/{o.draft}")]),
+    ("POST", "/api/ingest/drafts/{draft_id}/save"): Route(OWNED, lambda o: [
+        Call("POST", f"/api/ingest/drafts/{o.draft}/save", {"listing": {"title": "mallory saved it"},
+                                                             "track": True, "suggest": True})]),
+    ("DELETE", "/api/ingest/drafts/{draft_id}"): Route(OWNED, lambda o: [
+        Call("DELETE", f"/api/ingest/drafts/{o.draft}")], ok=204),
 }
 
 
@@ -385,6 +403,9 @@ IN_WORKSPACE: dict[tuple[str, str], Route] = {
         Call("GET", f"/api/hackathons/{o.uid}", params=_ws(o))], need=VIEWER),
     ("GET", "/api/calendar"): Route(WORKSPACE, lambda o: [
         Call("GET", "/api/calendar", params=_ws(o, **{"from": FROM, "to": TO}))], need=VIEWER),
+    # Phase 10.1: a confirmed draft tracked on the workspace's board
+    ("POST", "/api/ingest/drafts/{draft_id}/save"): Route(WORKSPACE, lambda o: [
+        Call("POST", f"/api/ingest/drafts/{o.draft}/save", {"track": True}, _ws(o))], need=EDITOR),
 }
 
 
@@ -458,7 +479,8 @@ def _populate(c: TestClient, name: str, uid: str, n: int) -> dict[str, Any]:
     (session,) = _ok(c.get("/api/me/sessions"))["sessions"]
     own = _ok(c.post("/api/hackathons", headers=CSRF, json=_listing(f"{name}'s own hackathon")), 201)
     suggestion = _ok(c.post("/api/suggestions", headers=CSRF, json={"listing": _listing(f"{name} suggests")}), 201)
-    return {"manual_uid": own["uid"], "suggestion_id": suggestion["id"],
+    draft = _ok(c.post("/api/ingest", headers=CSRF, json={"text": f"{name} pasted a hackathon"}), 201)
+    return {"manual_uid": own["uid"], "suggestion_id": suggestion["id"], "draft": draft["id"],
             "todo": next(i["id"] for i in todo["checklist"] if i["text"] == f"{name} todo"),
             "shared_todo": next(i["id"] for i in shared["checklist"] if i["text"] == f"{name} shared todo"),
             "session_id": session["id"], "feed_token": feed["url"].split("token=")[1],
@@ -500,6 +522,22 @@ def _workspaces_on():
         yield
 
 
+def _drafted(name: str) -> extract.Extraction:
+    return extract.Extraction.model_validate({
+        "is_hackathon": True, "reason": "a hackathon",
+        "title": {"value": f"{name}'s drafted hack", "confidence": "high", "evidence": f"{name} pasted"},
+        "url": {"value": f"https://{name}.example.org/hack", "confidence": "low", "evidence": None}})
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _extraction_on():
+    """Phase 10.1: a fake extractor answers for each user by name."""
+    fake = extract.FakeExtractor({name: _drafted(name) for name in ("alice", "bob")})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(extract, "get_extractor", lambda db, config=None: fake)
+        yield
+
+
 @dataclass(frozen=True)
 class Template:
     db: Path
@@ -524,6 +562,8 @@ def template(tmp_path_factory) -> Template:
                            ("github:1003", "carol"), ("github:1004", "dave")]:
         s.db.execute("INSERT INTO users (id, provider, login, name, created_at) VALUES (?, 'github', ?, ?, ?)",
                      (user_id, login, login.title(), NOW.isoformat()))
+        s.db.execute("INSERT INTO email_addresses (user_id, address, confirmed_at) VALUES (?, ?, ?)",
+                     (user_id, f"{login}-confirmed@example.com", NOW.isoformat()))  # Phase 10.1 needs one
         s.db.commit()
         tokens[login] = accounts.start_session(s.db, user_id, f"{login}'s browser")
     s.close()

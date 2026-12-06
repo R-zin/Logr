@@ -988,3 +988,62 @@ export const workspacesApi = {
   myBoard: () => request<TrackedOut[]>("GET", "/tracked", { query: noScope }),
 };
 
+// ===== Phase 10.1-10.2 (p10b): hackathons read from text or a link ===========================
+
+export type Confidence = "high" | "medium" | "low";
+
+/** How far to trust one value of a draft. */
+export interface DraftField {
+  confidence: Confidence;
+  /** The words of the text it was read from (shortened). */
+  evidence: string | null;
+  /** false: the quote isn't in the text; null: Logr's own value (the page's address). */
+  evidence_found: boolean | null;
+  /** A date without a time, or in a zone the text doesn't state. */
+  approximate: boolean;
+  /** A date: the zone it was read in. */
+  tz: string | null;
+}
+
+export type DraftStatus = "pending" | "saved" | "discarded";
+
+/** POST /api/ingest, GET /api/ingest/drafts/{id}: what an extraction proposes. */
+export interface IngestDraft {
+  id: number;
+  created_at: string;
+  source_kind: "text" | "url" | "email" | "extension";
+  source_url: string | null;
+  status: DraftStatus;
+  saved_uid: string | null;
+  is_hackathon: boolean;
+  reason: string | null;
+  /** Within what POST /api/hackathons takes; title and url may be missing. */
+  values: Omit<ListingIn, "title" | "url"> & { title: string | null; url: string | null };
+  fields: Record<string, DraftField>;
+  /** Read from the text, shown, not saved. */
+  hints: { eligibility: string | null; entry_fee: string | null };
+  warnings: string[];
+  truncated: boolean;
+}
+
+export interface IngestSaved {
+  draft: IngestDraft;
+  hackathon: ListingOut;
+  suggestion: Suggestion | null;
+  tracked: TrackedOut | null;
+}
+
+export const ingestApi = {
+  /** Exactly one of text or url. 403 without a confirmed email; 429/503 at the daily cap or budget. */
+  read: (body: { text?: string; url?: string; tz?: string }) => request<IngestDraft>("POST", "/ingest", { body }),
+  drafts: (status?: DraftStatus) => request<{ drafts: IngestDraft[] }>("GET", "/ingest/drafts", { query: { status } }),
+  /** The confirmation: saved as a hackathon added by hand. `workspaceId` with `track`: on that board. */
+  save: (
+    id: number,
+    body: { listing: Partial<ListingIn>; override_not_hackathon?: boolean; suggest?: boolean; credit?: boolean; track?: boolean },
+    workspaceId?: number | null,
+  ) => request<IngestSaved>("POST", `/ingest/drafts/${id}/save`, { body, query: { workspace_id: workspaceId ?? undefined } }),
+  discard: (id: number) => request<void>("DELETE", `/ingest/drafts/${id}`),
+};
+// ===== end of Phase 10.1-10.2 (p10b) =========================================================
+
