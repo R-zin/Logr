@@ -100,7 +100,7 @@ from logr import alerts, emailconfirm, limits, locks, migrations, netguard, unsu
 from logr.catalog import Listings, load_listings
 from logr.dedupe import best_records
 from logr.discovery import NotInterested
-from logr.models import Deadline, Hackathon, Source, defang, in_zone
+from logr.models import Deadline, Hackathon, Source, in_zone
 from logr.scopes import Scope, recipients, scopes_of
 from logr.searches import Preferences
 from logr.sources import CONNECTORS
@@ -488,10 +488,9 @@ def quiet_until(prefs: Mapping[str, str], now: datetime) -> datetime | None:
         return None
     # Phase 9 review: the night the clocks go back, the end's wall time comes twice; in the
     # repeated hour the first one may be past already, so it's the next one still ahead. The
-    # night they go forward it may not exist: the later reading, so they never end early.
+    # night they go forward it may not exist: fold=0 reads it with the offset from before, the
+    # later of the two readings, so they never end early.
     first, second = (datetime.combine(day, end, tzinfo=tz).replace(fold=f).astimezone(UTC) for f in (0, 1))
-    if first > second:  # skipped by the clocks
-        return first
     return next((at for at in (first, second) if at > now), None)
 
 

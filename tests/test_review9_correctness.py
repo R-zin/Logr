@@ -1,6 +1,7 @@
-"""Adversarial correctness review of Phase 9 (review9-cor). Each
-``test_reveals_bug_*`` fails on the code it was written against because of the
-bug it names; the docstring says what a user sees and where the cause is."""
+"""Adversarial correctness review of Phase 9 (review9-cor). The first twelve
+tests failed on the code they were written against because of the bug each
+names (they were ``test_reveals_bug_*`` until fixed); the docstring says what a
+user saw and where the cause was. The ones after them came with the fixes."""
 
 from __future__ import annotations
 
@@ -78,7 +79,7 @@ class _Fake:
 # --- 9.2 x the calendar feed: one hackathon on two of your boards ---------------------------------
 
 
-def test_reveals_bug_feed_drops_the_workspace_board_of_a_hackathon_also_on_your_own(store):
+def test_feed_drops_the_workspace_board_of_a_hackathon_also_on_your_own(store):
     """The feed keeps ONE row per uid (your own board's) and throws the
     workspace's row away before anything else is looked at (ics.py:200-204), so
     (a) a to-do the workspace assigned to you, and (b) every deadline of the
@@ -108,7 +109,7 @@ def test_reveals_bug_feed_drops_the_workspace_board_of_a_hackathon_also_on_your_
     assert missing == [], f"Alice's calendar feed lacks {missing}: {feed}"
 
 
-def test_reveals_bug_feed_alarms_for_a_todo_assigned_to_another_member(store):
+def test_feed_alarms_for_a_todo_assigned_to_another_member(store):
     """PLAN §4: "A to-do reminder goes to its assignee". The reminder pass
     follows it (notify._for_member), but the calendar feed puts every to-do of
     the workspace in every member's calendar with VALARMs (ics.py:242-252 loops
@@ -130,7 +131,7 @@ def test_reveals_bug_feed_alarms_for_a_todo_assigned_to_another_member(store):
 # --- 9.2 x 8.4 x account deletion ----------------------------------------------------------------
 
 
-def test_reveals_bug_deleting_an_account_wipes_the_workspaces_entry_for_its_hand_added_listing(store):
+def test_deleting_an_account_wipes_the_workspaces_entry_for_its_hand_added_listing(store):
     """The Phase 9 contract: deleting an account sets its notes in workspaces
     to "(deleted)" and keeps the workspace's data. But a hackathon the user
     added by hand and put on the team's board (members see it:
@@ -157,7 +158,7 @@ def test_reveals_bug_deleting_an_account_wipes_the_workspaces_entry_for_its_hand
 # --- 9.5 x 9.2: the stats of a workspace's board -------------------------------------------------
 
 
-def test_reveals_bug_workspace_stats_hide_a_listing_the_workspace_shares(store):
+def test_workspace_stats_hide_a_listing_the_workspace_shares(store):
     """Every member of a workspace sees a listing added by hand that the
     workspace tracks (Store.get_for / shared_with, PLAN §4), and its portfolio
     shows it; but the Stats page treats it as someone else's private listing:
@@ -186,8 +187,9 @@ def _upsert(store, monkeypatch, h, at):
     store.upsert_many([h])
 
 
-@pytest.mark.parametrize("change", ["Bob mutes it", "the team untracks it", "Bob is removed from the workspace"])
-def test_reveals_bug_an_alert_held_by_quiet_hours_is_sent_after_a_mute_untrack_or_removal(store, monkeypatch, change):
+@pytest.mark.parametrize("change", ["Bob mutes it", "the team untracks it", "Bob is removed from the workspace",
+                                    "nothing changes"])
+def test_an_alert_held_by_quiet_hours_is_sent_after_a_mute_untrack_or_removal(store, monkeypatch, change):
     """A moved alert that Bob's quiet hours hold is parked in notify_retry
     (notify.py:943-947 -> _keep_for_retry) and replayed verbatim when they end
     (notify.py:935-941 appends every retry without asking whether Bob still
@@ -196,6 +198,7 @@ def test_reveals_bug_an_alert_held_by_quiet_hours_is_sent_after_a_mute_untrack_o
     removed member loses access immediately", yet he is told about the team's
     board in the morning."""
     _upsert(store, monkeypatch, jam(registration_closes_at=D + timedelta(days=10)), T0 - timedelta(days=1))
+    monkeypatch.setattr(workspaces, "utcnow", lambda: T0)  # Bob joined before the change (moved alerts check)
     wid = team(store.db)
     board = Scope.workspace(wid)
     Tracker(store.db, board, actor_id=ALICE).track(UID)
@@ -208,20 +211,25 @@ def test_reveals_bug_an_alert_held_by_quiet_hours_is_sent_after_a_mute_untrack_o
     _upsert(store, monkeypatch, jam(registration_closes_at=D + timedelta(days=12)), night - timedelta(minutes=5))
     run_pass(store, night, CFG, channel_factory=sink.factory)  # held for Bob
     assert sink.sent == []
+    held = store.db.execute("SELECT key FROM notify_retry WHERE user_id = ?", (BOB,)).fetchall()
+    assert [k for (k,) in held if k.startswith("moved:")], held  # kept for the morning
     if change == "Bob mutes it":
         notify.set_muted(store.db, BOB, board, UID, True)
     elif change == "the team untracks it":
         Tracker(store.db, board, actor_id=ALICE).untrack(UID)
-    else:
+    elif change == "Bob is removed from the workspace":
         workspaces.remove_member(store.db, ALICE, wid, BOB)
     run_pass(store, datetime(2026, 12, 3, 8, 0, tzinfo=UTC), CFG, channel_factory=sink.factory)
-    assert [m.subject for _, _, m in sink.sent] == [], f"after {change}"
+    if change == "nothing changes":  # the control: held, then sent when the hours end
+        assert [m.subject for _, _, m in sink.sent if m.kind == "moved"] == ["📅 Deadline moved: Jam Hack"]
+    else:
+        assert [m.subject for _, _, m in sink.sent] == [], f"after {change}"
 
 
 # --- budgets: PLAN §6, GET /api/tracked with 50 tracked runs at most 10 statements -----------------
 
 
-def test_reveals_bug_a_workspace_board_with_a_shared_listing_breaks_the_statement_budget(tmp_path, monkeypatch):
+def test_a_workspace_board_with_a_shared_listing_breaks_the_statement_budget(tmp_path, monkeypatch):
     """docs/PERFORMANCE.md says a workspace's board with 50 tracked runs 10
     statements, like your own. It does only while none of them is a listing
     added by hand: then View.listing_for asks for the viewer's own listings
@@ -276,7 +284,7 @@ def test_reveals_bug_a_workspace_board_with_a_shared_listing_breaks_the_statemen
 # --- 9.2 x moved alerts: a member who joins later -------------------------------------------------
 
 
-def test_reveals_bug_a_new_member_gets_moved_alerts_from_before_they_joined(store, monkeypatch):
+def test_a_new_member_gets_moved_alerts_from_before_they_joined(store, monkeypatch):
     """Moved alerts are "changes since the previous pass, but never from before
     the user tracked it" (notify.py:1301): ``after = max(since, t.added_at)``.
     On a workspace's board ``added_at`` is when the TEAM tracked it, and a user
@@ -306,7 +314,7 @@ def test_reveals_bug_a_new_member_gets_moved_alerts_from_before_they_joined(stor
 # --- 9.4: "results are out" for a hackathon listed on Devpost and elsewhere ------------------------
 
 
-def test_reveals_bug_no_results_alert_when_you_track_the_non_devpost_copy(store, monkeypatch):
+def test_no_results_alert_when_you_track_the_non_devpost_copy(store, monkeypatch):
     """Only Devpost says whether winners are announced; the merged listing
     takes it from the Devpost twin (dedupe.FILLED_FROM_TWINS), so the dashboard
     shows "winners announced" whichever copy you track. But the alert reads
@@ -335,7 +343,7 @@ def test_reveals_bug_no_results_alert_when_you_track_the_non_devpost_copy(store,
 # --- 9.4 x reminders: editing a to-do -------------------------------------------------------------
 
 
-def test_reveals_bug_fixing_a_typo_in_a_todo_sends_its_reminder_again(store):
+def test_fixing_a_typo_in_a_todo_sends_its_reminder_again(store):
     """Phase 9.4 lets you edit a to-do's text. A reminder's key is
     ``rem:<uid>:<label>:<at>:<offset>`` and a to-do's label is ``todo: <text>``
     (notify._rem_key, notify.py:1196; tracking.upcoming), so after an edit the
@@ -359,7 +367,7 @@ def test_reveals_bug_fixing_a_typo_in_a_todo_sends_its_reminder_again(store):
 # --- 9.3: quiet hours on the night the clocks go back ---------------------------------------------
 
 
-def test_reveals_bug_quiet_hours_end_in_the_past_in_the_repeated_hour(store):
+def test_quiet_hours_end_in_the_past_in_the_repeated_hour(store):
     """On 1 Nov 2026 New York's 01:00-02:00 happens twice. In the second one,
     quiet hours "22:00-01:30" are taken to be on (the wall clock says 01:15)
     but to end at the FIRST 01:30, 05:30 UTC, already past
@@ -378,3 +386,78 @@ def test_reveals_bug_quiet_hours_end_in_the_past_in_the_repeated_hour(store):
     end = notify.quiet_until(p.all(), now)
     assert [m.subject for _, _, m in sink.sent] == ["⏰ Jam Hack — submission due in 45 minutes"], \
         f"held: quiet hours 'end' at {end:%H:%M} UTC, before now ({now:%H:%M} UTC)" if end else "held"
+
+
+def test_quiet_hours_end_when_they_should_on_both_nights_the_clocks_change(store):
+    """Both transitions of 2026 in New York. Back (1 Nov): in the first 01:15
+    the end is the first 01:30, in the second the second one. Forward
+    (8 Mar): 02:30 doesn't exist; the hours never end before it would have."""
+    p = {"tz": "America/New_York", "quiet_hours": "22:00-01:30"}
+    first, second = datetime(2026, 11, 1, 5, 15, tzinfo=UTC), datetime(2026, 11, 1, 6, 15, tzinfo=UTC)
+    assert notify.quiet_until(p, first) == datetime(2026, 11, 1, 5, 30, tzinfo=UTC)
+    assert notify.quiet_until(p, second) == datetime(2026, 11, 1, 6, 30, tzinfo=UTC)
+    spring = {"tz": "America/New_York", "quiet_hours": "22:00-02:30"}
+    end = notify.quiet_until(spring, datetime(2026, 3, 8, 6, 45, tzinfo=UTC))  # 01:45 EST, inside
+    assert end is not None and end >= datetime(2026, 3, 8, 7, 0, tzinfo=UTC)  # 03:00 EDT, when 02:30 is gone
+    assert notify.quiet_until(spring, datetime(2026, 3, 8, 7, 45, tzinfo=UTC)) is None  # 03:45 EDT: over
+
+
+# --- suspicions checked: the portfolio's Markdown, and a digest with nowhere to go ------------------
+
+
+def test_portfolio_markdown_doesnt_let_github_link_a_bare_address():
+    """portfolio.md_text promises "a title can't ... add a link", but GitHub
+    links a bare https://… or www.… (and a host name) in any table cell."""
+    from logr import portfolio
+
+    e = portfolio.Entry(uid="x:1", title="Win at https://evil.example/claim", url=None, organizer=None,
+                        source="x", date=None, status="won", placement="1st, see www.evil.example",
+                        prize_won="paid via evil.example", payout_status=None, results_at=None, links={},
+                        team=["visit https://evil.example"], archived=False)
+    md = portfolio.to_markdown([e])
+    assert "https://" not in md and "www." not in md and "evil.example" not in md, md
+    assert "Win at https" in md  # still readable
+
+
+def test_a_digest_waits_for_a_channel_that_can_deliver_it(store, monkeypatch):
+    """An alert digest for a user whose only channel can't be used yet (an
+    email address not confirmed) used up the period: the windows moved on and
+    those matches were never sent, even once the address was confirmed."""
+    from logr import alerts
+    from logr.searches import Filter, SavedSearches
+
+    user = "github:9"
+    on_at = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    s = SavedSearches(store.db, user)
+    s.save("ai", Filter(themes=["AI"]))
+    s.set_alert("ai", "daily", now=on_at)
+    Preferences(store.db, user).set("notify_email", "me@example.com")  # not confirmed
+    _upsert(store, monkeypatch, jam("ai1", themes=["AI"], submission_deadline=D + timedelta(days=60)),
+            on_at + timedelta(hours=2))
+    morning = datetime(2026, 12, 2, alerts.DIGEST_HOUR, tzinfo=UTC)
+    sink = Sink()
+    run_pass(store, morning, CFG, channel_factory=sink.factory)
+    assert sink.sent == []
+    with store.db:
+        store.db.execute("INSERT INTO email_addresses (user_id, address, confirmed_at) VALUES (?,?,?)",
+                         (user, "me@example.com", morning.isoformat()))
+    run_pass(store, morning + timedelta(hours=1), CFG, channel_factory=sink.factory)
+    assert [(name, m.kind) for name, _, m in sink.sent] == [("email", "digest")]
+    assert "Ai1 Hack" in sink.sent[0][2].text
+
+
+def test_a_todo_reminder_sent_before_keys_used_its_id_isnt_sent_again(store):
+    """notify_sent rows written before to-do reminders were keyed by id hold
+    the text: an upgrade in the middle of a reminder's window mustn't repeat it."""
+    store.upsert_many([jam(submission_deadline=D + timedelta(days=30))])
+    board = Tracker(store.db, Scope.user("local"))
+    board.track(UID, Status.REGISTERED)
+    board.add_todo(UID, "finish the deck", D)
+    p = Preferences(store.db, "local")
+    p.set("notify_email", "me@example.com")
+    p.set("remind_offsets", "1d")
+    notify.Outbox(store.db).mark_sent("local", f"rem:{UID}:todo: finish the deck:{D.isoformat()}:86400", "email",
+                                      D - timedelta(hours=23))  # what an older version wrote
+    sink = Sink()
+    run_pass(store, D - timedelta(hours=22), CFG, channel_factory=sink.factory)
+    assert sink.sent == []

@@ -496,6 +496,9 @@ function PutAway({
   onChanged: () => Promise<void>;
   onAnnounce: (s: string) => void;
 }) {
+  const { current } = useWorkspace();
+  // on a workspace's board only its owner deletes for good: it takes every member's notes (Phase 9 review)
+  const canDelete = !current || current.role === "owner";
   const [archived, setArchived] = useState<TrackedOut[]>([]);
   const [trash, setTrash] = useState<TrackedOut[]>([]);
   const [trashDays, setTrashDays] = useState<number | null>(null);
@@ -598,17 +601,19 @@ function PutAway({
               <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => act(() => api.restore(t.uid), `Restored ${titleOf(t)}`)}>
                 Restore
               </button>
-              <button
-                type="button"
-                className="btn-ghost btn-sm text-muted hover:text-warm"
-                disabled={busy}
-                onClick={() => {
-                  if (window.confirm(`Delete ${titleOf(t)} for good, with its notes, team and to-dos?`))
-                    void act(() => api.deleteForever(t.uid), `Deleted ${titleOf(t)}`);
-                }}
-              >
-                Delete now
-              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm text-muted hover:text-warm"
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.confirm(`Delete ${titleOf(t)} for good, with its notes, team and to-dos?`))
+                      void act(() => api.deleteForever(t.uid), `Deleted ${titleOf(t)}`);
+                  }}
+                >
+                  Delete now
+                </button>
+              )}
             </li>
           ))}
         </ul>

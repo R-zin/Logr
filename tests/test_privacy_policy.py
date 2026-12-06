@@ -9,12 +9,13 @@ GET /api/site (tests/test_site.py), so they can't drift.
 from __future__ import annotations
 
 import html
+import inspect
 import re
 from pathlib import Path
 
 import pytest
 
-from logr import accounts, auth, migrations, notify
+from logr import accounts, auth, migrations, notify, tracking
 from logr.api.site import RetentionOut
 from logr.searches import PREF_KEYS
 
@@ -244,8 +245,12 @@ def test_the_four_parts_of_phase_9_together_are_described(privacy):
     assert "muted" in userdata._memberships.__doc__
     offline_ts = (WEB / "lib" / "offline.ts").read_text()
     assert "withWorkspace" in offline_ts and "forgetOtherBoards" in (WEB / "lib" / "workspace.tsx").read_text()
+    # Phase 9 review: deleting for good from a workspace's board needs its owner (it was any editor)
+    assert "owner role" in inspect.getsource(tracking.Tracker.purge)
     for words in ("On a workspace's board, stopping moves it to the workspace's trash, which its members see and "
-                  "its editors can restore or empty",
+                  "its editors can restore; only its owner can delete one for good",
+                  "from then on it is the workspace's (its editors can change it, its owner delete it), it stays with "
+                  "the workspace if you leave or delete your account",
                   "moved a hackathon to the trash, restored, archived or deleted it",
                   "your data download lists your workspaces and what you muted on each",
                   "and of each workspace board you open on it (with what its members added)",

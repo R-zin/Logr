@@ -5,7 +5,7 @@ The web dashboard and any other client talk to this API. `logr serve` runs it wi
 ## Conventions
 - **JSON everywhere.** Timestamps are ISO-8601 UTC with a `Z` suffix, e.g. `"2026-12-04T22:00:00Z"`.
 - **Errors** look like `{"detail": "message"}`. The status codes are 400 (bad input, or a size limit reached), 401 (login needed), 403 (forbidden), 404 (unknown uid, search or todo), 413 (request body over 1 MiB), 422 (validation, FastAPI's default shape) and 429 (rate limited, with `Retry-After` in seconds). A date off either end of the calendar (say `0001-01-01T00:00:00+23:59`, which is in year 0 in UTC) is a 400, like any bad date.
-- **Rate limits** (`logr.api.ratelimit`, in memory). Per client address: sign-in redirects and callbacks (`GET /api/auth/*`) 30 per 10 minutes, other reads 1200 a minute, writes 600 a minute (everyone behind one address together, signed in or not). Per session (per address when signed out): writes 120 a minute. Per user: test notifications 5 an hour, confirmation emails 3 an hour, invites 50 an hour.
+- **Rate limits** (`logr.api.ratelimit`, in memory). Per client address: sign-in redirects and callbacks (`GET /api/auth/*`) 30 per 10 minutes, other reads 1200 a minute, writes 600 a minute (everyone behind one address together, signed in or not). Per session (per address when signed out): writes 120 a minute. Per user: test notifications 5 an hour, confirmation emails 3 an hour, invites 50 an hour, emailed invites 10 an hour. Per address invited by email: 3 a day from all inviters together.
   - The client address comes from `X-Forwarded-For` only when the connection is from `LOGR_TRUSTED_PROXIES`. An IPv6 client counts by its /64 network (one home connection or server has all of those addresses); an IPv4-mapped IPv6 address counts as its IPv4 address.
   - The session is the `logr_session` cookie the request is signed in with (the last one, if a request sends several), and only if it is a real session: a made-up cookie counts as signed out.
   - At most 50,000 keys are kept; past that the least recently used are forgotten.
@@ -122,7 +122,7 @@ Statuses, in pipeline order: `interested`, `applied`, `waitlisted`, `accepted`, 
 | `GET /api/tracked?archived=true` | — | archived ones too (by default they're left out) |
 | `GET /api/tracked?trash=true` | — | what's in the trash instead, most recently untracked first |
 | `PATCH /api/tracked/{uid}` | also `{"demo_url"?, "deck_url"?, "submission_url"?, "placement"?, "prize_won"?, "payout_status"?, "results_at"?, "archived"?: bool}`; null clears a field | `TrackedOut`; 400/422 if any field is bad, and then nothing in the request is saved |
-| `DELETE /api/tracked/{uid}` | — | 204: **moved to the trash**, with its notes, team and to-dos; `?forever=true` deletes it now (from the trash too) |
+| `DELETE /api/tracked/{uid}` | — | 204: **moved to the trash**, with its notes, team and to-dos; `?forever=true` deletes it now (from the trash too). On a workspace's board `forever` needs the owner role (403 for an editor, who moves it to the trash); `logr untrack --forever --ws` likewise. |
 | `POST /api/tracked/{uid}/restore` | — | `TrackedOut`; 404 if it isn't in the trash; 400 if it would go over the tracking limit |
 | `POST /api/tracked` | as before | for a uid in the trash: 200, restored as it was (the `status` given is ignored) |
 | `POST /api/tracked/archive-finished` | — | `{"archived": [uid]}`: every active one whose status is an outcome or whose hackathon is over (its latest end, start, submission or round date is past) |
@@ -195,15 +195,23 @@ email address (`login` is null for Google accounts).
 | `POST /api/workspaces/{id}/leave` | viewer | — | 204; 409 for the owner, who transfers ownership first |
 | `POST /api/workspaces/{id}/transfer` | owner | `{"user_id"}` | `WorkspaceOut` (you're an editor now) |
 | `GET /api/workspaces/{id}/invites` | owner | — | `{"invites": [{"id", "role", "created_by", "created_at", "expires_at", "max_uses", "uses", "email", "status": "open"\|"used"\|"expired"\|"revoked"}]}` (never tokens) |
-| `POST /api/workspaces/{id}/invites` | owner | `{"role"?: "editor", "max_uses"?: 1 (null: anyone with the link), "email"?}` | 201 `{"invite", "token", "url": "…/join/#TOKEN", "emailed"}`: the token is shown once (only its hash is kept); the link works for 7 days. With `email`: the server must send email and you must have a confirmed address (400 otherwise); at most 10 an hour (429). |
+| `POST /api/workspaces/{id}/invites` | owner | `{"role"?: "editor", "max_uses"?: 1 (null: anyone with the link), "email"?}` | 201 `{"invite", "token", "url": "…/join/#TOKEN", "emailed"}`: the token is shown once (only its hash is kept); the link works for 7 days. With `email`: the server must send email and you must have a confirmed address (400 otherwise); at most 10 an hour per inviter, and 3 a day to one address from all inviters together (429). The workspace's name and the inviter's display name are plain text in the email: anything that looks like a link or a host name in them gets look-alike dots and colons, so the only links are Logr's. |
 | `DELETE /api/workspaces/{id}/invites/{invite_id}` | owner | — | 204 |
 | `POST /api/workspaces/{id}/move` | editor | `{"uid"}` | `TrackedOut`: from your own board onto the workspace's, with its status history, team, to-dos and notes, in one transaction; 404 if it isn't on your board, 409 if the workspace tracks it already |
 | `GET /api/workspaces/{id}/events?uid=&limit=50&before=` | viewer | — | `{"events": [{"id", "uid", "actor_id", "kind", "detail", "at"}]}`, newest first. Kinds: `tracked`, `untracked` (into the trash), `restored`, `deleted` (for good), `archived`, `unarchived`, `moved_in`, `status` (detail `old>new`), `note`, `todo_done` (detail: its text), `joined`, `left`, `removed`, `role`, `owner` (detail: the member concerned) |
 | `GET /api/invites/{token}` | signed in | — | `{"workspace_id", "workspace_name", "role", "invited_by", "expires_at", "member"}` |
-| `POST /api/invites/{token}/accept` | signed in | — | `WorkspaceOut`; 404 `this invite link is unknown, used up, expired or revoked`. Invite tokens in paths are redacted from logs. |
+| `POST /api/invites/{token}/accept` | signed in | — | `WorkspaceOut`; 404 `this invite link is unknown, used up, expired or revoked`, also for someone the owner removed after that invite was made (a multi-use link still open): they need a new invite. Invite tokens in paths are redacted from logs. |
 
-A listing you added by hand becomes visible to a workspace's members while
-their board has it (moved there); nobody can put it on another board. The
+A listing you added by hand belongs to the board it is on. Once you put it on a
+workspace's board (track it there, or move it), it is the workspace's: its
+members see it, its editors edit it (`PUT /api/hackathons/{uid}`), its owner
+deletes it (`DELETE /api/hackathons/{uid}`), and it goes when the workspace
+deletes it for good from its board (or its trash is emptied) or the workspace
+is deleted. It no longer counts as yours (your limit, your export), so leaving
+the workspace, being removed, or deleting your account leaves the team's board
+as it is. Nobody can put it on another board. Deleting a listing never deletes
+another board's tracking of it: one that another board still has passes to
+that board instead. The
 `feed_workspaces` preference (`yes`/`no`, default yes) says whether your
 calendar feed includes your workspaces' boards.
 
@@ -329,8 +337,8 @@ The dashboard reads `?invite=` from the address bar, removes it, and sends it wi
 | Method & path | Body | Response |
 |---|---|---|
 | `POST /api/hackathons` | `ListingIn` | 201 `ListingOut`; 400 past `MANUAL_MAX` (200) per user |
-| `PUT /api/hackathons/{uid}` | `ListingIn` (replaces every field) | `ListingOut`; date changes are recorded and alert only the owner. 404 unless it is yours. |
-| `DELETE /api/hackathons/{uid}` | — | 204: the listing, its date history and your tracking of it are deleted. 404 unless it is yours. |
+| `PUT /api/hackathons/{uid}` | `ListingIn` (replaces every field) | `ListingOut`; date changes are recorded and alert only the board that has it. 404 unless it is yours, or a workspace's you are an editor of (403 for a viewer). |
+| `DELETE /api/hackathons/{uid}` | — | 204: the listing, its date history and your tracking of it are deleted. 404 unless it is yours, or a workspace's you own (403 for an editor or viewer); a workspace's goes with the workspace's tracking of it. |
 
 The CLI has the same commands: `logr add TITLE URL [--closes … --due … --mode … --theme …]`, `logr edit UID [...]` (`none` clears a field) and `logr remove UID`.
 
@@ -374,7 +382,7 @@ Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
 | `GET /api/tracked/{uid}/mute?workspace_id=` | signed in | `{"uid", "workspace_id", "muted": bool}` for the caller (Phase 9.3). 404 if the board doesn't track it; a workspace the caller isn't a member of is the same 404 `{"detail": "no such workspace"}` as every tracking route. |
 | `PUT /api/tracked/{uid}/mute?workspace_id=` | signed in | Mutes it for the caller only: no reminders or moved alerts about it from that board, and no calendar alarms. Other members of a workspace still get theirs; any member may mute, viewers too. 404 as above; 400 past `limits.MUTES_MAX`. |
 | `DELETE /api/tracked/{uid}/mute?workspace_id=` | signed in | Unmutes (also a hackathon no longer tracked there). |
-| `POST /api/unsubscribe?token=…` | the token is the credential (no cookie, no CSRF header) | One-click unsubscribe (RFC 8058, Phase 9.3): stops email for the token's kind of message (`reminder`, `moved`, `digest` or `account`) by taking email out of that kind's `notify_routes`; other channels keep it. 200 `{"kind", "done": true}`, also when repeated; 400 for a token this server didn't make. The token is the user id and kind, encrypted and signed with a key derived from `LOGR_SESSION_SECRET` (`logr.unsubscribe`): it can't be guessed or altered and doesn't show the user id. Mail programs POST the form body `List-Unsubscribe=One-Click`. |
+| `POST /api/unsubscribe?token=…` | the token is the credential (no cookie, no CSRF header) | One-click unsubscribe (RFC 8058, Phase 9.3): stops email for the token's kind of message (`reminder`, `moved`, `digest` or `account`) by taking email out of that kind's `notify_routes`; other channels keep it. 200 `{"kind", "done": true}`, also when repeated; 400 for a token this server didn't make. The token is the user id and kind, padded to a fixed size, encrypted and signed with a key derived from `LOGR_SESSION_SECRET` (`logr.unsubscribe`): it can't be guessed or altered, doesn't show the user id, and every token has the same length (tokens from before the padding still work). Mail programs POST the form body `List-Unsubscribe=One-Click`. |
 | `GET /api/unsubscribe?token=…` | — | 303 to the `/unsubscribe/` page, which asks for a click before posting (link scanners open every link; a GET changes nothing). |
 | `POST /api/email/confirm` | public, CSRF header | `{"token"}` from the confirmation email; 200 `{"address"}`, or 400 for an unknown, used or expired (48 h) token. The link opens `/confirm-email/`, which asks for a click before posting, so link scanners don't confirm. |
 

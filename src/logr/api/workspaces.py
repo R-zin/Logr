@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Res
 
 from logr import emailconfirm, notify, workspaces
 from logr.auth import User
-from logr.models import utcnow
+from logr.models import defang, utcnow
 from logr.scopes import NotFound, Role, Scope, scope_for, workspaces_enabled
 
 from . import ratelimit
@@ -216,10 +216,10 @@ def _send_invite(store: StoreDep, user: User, workspace_id: int, inv: workspaces
     """The invitation email: who invited them (a public name, never the
     inviter's address), to which workspace, and the link. Both names are
     chosen by the inviter and go to someone who never asked for this, so they
-    are plain text that can't become a link (``notify.defang``; the HTML part
+    are plain text that can't become a link (``models.defang``; the HTML part
     escapes everything): the only link is the invitation's."""
-    name = notify.defang(workspaces.get(store.db, user.id, workspace_id).name)
-    who = notify.defang((user.name if user.name and "@" not in user.name else None) or "A Logr user")
+    name = defang(workspaces.get(store.db, user.id, workspace_id).name)
+    who = defang((user.name if user.name and "@" not in user.name else None) or "A Logr user")
     days = int(workspaces.INVITE_TTL.total_seconds() // 86400)
     assert inv.email is not None
     notify.EmailChannel(config, inv.email).send(notify.Message(
