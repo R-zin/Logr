@@ -91,6 +91,8 @@ def sync(
     reports: list[SourceReport] = []
     try:
         for src in sources or CONNECTORS:
+            if not store.is_enabled(src):
+                continue  # turned off by LOGR_SOURCES: not one request to it
             run_id = store.start_run(src)
             rep = SourceReport(src, 0, None, None)
             try:

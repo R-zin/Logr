@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, PlainSerializer
+from pydantic import BaseModel, Field, PlainSerializer
 
 from logr.tracking import Status
 
@@ -224,6 +224,8 @@ class PrefSet(BaseModel):
     key: str
     value: str
     description: str
+    # notify_email, when it needs confirming: what happened to the confirmation email
+    confirmation: str | None = None
 
 
 # --- notifications and calendar feed (Phase 5) ------------------------------------
@@ -238,6 +240,8 @@ class ChannelOut(BaseModel):
     configured: bool
     available: bool
     destination: str | None
+    # email only, and only for accounts that must confirm their address
+    confirmation: Literal["confirmed", "pending", "bounced", "unconfirmed"] | None = None
 
 
 class NotifyOut(BaseModel):
@@ -248,3 +252,73 @@ class NotifyOut(BaseModel):
 
 class NotifyTestOut(BaseModel):
     results: dict[str, str]
+
+
+class EmailConfirmIn(BaseModel):
+    token: str = Field(max_length=200)
+
+
+class EmailConfirmOut(BaseModel):
+    address: str
+
+
+class ConfirmationSent(BaseModel):
+    detail: str
+
+
+# --- accounts, sessions and admin (Phase 7) -------------------------------------
+
+
+class SessionOut(BaseModel):
+    id: int
+    created_at: UTCDateTime
+    last_seen_at: UTCDateTime
+    user_agent: str | None
+    current: bool  # the session this request came with
+
+
+class SessionsOut(BaseModel):
+    sessions: list[SessionOut]
+
+
+class AdminUserOut(BaseModel):
+    id: str
+    provider: str
+    login: str
+    name: str
+    created_at: UTCDateTime
+    last_login_at: UTCDateTime | None
+    disabled_at: UTCDateTime | None
+    is_admin: bool
+    tracked: int
+    sessions: int
+
+
+class AdminUsersOut(BaseModel):
+    users: list[AdminUserOut]
+
+
+class InviteOut(BaseModel):
+    id: int
+    note: str
+    created_by: str
+    created_at: UTCDateTime
+    expires_at: UTCDateTime | None
+    used_by: str | None
+    used_at: UTCDateTime | None
+    status: Literal["open", "used", "expired"]
+
+
+class InvitesOut(BaseModel):
+    invites: list[InviteOut]
+
+
+class InviteIn(BaseModel):
+    note: str = Field(default="", max_length=200)
+    days: int = Field(default=14, ge=1, le=90)
+
+
+class InviteCreated(BaseModel):
+    invite: InviteOut
+    code: str  # shown this once; only its hash is stored
+    url: str  # the dashboard with ?invite=<code>, ready to send

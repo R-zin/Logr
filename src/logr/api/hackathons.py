@@ -5,13 +5,15 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
-from logr.cli import select
-from logr.models import Hackathon, Mode, Source
+from logr.cli import select_listings
+from logr.dedupe import Listing
+from logr.models import Hackathon, Mode, Source, to_utc
 from logr.searches import Filter, prize_usd
 from logr.tracking import upcoming
 
+from . import etag
 from .deps import ViewDep, bad_request, dt, dt_or_none, not_found
 from .schemas import (
     CalendarEvent,
@@ -35,6 +37,7 @@ def _norm_name(name: str) -> str:
 
 @router.get("/hackathons", response_model=HackathonList)
 def list_hackathons(
+    request: Request,
     view: ViewDep,
     source: Annotated[list[Source] | None, Query()] = None,
     mode: Annotated[list[Mode] | None, Query()] = None,
@@ -51,7 +54,7 @@ def list_hackathons(
     sort: Literal["deadline", "prize"] = "deadline",
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
-) -> HackathonList:
+) -> Response:
     params = Filter(
         sources=list(source) if source else None,
         modes=list(mode) if mode else None,
@@ -86,24 +89,28 @@ def list_hackathons(
             saved_name = key
             f = base.merged(params)
 
-    rows = select(view.store.all(f.sources, include_delisted=f.include_closed), now=view.now, merge=merge, filter=f)
+    merged = view.listings(f.sources, f.include_closed)
+    rows = select_listings(merged.groups if merge else [Listing(h) for h in merged.records], now=view.now, filter=f)
     if sort == "prize":
         # descending USD value, unknown last; ties keep deadline order (stable sort)
         rows.sort(key=lambda lst: (prize_usd(lst.primary.prize) is None, -(prize_usd(lst.primary.prize) or 0.0)))
     page = rows[offset: offset + limit]
-    return HackathonList(
+    out = HackathonList(
         items=[view.listing_out(lst.primary, lst.others) for lst in page],
         total=len(rows),
         filter=f.to_dict(),
         saved=saved_name,
         now=view.now,
     )
+    # ``now`` differs on every request; the rest says whether anything changed
+    return etag.model_response(request, out, private=view.user is not None, volatile={"now"})
 
 
 @router.get("/hackathons/{uid}", response_model=HackathonDetail)
-def get_hackathon(uid: str, view: ViewDep) -> HackathonDetail:
+def get_hackathon(uid: str, request: Request, view: ViewDep) -> Response:
     h = view.store.get(uid)
-    if h is None:
+    # a source turned off (LOGR_SOURCES) isn't shown, except to users tracking it
+    if h is None or not (view.store.is_enabled(h.source) or view.tracked_of([h])):
         raise not_found(f"no hackathon {uid!r}")
     base = view.listing_out(h, view.others_of(h))
     meta = view.store.meta(uid)
@@ -113,7 +120,7 @@ def get_hackathon(uid: str, view: ViewDep) -> HackathonDetail:
         members = [h, *(x for x in (lst.all if lst else []) if x.uid != uid)]
         t = view.tracked_of(members)  # this uid first, then the rest of its group
         tracking = view.tracked_out(t) if t else None
-    return HackathonDetail(
+    out = HackathonDetail(
         **dict(base),
         rounds=[RoundOut(name=r.name, kind=r.kind.value, starts_at=r.starts_at, ends_at=r.ends_at) for r in h.rounds],
         date_changes=[DateChangeOut(field=r["field"], old_value=r["old_value"], new_value=r["new_value"],
@@ -123,6 +130,7 @@ def get_hackathon(uid: str, view: ViewDep) -> HackathonDetail:
         delisted_at=dt_or_none(meta.delisted_at) if meta else None,
         tracking=tracking,
     )
+    return etag.model_response(request, out, private=view.user is not None)
 
 
 # --- calendar -----------------------------------------------------------------
@@ -135,7 +143,10 @@ def _parse_when(name: str, value: str | None) -> datetime:
         dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00").replace("z", "+00:00"))
     except ValueError:
         raise bad_request(f"bad '{name}' {value!r}; use ISO-8601 like 2026-12-01T00:00:00Z") from None
-    return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
+    try:
+        return to_utc(dt if dt.tzinfo else dt.replace(tzinfo=UTC), f"'{name}'")
+    except ValueError as exc:
+        raise bad_request(str(exc)) from None
 
 
 def _deadline_kind(label: str) -> EventKind:
@@ -174,14 +185,14 @@ def calendar(
 
     if scope == "tracked":
         for t in view.tracker.all():
-            own = view.store.get(t.uid)
+            own = view.record(t.uid)
             best = view.best(t.uid) if own else None
             title = own.title if own else t.uid
             # status-aware, as of the start of the range (todos included)
             for d in upcoming(best, t, start):
                 add(t.uid, title, d.label, d.at, d.approximate, _deadline_kind(d.label), t.status)
     else:
-        for lst in select(view.store.all(), now=start, include_closed=False):
+        for lst in select_listings(view.listings().groups, now=start, filter=Filter()):
             h: Hackathon = lst.primary
             t = view.tracked_of(lst.all)
             status = t.status if t else None

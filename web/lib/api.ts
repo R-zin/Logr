@@ -14,6 +14,7 @@ export type Status =
 export type RoundKind = "registration" | "submission" | "judging" | "results" | "event" | "other";
 export type EventKind = "deadline" | "round_end" | "start" | "end" | "todo";
 export type AuthMode = "local" | "oauth";
+export type SignupPolicy = "invite" | "allowlist" | "open" | "closed";
 export type Provider = "local" | "github" | "google";
 
 export const SOURCES: Source[] = ["devpost", "devfolio", "unstop", "hack2skill", "luma"];
@@ -35,6 +36,8 @@ export interface Me {
   auth_mode: AuthMode;
   providers: string[];
   is_admin: boolean;
+  /** Who may create an account; null in local mode. */
+  signup: SignupPolicy | null;
 }
 
 export interface Deadline {
@@ -212,6 +215,18 @@ export interface ChannelStatus {
   available: boolean;
   /** Address or chat id; the Discord webhook is masked. */
   destination: string | null;
+  /** Email on a hosted server: whether the address is confirmed. null where nothing needs confirming. */
+  confirmation?: EmailConfirmation | null;
+}
+
+export type EmailConfirmation = "confirmed" | "pending" | "bounced" | "unconfirmed";
+
+/** PUT /api/prefs/{key}. `confirmation`: for notify_email, what happened to the confirmation email. */
+export interface PrefSet {
+  key: string;
+  value: string;
+  description: string;
+  confirmation?: string | null;
 }
 
 export interface NotifyStatus {
@@ -228,6 +243,48 @@ export interface NotifyTestResult {
 export interface Feed {
   url: string;
   webcal_url: string;
+}
+
+// --- account and admin (Phase 7) -------------------------------------------
+
+export interface SessionInfo {
+  id: number;
+  created_at: string;
+  last_seen_at: string;
+  user_agent: string | null;
+  /** The session this browser is using. */
+  current: boolean;
+}
+
+export interface AdminUser {
+  id: string;
+  provider: string;
+  login: string;
+  name: string;
+  created_at: string;
+  last_login_at: string | null;
+  disabled_at: string | null;
+  is_admin: boolean;
+  tracked: number;
+  sessions: number;
+}
+
+export interface Invite {
+  id: number;
+  note: string;
+  created_by: string;
+  created_at: string;
+  expires_at: string | null;
+  used_by: string | null;
+  used_at: string | null;
+  status: "open" | "used" | "expired";
+}
+
+export interface InviteCreated {
+  invite: Invite;
+  /** Shown once: the server keeps only its hash. */
+  code: string;
+  url: string;
 }
 
 // --- transport ------------------------------------------------------------
@@ -307,7 +364,21 @@ const enc = encodeURIComponent;
 export const api = {
   me: () => request<Me>("GET", "/me"),
   logout: () => request<void>("POST", "/auth/logout"),
-  loginUrl: (provider: string, next: string) => `/api/auth/${enc(provider)}/login?next=${enc(next)}`,
+  loginUrl: (provider: string, next: string, invite?: string | null) =>
+    `/api/auth/${enc(provider)}/login?next=${enc(next)}${invite ? `&invite=${enc(invite)}` : ""}`,
+  logoutEverywhere: () => request<void>("POST", "/auth/logout-everywhere"),
+  sessions: () => request<{ sessions: SessionInfo[] }>("GET", "/me/sessions"),
+  endSession: (id: number) => request<void>("DELETE", `/me/sessions/${id}`),
+  /** A download link (not fetched: the browser saves the file). */
+  exportUrl: "/api/me/export",
+  deleteAccount: () => request<void>("DELETE", "/me"),
+
+  adminUsers: () => request<{ users: AdminUser[] }>("GET", "/admin/users"),
+  setUserDisabled: (id: string, disabled: boolean) =>
+    request<AdminUser>("POST", `/admin/users/${enc(id)}/${disabled ? "disable" : "enable"}`),
+  invites: () => request<{ invites: Invite[] }>("GET", "/admin/invites"),
+  createInvite: (note: string, days: number) => request<InviteCreated>("POST", "/admin/invites", { body: { note, days } }),
+  deleteInvite: (id: number) => request<void>("DELETE", `/admin/invites/${id}`),
 
   hackathons: (q: Query) => request<HackathonList>("GET", "/hackathons", { query: q }),
   hackathon: (uid: string) => request<HackathonDetail>("GET", `/hackathons/${enc(uid)}`),
@@ -335,11 +406,14 @@ export const api = {
   deleteSearch: (name: string) => request<void>("DELETE", `/searches/${enc(name)}`),
 
   prefs: () => request<Prefs>("GET", "/prefs"),
-  setPref: (key: PrefKey, value: string) => request<unknown>("PUT", `/prefs/${key}`, { body: { value } }),
+  setPref: (key: PrefKey, value: string) => request<PrefSet>("PUT", `/prefs/${key}`, { body: { value } }),
   unsetPref: (key: PrefKey) => request<void>("DELETE", `/prefs/${key}`),
 
   notify: () => request<NotifyStatus>("GET", "/notify"),
   testNotify: () => request<NotifyTestResult>("POST", "/notify/test"),
+  resendConfirmation: () => request<{ detail: string }>("POST", "/notify/email/resend"),
+  /** The token from a confirmation email; works without a session. */
+  confirmEmail: (token: string) => request<{ address: string }>("POST", "/email/confirm", { body: { token } }),
   /** Creates the feed token on first call, so only call it when the user asks. */
   feed: () => request<Feed>("GET", "/feed"),
   rotateFeed: () => request<Feed>("POST", "/feed/rotate"),

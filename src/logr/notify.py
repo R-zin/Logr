@@ -82,7 +82,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from logr import locks, migrations
+from logr import emailconfirm, locks, migrations
 from logr.dedupe import best_records
 from logr.models import Deadline, Hackathon
 from logr.searches import Preferences
@@ -91,7 +91,7 @@ from logr.tracking import TERMINAL, Tracker, upcoming
 
 DEFAULT_OFFSETS: tuple[timedelta, ...] = (timedelta(days=7), timedelta(days=1), timedelta(hours=3))
 
-MessageKind = Literal["reminder", "moved", "health", "test"]
+MessageKind = Literal["reminder", "moved", "health", "test", "confirm"]
 
 MAX_OFFSET = timedelta(days=60)
 MAX_OFFSETS = 6
@@ -110,7 +110,10 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off"})
 _UNITS = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelta(days=1), "w": timedelta(weeks=1)}
 _OFFSET_RE = re.compile(r"(\d{1,6})\s*([mhdw])")
-_VALIDATED_KEYS = frozenset({"notify_email", "notify_telegram_chat", "notify_discord_webhook", "remind_offsets"})
+log = logging.getLogger(__name__)
+
+VALIDATED_PREF_KEYS = frozenset({"notify_email", "notify_telegram_chat", "notify_discord_webhook", "remind_offsets"})
+_VALIDATED_KEYS = VALIDATED_PREF_KEYS
 _EMAIL_RE = re.compile(
     r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
     r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}")
@@ -133,6 +136,16 @@ class Message:
 class ChannelError(Exception):
     """A channel failed to deliver (network, auth, bad destination). The message
     is retried on the next pass."""
+
+
+class HardBounce(ChannelError):
+    """The mail server refused the recipient for good (SMTP 5xx): the address
+    is marked bounced and not used again until it's confirmed again."""
+
+
+# Messages one user can be sent in 24 hours, over all channels: far above any
+# real reminder load, low enough that Logr can't be used to flood someone.
+DAILY_CAP = 100
 
 
 class Channel(Protocol):
@@ -287,16 +300,30 @@ def channels_for(prefs: Mapping[str, str], config: NotifierConfig) -> list[Chann
     Telegram needs ``config.telegram_enabled``; a configured destination whose
     server side isn't configured is skipped (``run_pass`` reports it)."""
     out: list[Channel] = []
-    email = (prefs.get("notify_email") or "").strip()
+    email = _destination(prefs, "notify_email")
     if email and config.email_enabled:
         out.append(EmailChannel(config, email))
-    chat = (prefs.get("notify_telegram_chat") or "").strip()
+    chat = _destination(prefs, "notify_telegram_chat")
     if chat and config.telegram_enabled:
         out.append(TelegramChannel(config.telegram_bot_token or "", chat))
-    hook = (prefs.get("notify_discord_webhook") or "").strip()
+    hook = _destination(prefs, "notify_discord_webhook")
     if hook:
         out.append(DiscordChannel(hook))
     return out
+
+
+def _destination(prefs: Mapping[str, str], key: str) -> str | None:
+    """The pref's value if it passes ``validate_pref``, else None. Checked again
+    at send time, whatever wrote it (an old version, an import, a hand-edited
+    database), because the server sends requests to it."""
+    value = (prefs.get(key) or "").strip()
+    if not value:
+        return None
+    try:
+        return validate_pref(key, value)
+    except ValueError:
+        log.warning("ignoring an invalid %s preference", key)  # never log the value: it may be a secret
+        return None
 
 
 class Outbox:
@@ -319,11 +346,20 @@ class Outbox:
             "SELECT DISTINCT key FROM notify_sent WHERE user_id=? AND substr(key, 1, ?) = ?",
             (user_id, len(prefix), prefix))]
 
-    def mark_sent(self, user_id: str, key: str, channel: str, at: datetime) -> None:
-        """Idempotent."""
+    def mark_sent(self, user_id: str, key: str, channel: str, at: datetime, *, suppressed: bool = False) -> None:
+        """Idempotent. ``suppressed``: marked done without being sent."""
         with self.db:
-            self.db.execute("INSERT OR IGNORE INTO notify_sent (user_id, key, channel, sent_at) VALUES (?,?,?,?)",
-                            (user_id, key, channel, _iso(at)))
+            self.db.execute("INSERT OR IGNORE INTO notify_sent (user_id, key, channel, sent_at, suppressed)"
+                            " VALUES (?,?,?,?,?)", (user_id, key, channel, _iso(at), int(suppressed)))
+
+    def delivered_since(self, user_id: str, since: datetime) -> int:
+        """Messages actually sent to the user since ``since`` (all channels).
+        Compared as times (julianday, to the millisecond), not as text:
+        ``isoformat`` leaves out a zero fraction, so "…:00.5Z" sorts before
+        "…:00Z"; rows written as "+00:00" by older versions compare right too."""
+        return self.db.execute(
+            "SELECT COUNT(*) FROM notify_sent WHERE user_id=? AND suppressed=0 AND julianday(sent_at) > julianday(?)",
+            (user_id, _iso(since))).fetchone()[0]
 
     def last_pass(self, user_id: str) -> datetime | None:
         row = self.db.execute("SELECT last_pass_at FROM notify_state WHERE user_id=?", (user_id,)).fetchone()
@@ -439,12 +475,13 @@ def health_messages(store: Store, now: datetime) -> list[Message]:
                     text=f"The latest {source} sync{when} found far fewer listings with:\n{lines}\n\n"
                          "The source has probably changed its pages or API, and Logr is losing these "
                          "fields. Listings are still synced, but deadlines may be missing."))
-    ok_times = [
+    ok_times = [  # sources turned off (LOGR_SOURCES) aren't synced, so they don't count
         _parse_dt(row[0]) for row in store.db.execute(
-            "SELECT r.finished_at FROM sync_runs r JOIN (SELECT MAX(id) id FROM sync_runs"
+            "SELECT r.finished_at, r.source FROM sync_runs r JOIN (SELECT MAX(id) id FROM sync_runs"
             " WHERE error IS NULL AND finished_at IS NOT NULL GROUP BY source) m ON r.id = m.id")
+        if store.is_enabled(row[1])
     ]
-    any_runs = store.db.execute("SELECT 1 FROM sync_runs LIMIT 1").fetchone() is not None
+    any_runs = any(store.is_enabled(r[0]) for r in store.db.execute("SELECT DISTINCT source FROM sync_runs"))
     if any_runs and not any(t >= now - STALE_AFTER for t in ok_times):
         last = max(ok_times) if ok_times else None
         detail = f"The last successful sync finished {_fmt_long(last, UTC)}." if last else \
@@ -465,6 +502,10 @@ class PassReport:
     skipped_unconfigured: list[str] = field(default_factory=list)  # "user: telegram (no bot token)"
     would_send: list[tuple[str, str, Message]] = field(default_factory=list)  # dry run: (user, channel, msg)
     busy: bool = False  # skipped: another pass was running (it sends what this one would have)
+    capped: list[str] = field(default_factory=list)  # users at DAILY_CAP this pass (the rest waits)
+    # user ids whose address was refused for good (email stopped); never the address,
+    # since the report goes to the log and to error reports
+    bounced: list[str] = field(default_factory=list)
 
 
 def run_pass(
@@ -500,17 +541,26 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
     report = PassReport()
     outbox = Outbox(store.db)
     Tracker(store.db)  # make sure the tracking tables exist
-    users = [r[0] for r in store.db.execute("SELECT DISTINCT user_id FROM tracked ORDER BY user_id")]
-    admin_set = list(dict.fromkeys(a for a in admins if a))
+    # A disabled account (accounts.set_disabled) gets nothing; local mode's user has no users row.
+    users = [r[0] for r in store.db.execute(
+        "SELECT DISTINCT t.user_id FROM tracked t LEFT JOIN users u ON u.id = t.user_id"
+        " WHERE u.disabled_at IS NULL ORDER BY t.user_id")]
+    disabled = {r[0] for r in store.db.execute("SELECT id FROM users WHERE disabled_at IS NOT NULL")}
+    admin_set = list(dict.fromkeys(a for a in admins if a and a not in disabled))
     users = list(dict.fromkeys([*users, *admin_set]))
     best = _best_map(store)
     health = health_messages(store, now) if admin_set else []
 
     for user in users:
         report.users += 1
-        prefs = Preferences(store.db, user).all()
+        all_prefs = Preferences(store.db, user).all()
+        prefs = emailconfirm.usable_prefs(store.db, user, all_prefs)
+        if all_prefs.get("notify_email") and "notify_email" not in prefs:
+            report.skipped_unconfigured.append(f"{user}: email (address not confirmed)")
         report.skipped_unconfigured.extend(f"{user}: {u}" for u in _unavailable(prefs, config))
         channels = list(channel_factory(prefs, config))
+        delivered = outbox.delivered_since(user, now - timedelta(days=1))
+        bounced: set[str] = set()
         try:
             msgs, suppressed = _collect_user(store, user, now, outbox.last_pass(user), best=best, prefs=prefs)
             if user in admin_set:
@@ -532,13 +582,25 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
                 for ch in channels:
                     if msg.key in retries and msg.key not in fresh and ch.name not in retries[msg.key]:
                         continue  # a retried alert goes only to the channel(s) that missed it
-                    if outbox.was_sent(user, msg.key, ch.name):
+                    if ch.name in bounced or outbox.was_sent(user, msg.key, ch.name):
                         continue
                     if dry_run:
                         report.would_send.append((user, ch.name, out_msg))
                         continue
+                    if delivered >= DAILY_CAP:
+                        if user not in report.capped:
+                            report.capped.append(user)
+                        _keep_for_retry(outbox, user, msg, ch.name, now)
+                        continue
                     try:
                         ch.send(out_msg)
+                    except HardBounce as exc:
+                        report.failed.append(f"{user}/{ch.name}: {_safe_error(exc, prefs, config)}")
+                        bounced.add(ch.name)
+                        if emailconfirm.needs_confirmation(user):
+                            emailconfirm.mark_bounced(store.db, user, prefs.get("notify_email", ""))
+                            report.bounced.append(user)
+                        continue
                     except Exception as exc:  # noqa: BLE001 - one bad channel must not stop the pass
                         report.failed.append(f"{user}/{ch.name}: {_safe_error(exc, prefs, config)}")
                         _keep_for_retry(outbox, user, msg, ch.name, now)
@@ -546,10 +608,11 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
                     outbox.mark_sent(user, msg.key, ch.name, now)
                     outbox._drop_retry(user, msg.key, ch.name)
                     report.sent += 1
+                    delivered += 1
             if not dry_run:
                 for key in suppressed:
                     for ch in channels:
-                        outbox.mark_sent(user, key, ch.name, now)
+                        outbox.mark_sent(user, key, ch.name, now, suppressed=True)
                 outbox.set_last_pass(user, now)
         finally:
             for ch in channels:
@@ -557,6 +620,21 @@ def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Se
                 if callable(close):
                     close()
     return report
+
+
+def send_confirmation(db, user_id: str, address: str, config: NotifierConfig, base_url: str) -> None:
+    """Email ``address`` a link that confirms it (``emailconfirm.start``).
+    Raises ChannelError when it can't be sent."""
+    if not config.email_enabled:
+        raise ChannelError("email: server has no SMTP configured")
+    token = emailconfirm.start(db, user_id, address)
+    link = f"{base_url.rstrip('/')}/confirm-email/?token={token}"
+    hours = int(emailconfirm.LINK_TTL.total_seconds() // 3600)
+    EmailChannel(config, address).send(Message(
+        kind="confirm", key="confirm", subject="Confirm your email for Logr reminders",
+        text=(f"Someone (hopefully you) asked Logr to send hackathon deadline reminders to {address}.\n\n"
+              f"To confirm, open this link and press Confirm (it works once, for {hours} hours):\n{link}\n\n"
+              "If it wasn't you, ignore this message: nothing will be sent to you.")))
 
 
 def send_test(prefs: Mapping[str, str], config: NotifierConfig, *, channel_factory=channels_for) -> dict[str, str]:
@@ -976,6 +1054,11 @@ class EmailChannel:
                 if c.smtp_user and c.smtp_password:
                     smtp.login(c.smtp_user, c.smtp_password)
                 smtp.send_message(em)
+        except smtplib.SMTPRecipientsRefused as exc:
+            codes = [code for code, _ in exc.recipients.values()]
+            if codes and all(500 <= code < 600 for code in codes):
+                raise HardBounce(f"email: the recipient's mail server refused it for good (SMTP {codes[0]})") from None
+            raise ChannelError(f"email: recipient refused for now (SMTP {codes[0] if codes else '?'})") from None
         except Exception as exc:  # noqa: BLE001 - smtplib, socket, ssl, encoding errors
             detail = _redact(_one_line(str(exc)), [s for s in (c.smtp_password,) if s])[:300]
             raise ChannelError(f"email: {type(exc).__name__}: {detail}" if detail

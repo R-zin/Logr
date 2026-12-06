@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 
-from logr import notify
+from logr import limits, notify
 from logr.searches import PREF_KEYS, SECRET_PREF_KEYS, Filter
 from logr.sources.luma import resolve_place
 
+from . import ratelimit
 from .deps import UserViewDep, View, bad_request, not_found
+from .feeds import email_needs_link, send_link
 from .schemas import PrefIn, PrefOut, PrefSet, SearchIn, SearchOut
 
 router = APIRouter(prefix="/api")
@@ -79,6 +81,7 @@ def _display(key: str, value: str | None) -> str | None:
 def validate_pref(key: str, value: str, view: View) -> str:
     """Same rules as ``logr prefs set`` (cli._validate_pref); returns the value to store."""
     value = value.strip()
+    limits.check_text(key, value, limits.PREF_CHARS)  # before parsing it (400 via LimitReached)
     if key == "tz":
         try:
             ZoneInfo(value)
@@ -112,12 +115,16 @@ def validate_pref(key: str, value: str, view: View) -> str:
 
 
 @router.put("/prefs/{key}", response_model=PrefSet)
-def set_pref(key: str, body: PrefIn, view: UserViewDep) -> PrefSet:
+def set_pref(request: Request, key: str, body: PrefIn, view: UserViewDep) -> PrefSet:
     if key not in PREF_KEYS:
         raise not_found(f"unknown preference {key!r}")
     value = validate_pref(key, body.value, view)
+    link = key == "notify_email" and email_needs_link(request, view, value)
+    if link:
+        ratelimit.enforce(request, ratelimit.EMAIL_CONFIRM, view.user_id)
     view.prefs.set(key, value)
-    return PrefSet(key=key, value=_display(key, value) or value, description=PREF_KEYS[key])
+    return PrefSet(key=key, value=_display(key, value) or value, description=PREF_KEYS[key],
+                   confirmation=send_link(request, view, value) if link else None)
 
 
 @router.delete("/prefs/{key}", status_code=204)

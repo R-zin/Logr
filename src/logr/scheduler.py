@@ -152,6 +152,10 @@ def default_notify_fn(db_path: str | Path) -> JobFn:
         log.info("notify: %d user(s), %d sent, %d failed", rep.users, rep.sent, len(rep.failed))
         for f in rep.failed:
             log.warning("notify delivery failed: %s", f)
+        for b in rep.bounced:
+            log.warning("notify: email to %s bounced for good; stopped until the address is confirmed again", b)
+        for u in rep.capped:
+            log.warning("notify: %s reached the daily cap; the rest waits", u)
 
     return run_notify
 

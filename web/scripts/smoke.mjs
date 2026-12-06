@@ -1,7 +1,8 @@
 // End-to-end smoke test against a running `logr serve` (real API + built dashboard).
 // Usage: node scripts/smoke.mjs [base-url=http://127.0.0.1:8000]
-// Read-only: it loads every page and checks for content, console errors and
-// failed /api calls. It does not change any data.
+// Read-only: it loads every page and checks for content, console errors,
+// failed /api calls and the Content Security Policy (each page must carry one,
+// and nothing on it may be blocked). It does not change any data.
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
 
@@ -10,17 +11,38 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 page.setDefaultTimeout(10_000); // a broken page should fail fast, not hang for 30s
 const problems = [];
-page.on("console", (m) => m.type() === "error" && problems.push("console: " + m.text()));
+// "status path" of an error response a check provokes on purpose
+let expected = null;
+const isExpected = (status, url) => expected === `${status} ${new URL(url).pathname}`;
+// Anything the page's CSP blocks fails the run: the browser reports it in the
+// console ("Refused to ...") and as a securitypolicyviolation event.
+await page.exposeBinding("__logrCspViolation", (_source, v) => problems.push("CSP violation: " + v));
+await page.addInitScript(() => {
+  document.addEventListener("securitypolicyviolation", (e) => {
+    window.__logrCspViolation(`${e.effectiveDirective} blocked ${e.blockedURI || "inline"} on ${location.pathname}`);
+  });
+});
+page.on("console", (m) => {
+  if (/Refused to|Content Security Policy/i.test(m.text())) problems.push("CSP console: " + m.text());
+  if (m.type() !== "error") return;
+  const at = m.location()?.url;
+  const status = Number(/status of (\d{3})/.exec(m.text())?.[1]);
+  if (!(at && status && isExpected(status, at))) problems.push("console: " + m.text());
+});
 page.on("response", (r) => {
-  if (r.url().includes("/api/") && r.status() >= 400) problems.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()}`);
+  if (r.url().includes("/api/") && r.status() >= 400 && !isExpected(r.status(), r.url()))
+    problems.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()}`);
 });
 let failed = 0;
 async function check(name, path, test) {
   try {
-    await page.goto(B + path);
+    const res = await page.goto(B + path);
+    const csp = res?.headers()["content-security-policy"] ?? "";
+    if (!/script-src 'self' 'sha256-/.test(csp) || !/frame-ancestors 'none'/.test(csp))
+      throw new Error(`no per-page CSP with script hashes (got ${JSON.stringify(csp)})`);
     await page.waitForLoadState("networkidle");
     const text = await page.locator("main").innerText();
-    if (!test(text)) throw new Error("expected content missing");
+    if (!(await test(text))) throw new Error("expected content missing");
     console.log("ok  ", name);
   } catch (e) {
     failed++;
@@ -31,7 +53,33 @@ await check("discover", "/?no_prefs=1", (t) => /\d+ hackathons?/.test(t));
 await check("my hackathons", "/mine/", (t) => /Pipeline|not tracking|Track/i.test(t));
 await check("calendar", "/calendar/", (t) => /Mon|Tue/.test(t));
 await check("saved searches", "/searches/", (t) => t.length > 0);
-await check("settings", "/settings/", (t) => /sync|timezone/i.test(t));
+await check("settings", "/settings/", (t) => /sync|timezone/i.test(t) && /Download your data/.test(t));
+await check("admin", "/admin/", (t) => /Admin/.test(t) && /Sync/.test(t));
+await check("refused sign-in notice", "/?login_error=invite_required&no_prefs=1",
+  (t) => /invite-only/.test(t) && !page.url().includes("login_error"));
+await check("email confirmation, bad link", "/confirm-email/?token=not-a-real-token", async (t) => {
+  if (page.url().includes("token=") || !/Press Confirm/.test(t)) return false;
+  expected = "400 /api/email/confirm";
+  await page.getByRole("button", { name: "Confirm" }).click();
+  const shown = await page.getByText(/unknown, already used or expired/).waitFor().then(() => true, () => false);
+  await page.waitForLoadState("networkidle");
+  expected = null;
+  return shown;
+});
+// Phase 7.4 legal pages: the draft notice, the operator's details from /api/site
+// (loaded, not stuck on a skeleton), and the footer linking all three.
+const site = await (await fetch(B + "/api/site")).json();
+const legal = async (t, words) => {
+  if (!/Draft: the operator must review this; not legal advice\./.test(t) || !words.test(t)) return false;
+  if (await page.locator("main [aria-label=loading]").count()) return false;
+  const operator = site.operator?.name;
+  if (operator && !t.includes(operator)) return false;
+  const footer = await page.locator("footer").innerText();
+  return ["Privacy", "Terms", "Contact and takedown"].every((w) => footer.includes(w));
+};
+await check("privacy policy", "/privacy/", (t) => legal(t, /What Logr stores about you[\s\S]*logr_session[\s\S]*opt-in/));
+await check("terms of use", "/terms/", (t) => legal(t, /Always check the deadline/));
+await check("contact and takedown", "/contact/", (t) => legal(t, /If you run a site Logr lists hackathons from/));
 const first = await (await fetch(B + "/api/hackathons?limit=1&no_prefs=1")).json();
 if (first.items?.length) {
   await check("detail", "/hackathon/?uid=" + encodeURIComponent(first.items[0].uid), (t) => t.includes(first.items[0].title));

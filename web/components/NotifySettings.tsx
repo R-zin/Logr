@@ -68,6 +68,13 @@ function StatusChip({ ch }: { ch: ChannelStatus }) {
         Server not ready
       </span>
     );
+  if (ch.confirmation && ch.confirmation !== "confirmed")
+    return (
+      <span className="chip bg-warm-soft text-warm">
+        <IconAlert width={12} height={12} />
+        {ch.confirmation === "bounced" ? "Bounced" : "Not confirmed"}
+      </span>
+    );
   return (
     <span className="chip bg-good-soft text-good">
       <IconCheck width={12} height={12} />
@@ -88,6 +95,7 @@ function ChannelRow({ channel, ch, isAdmin, onChanged }: { channel: Channel; ch:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const changeRef = useRef<HTMLButtonElement>(null);
   const refocusChange = useRef(false);
@@ -130,11 +138,12 @@ function ChannelRow({ channel, ch, isAdmin, onChanged }: { channel: Channel; ch:
     setBusy(true);
     setError(null);
     try {
-      await api.setPref(key, v);
+      const res = await api.setPref(key, v);
       await onChanged();
       setEditing(false);
       setValue("");
       refocusChange.current = true;
+      setNotice(res.confirmation ?? null);
       flash("Saved");
     } catch (e) {
       setError(e);
@@ -154,7 +163,21 @@ function ChannelRow({ channel, ch, isAdmin, onChanged }: { channel: Channel; ch:
       await api.unsetPref(key);
       await onChanged();
       setEditing(false);
+      setNotice(null);
       flash("Removed");
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resend = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setNotice((await api.resendConfirmation()).detail);
+      await onChanged();
     } catch (e) {
       setError(e);
     } finally {
@@ -247,6 +270,21 @@ function ChannelRow({ channel, ch, isAdmin, onChanged }: { channel: Channel; ch:
               </button>
             </span>
             <SavedNote show={!!saved}>{saved}</SavedNote>
+          </div>
+        )}
+        {!showForm && ch.available && ch.confirmation && ch.confirmation !== "confirmed" && (
+          <div className="mt-3 rounded-lg border border-warm/30 bg-warm-soft px-3 py-2 text-xs text-ink" role="status">
+            <p className="font-medium text-warm">
+              {ch.confirmation === "bounced"
+                ? "Mail to this address bounced, so reminders stopped."
+                : ch.confirmation === "pending"
+                  ? "Check your inbox: reminders start once you open the confirmation link."
+                  : "This address isn't confirmed yet, so nothing is sent to it."}
+            </p>
+            {notice && <p className="mt-0.5 text-muted">{notice[0].toUpperCase() + notice.slice(1)}.</p>}
+            <button type="button" className="btn-secondary btn-sm mt-2" onClick={resend} disabled={busy}>
+              {ch.confirmation === "pending" ? "Send the link again" : "Send a confirmation link"}
+            </button>
           </div>
         )}
         <div id={errId}>

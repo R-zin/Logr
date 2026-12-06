@@ -15,9 +15,10 @@ import re
 import sqlite3
 from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
-from logr import migrations
+from logr import limits, migrations
 from logr.models import Hackathon, Mode, Source
 
 LOCAL_USER = "local"
@@ -143,8 +144,11 @@ def _norm_place(s: str) -> str:
     return " ".join(s.lower().split())
 
 
-def _region_variants(region: str) -> set[str]:
-    """``region`` plus every spelling obtained by swapping a known city alias."""
+@lru_cache(maxsize=512)
+def _region_variants(region: str) -> frozenset[str]:
+    """``region`` plus every spelling obtained by swapping a known city alias.
+    Remembered: a search or region filter asks this once per listing, with the
+    same text each time, and it compiles a pattern per alias."""
     variants = {region}
     for aliases in CITY_ALIASES:
         for name in aliases:
@@ -152,7 +156,7 @@ def _region_variants(region: str) -> set[str]:
             if pat.search(region):
                 for other in aliases - {name}:
                     variants.add(pat.sub(other, region))
-    return variants
+    return frozenset(variants)
 
 
 def region_matches(region: str, location: str | None) -> bool:
@@ -413,6 +417,10 @@ class SavedSearches:
                 f"invalid search name {name!r}: use 1-40 letters, digits, '-' or '_', "
                 "starting with a letter or digit")
         blob = json.dumps(f.to_dict(), sort_keys=True, ensure_ascii=False)
+        limits.check_text("the search", blob, limits.FILTER_CHARS)
+        if self.get(key) is None:
+            n = self.db.execute("SELECT COUNT(*) FROM saved_searches WHERE user_id=?", (self.user_id,)).fetchone()[0]
+            limits.check_count(n, limits.SEARCHES_MAX, "saved searches (delete one first)")
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO saved_searches (user_id, name, filter, updated_at) VALUES (?,?,?,?)",
@@ -473,9 +481,11 @@ class Preferences:
         return row[0] if row else None
 
     def set(self, key: str, value: str) -> None:
-        """Unknown key (not in PREF_KEYS) raises KeyError."""
+        """Unknown key (not in PREF_KEYS) raises KeyError; a value over
+        ``limits.PREF_CHARS`` raises ``LimitReached``."""
         if key not in PREF_KEYS:
             raise KeyError(key)
+        limits.check_text(key, str(value), limits.PREF_CHARS)
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO preferences (user_id, key, value, updated_at) VALUES (?,?,?,?)",

@@ -261,6 +261,13 @@ The LLM extractor comes last on purpose. It has the highest abuse and cost risk,
 - **Sign-up policy.** `LOGR_SIGNUP=invite|allowlist|open|closed`. Start with `invite`: an admin creates invite codes, which become workspace invites in Phase 9.
 - **Admin page.** Lists users and sync health. An admin can disable a user, which revokes all their sessions.
 
+**Status of 7.1 (3 Dec 2026): done.** Every behaviour has a test, and 17 deliberately broken versions of the code (logout keeping the session, no idle or absolute limit, no new token at sign-in, reusable or never-expiring invites, disabled users signing in, unverified Google emails counting, ending another user's session, tokens stored raw, and others) each made a test fail. The flaw that motivated it is proven: on the old code a copied cookie still worked after logout (`test_reveals_bug_a_copied_session_cookie_still_works_after_logout`). A browser test (`web/scripts/e2e-oauth.mjs`, run in CI against a real server with a fake GitHub) covers sign-in, invites, the session list and disabling. Where the work differs from the plan above:
+- Sessions also end 90 days after sign-in however much they're used, and `last_seen_at` is written at most every 10 minutes, not on every request.
+- `allowlist` matches user ids, Google emails the provider marks verified, and `@domain`; GitHub logins aren't accepted because they can be renamed and re-registered.
+- Admins (`LOGR_ADMINS`) can't be disabled from the dashboard, and nobody can disable themselves.
+- Invites the deleted user created or used keep their record with the id replaced by `(deleted)`.
+- The Admin page also has the sync table, which moved out of Settings into a shared component.
+
 **7.2 Abuse limits**
 - **Email.** Logr sends nothing to an address until the user clicks a confirmation link.
 - **Outgoing messages.**
@@ -273,6 +280,12 @@ The LLM extractor comes last on purpose. It has the highest abuse and cost risk,
   - `X-Forwarded-For` is only trusted from `LOGR_TRUSTED_PROXIES`.
 - **Size limits per user.** Note length, number of to-dos, saved searches, workspaces, and members per workspace.
 
+Status of 7.2: done. Deviations and notes:
+- The test-send limit is per user, and the sign-in limit (30 per 10 minutes) per address; there's no ingestion endpoint yet, so no limit for it. Workspace limits wait for Phase 9's workspaces; teammates per tracked hackathon are capped at 50.
+- Confirmation is a table of addresses per user (schema v4), not a flag on the pref, so switching back to an address confirmed earlier needs no new link. The link page asks for a click (a POST) so mail scanners that open links don't confirm.
+- The daily cap counts deliveries only: stages skipped because a hackathon was tracked late were stored like sends before, and are now marked `suppressed` so they don't count.
+- Found on the way: imported preferences weren't validated, so an import could set a Discord webhook to any URL and the server would POST to it (a request-forgery hole). Imports now check every preference, and the sender checks destinations again before using them.
+
 **7.3 Web security**
 - **Headers.** HSTS, `frame-ancestors 'none'`, `Referrer-Policy` and `Permissions-Policy`. Cookies are Secure, HttpOnly and SameSite=Lax. CSRF protection already exists.
 - **Content Security Policy.**
@@ -281,6 +294,14 @@ The LLM extractor comes last on purpose. It has the highest abuse and cost risk,
 - **CI checks.**
   - An OWASP ZAP baseline scan.
   - An **access-control test suite**: every per-user and per-workspace endpoint, called as a different user, must return 404.
+
+Status of 7.3: done. Deviations and notes:
+- Headers come from one middleware (`logr.api.security`). HSTS is sent only on HTTPS requests. The API's policy also sets `base-uri` and `form-action` to `'none'`.
+- Each dashboard page's CSP allows only its own inline scripts, hashed by `npm run build` into `web/out/csp.json`. Without that file, pages run no inline script (failing closed) and the server logs a warning once.
+- The access-control suite classifies every route; an unclassified route fails it. Non-admins get 403 on admin routes.
+- Found on the way: a disabled account's calendar feed kept working, and a disabled account still got reminders. Both stop now.
+- `/api/docs` loads Swagger UI from a CDN, so it's off on hosted servers unless `LOGR_API_DOCS=on`.
+- The ZAP job has not run yet: there's no Docker locally, so its first run is in CI.
 
 **7.4 Privacy and legal**
 - **Pages:**
@@ -292,6 +313,12 @@ The LLM extractor comes last on purpose. It has the highest abuse and cost risk,
   - GDPR basics, plus India's DPDP Act, since many users come through Unstop and Devfolio;
   - reminders and digests are opt-in.
 
+Status of 7.4: done as drafts. Deviations and notes:
+- The legal pages read the operator's details from `GET /api/site` at run time.
+- A test keeps the privacy policy true to the code: what's stored, retention periods, third parties.
+- The operator must fill in the `[Operator: …]` parts and have the pages reviewed.
+- Accounts are 18+ (DPDP parental consent): stated but not enforced.
+
 **7.5 Source terms and permissions**
 - **Review.** Read the ToS of each enabled source. Write to Devpost, Devfolio, Unstop, Hack2skill, Luma, MLH and HackQuest with a short description of Logr:
   - it is free;
@@ -301,6 +328,12 @@ The LLM extractor comes last on purpose. It has the highest abuse and cost risk,
 - **What's stored:** facts and links only (title, dates, mode, location, prize, link). No copied descriptions.
 - **Banner images:** shown only where a source allows it.
 - **Turning a source off:** `LOGR_SOURCES` lets the admin disable one at once if asked, and the takedown process is documented.
+
+Status of 7.5: done, except the permission requests, which are the owner's to send (drafts in docs/SOURCES.md). Deviations and notes:
+- **Source terms.** Devpost's terms ban automated access and using its content without written consent. Luma's allow only its public interfaces and ban republishing. Ask both before a public launch, or run with `LOGR_SOURCES=devfolio,unstop,hack2skill`. Unstop's and Hack2skill's terms pages need JavaScript and weren't read.
+- **Turning a source off.** Its listings disappear at once, but users keep the listings they already track.
+- **Images.** The API serves no images (the dashboard never showed them) until a source allows them.
+- **No per-listing block list yet.** A row deleted by hand comes back at the next sync.
 
 **7.6 Deployment and operations**
 - **Containers.** A Docker image and compose file:
@@ -315,10 +348,46 @@ The LLM extractor comes last on purpose. It has the highest abuse and cost risk,
   - JSON logs.
 - **Email.** A transactional provider with SPF, DKIM and DMARC set up, instead of personal SMTP.
 
+Status of 7.6: done; Docker, compose and a real Litestream restore are first run by CI or the owner (no Docker locally). Deviations and notes:
+- Litestream ships inside the Logr image, with a one-shot `restore` service that refills an empty volume.
+- sentry-sdk 3.x and 2.x are both handled. 3.x rejected the old settings and would have crashed start-up.
+- No SQLite change was needed; tests guard the rules Litestream relies on.
+- Caddy compresses dashboard files only, not API responses.
+- Still the owner's: choose an S3-compatible provider and an email provider, and run the first drill (`scripts/restore_drill.sh --from compose`).
+
 **7.7 Performance with many users**
 - **Listings cache.** The merged, enriched listing set is kept in memory and rebuilt once per sync, since listings only change then. Each user's tracked flags are applied on top, and `/api/hackathons` returns an `ETag`.
 - **Load test.** k6 or locust, measured against the targets in §6.
 - **When to move to Postgres.** Move when a second app instance is needed (for high availability, or CPU saturation after the cache), or when write latency at p95 goes over 100 ms. Until then SQLite with WAL on one VM is simpler and cheaper. Keep the `Store` and `Tracker` interfaces clean now, so the swap stays contained.
+
+Status of 7.7: done; measured on an Apple M2, not yet on a 2-vCPU server. Deviations and notes:
+- **Cache invalidation.** A `catalog_version` (schema v5), bumped by triggers on listing changes in the writer's own transaction, tells every process when to rebuild the cached set.
+- **Cache key.** The set is keyed by the enabled sources as well. A tracked listing from a turned-off source is read by itself.
+- **ETags** on listings, detail and tracked: `private, no-cache` when signed in, with `Vary: Cookie`.
+- **Results at 50 requests a second, merged code with the security middleware.** Listings: p50 7 ms, p95 11 ms, p99 15 ms. Tracked: p95 8 ms. No failures.
+- **Before the cache**, at the same rate, listings p50 was 42 s, with drops and timeouts.
+- **Statement count.** The tracked list runs exactly 10 statements.
+
+Review of Phase 7 (two adversarial reviewers, security and correctness): 15 findings, each proven by a test that failed on the code, then fixed. Each fix was checked by reverting it and watching its test fail again.
+- **Rate limits.**
+  - Writes count per address (600 a minute), and per session only when the session exists, using the cookie the server signs in with. Made-up or decoy cookies dodged the write limit before.
+  - IPv6 clients are keyed by their /64.
+  - The limiter drops its least recently used keys past its cap, and counts in integer nanoseconds, so a full burst is no longer one short.
+- **Bodies and sizes.**
+  - Request bodies are capped at 1 MiB, in the app and in Caddy.
+  - A preference value is capped at 1,000 characters.
+  - A tracked hackathon keeps its latest 100 status changes.
+- **Headers.**
+  - 500 responses carry the security headers too.
+  - Every `/api` response is `private, no-store` unless the route chose its own caching.
+  - A time off the end of the calendar is now a 400, not a 500.
+- **Logs.**
+  - Exception text is redacted.
+  - A bounced address no longer reaches the logs or error reports; only the user id does.
+- **Reminders.**
+  - The daily cap compares times, not text.
+  - A disabled admin gets no reminders or health alerts.
+- **Owner's call:** the numbers above (600 writes a minute per address, 1 MiB, 1,000 characters, 100 history rows).
 
 **Agents:**
 - (a) accounts, sessions and abuse limits;

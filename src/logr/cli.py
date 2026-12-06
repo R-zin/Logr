@@ -18,20 +18,21 @@ import signal
 import sqlite3
 import sys
 import threading
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta, tzinfo
 from functools import cached_property
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logr import ics, locks, migrations, notify, retention, userdata
+from logr import accounts, error_reporting, ics, limits, locks, logging_config, migrations, notify, retention, userdata
 from logr.dedupe import Listing, group
-from logr.models import Hackathon, Mode, Source, utcnow
+from logr.models import Hackathon, Mode, Source, to_utc, utcnow
 from logr.scheduler import Scheduler, luma_scope, resolve_admins
 from logr.searches import LOCAL_USER, PREF_KEYS, SECRET_PREF_KEYS, Filter, Preferences, SavedSearches
 from logr.sources import CONNECTORS
 from logr.sources.luma import resolve_place
-from logr.store import Store
+from logr.store import Store, enabled_sources
 from logr.sync import SyncOptions, sync
 from logr.tracking import TERMINAL, Status, Tracked, Tracker, next_action
 
@@ -97,7 +98,14 @@ def select(
     if filter is not None:
         f = filter.merged(f)
     listings = group(items) if merge else [Listing(h) for h in items]
-    out = [lst for lst in listings if f.matches(lst.primary, now)]
+    return select_listings(listings, now=now, filter=f)
+
+
+def select_listings(listings: Iterable[Listing], *, now: datetime, filter: Filter) -> list[Listing]:
+    """``select`` for listings already merged (or not): the ones ``filter``
+    matches, soonest deadline first, as a new list. The API's listings cache
+    (``logr.catalog``) keeps the merge, so only this runs per request."""
+    out = [lst for lst in listings if filter.matches(lst.primary, now)]
     return sorted(out, key=lambda lst: _sort_key(lst.primary, now))
 
 
@@ -182,8 +190,11 @@ def _parse_due(text: str, tz: tzinfo | None) -> datetime:
             continue
         if end_of_day:
             dt = dt.replace(hour=23, minute=59)
-        local = dt.replace(tzinfo=tz) if tz is not None else dt.astimezone()
-        return local.astimezone(UTC)
+        try:
+            local = dt.replace(tzinfo=tz) if tz is not None else dt.astimezone()
+            return to_utc(local, f"--due {text!r}")
+        except (OverflowError, ValueError):  # dt.astimezone() can overflow near year 1 too
+            raise CliError(f"--due {text!r} is out of range", 2) from None
     raise CliError(f"bad --due {text!r}; use YYYY-MM-DD or 'YYYY-MM-DD HH:MM'", 2)
 
 
@@ -194,8 +205,24 @@ def _norm_name(name: str) -> str:
 # --- discovery ----------------------------------------------------------------
 
 
+def _only_enabled(sources: list[Source] | None, ctx: Ctx, verb: str) -> list[Source]:
+    """The sources a command may contact: those asked for (default: all), minus
+    the ones LOGR_SOURCES turns off. Naming only disabled ones is an error."""
+    wanted = sources or list(CONNECTORS)
+    off = [s.value for s in wanted if not ctx.store.is_enabled(s)]
+    left = [s for s in wanted if ctx.store.is_enabled(s)]
+    if off and sources:
+        msg = f"{', '.join(off)} {'is' if len(off) == 1 else 'are'} turned off (LOGR_SOURCES)"
+        if not left:
+            raise CliError(f"{msg}; not {verb}", 2)
+        print(f"note: {msg}; skipped", file=sys.stderr)
+    if not left:
+        raise CliError(f"every source is turned off (LOGR_SOURCES); nothing {verb}", 2)
+    return left
+
+
 def cmd_sync(args: argparse.Namespace, ctx: Ctx) -> int:
-    sources = [Source(s) for s in args.source] if args.source else None
+    sources = _only_enabled([Source(s) for s in args.source] if args.source else None, ctx, "synced")
     places = list(args.luma_near or [])
     try:
         for p in places:
@@ -370,6 +397,10 @@ def cmd_show(args: argparse.Namespace, ctx: Ctx) -> int:
     store = ctx.store
     h = store.get(args.uid)
     t = ctx.tracker.get(args.uid)
+    if h and t is None and not store.is_enabled(h.source):
+        print(f"{args.uid}: {h.source} is turned off (LOGR_SOURCES), so its listings aren't shown",
+              file=sys.stderr)
+        return 1
     if not h:
         if t is None:
             print(f"Not found: {args.uid}", file=sys.stderr)
@@ -426,19 +457,26 @@ DEFAULT_WEB_DIR = Path(__file__).resolve().parents[2] / "web" / "out"
 def cmd_serve(args: argparse.Namespace, ctx: Ctx) -> int:
     try:
         from logr.api import run  # needs the [web] extra
+        from logr.api.site import SiteConfig
     except ImportError as exc:
         raise CliError(f"the web server needs extra packages: pip install -e '.[web]' ({exc.name} missing)") from None
+    try:
+        SiteConfig.from_env()  # operator details printed on the privacy and contact pages
+    except ValueError as exc:
+        raise CliError(f"bad site settings: {exc}", 2) from None
+    _check_log_format()
     auth_mode = (os.environ.get("LOGR_AUTH") or "local").strip().lower()
     if auth_mode == "local" and not _is_loopback(args.host) and not args.allow_remote:
         raise CliError(f"refusing to serve local mode on {args.host}: local mode has no sign-in, so anyone who "
                        "can reach this port can read and change your data. Use LOGR_AUTH=oauth for a shared "
                        "server, or pass --allow-remote if the network is yours alone.", 2)
+    _setup_logging()
     static = args.static or (DEFAULT_WEB_DIR if DEFAULT_WEB_DIR.is_dir() else None)
     if static is None:
-        print("note: no built dashboard found (web/out); serving the API only. "
-              "Build it with: cd web && npm install && npm run build", file=sys.stderr)
+        _say("no built dashboard found (web/out); serving the API only. "
+             "Build it with: cd web && npm install && npm run build", logging.WARNING, text_prefix="note: ")
     ctx.store.close()  # the server opens its own connection per request
-    _setup_logging()
+    error_reporting.init("web")
     sched = _make_scheduler(args) if args.schedule else None
     if sched is not None:
         sched.start()
@@ -462,16 +500,26 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _check_log_format() -> None:
+    try:
+        logging_config.log_format()
+    except ValueError as exc:
+        raise CliError(str(exc), 2) from None
+
+
 def _setup_logging() -> None:
-    """Log ``logr.*`` to stderr at ``$LOGR_LOG_LEVEL`` (default INFO), for the
-    long-running commands (serve, daemon)."""
-    root = logging.getLogger("logr")
-    if not root.handlers:
-        h = logging.StreamHandler(sys.stderr)
-        h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-        root.addHandler(h)
-        level = (os.environ.get("LOGR_LOG_LEVEL") or "INFO").strip().upper()
-        root.setLevel(level if level in logging.getLevelNamesMapping() else logging.INFO)
+    """Log ``logr.*`` to stderr at ``$LOGR_LOG_LEVEL`` (default INFO), as text
+    or JSON lines (``$LOGR_LOG_FORMAT``), for the long-running commands (serve, daemon)."""
+    logging_config.setup()
+
+
+def _say(msg: str, level: int = logging.INFO, text_prefix: str = "") -> None:
+    """A status line from serve or daemon: plain text on stderr, or a log
+    record when logging JSON, so that every line is one JSON object."""
+    if logging_config.log_format() == "json":
+        logging.getLogger("logr.cli").log(level, msg)
+    else:
+        print(text_prefix + msg, file=sys.stderr)
 
 
 def _notifier_config() -> notify.NotifierConfig:
@@ -513,18 +561,20 @@ def _wait_for_shutdown() -> None:
 
 
 def cmd_daemon(args: argparse.Namespace, ctx: Ctx) -> int:
+    _check_log_format()
     ctx.store.close()  # each job opens its own Store
     sched = _make_scheduler(args)
     _setup_logging()
+    error_reporting.init("scheduler")
     sched.start()
-    print(f"logr daemon: syncing every {args.sync_every:g}h, notifying every {args.notify_every:g}min "
-          f"(db {args.db}). Ctrl-C to stop.", file=sys.stderr)
+    _say(f"logr daemon: syncing every {args.sync_every:g}h, notifying every {args.notify_every:g}min "
+         f"(db {args.db}). Ctrl-C to stop.")
     try:
         _wait_for_shutdown()
     finally:
-        print("logr daemon: shutting down...", file=sys.stderr)
+        _say("logr daemon: shutting down...")
         if not sched.stop(timeout=30):
-            print("logr daemon: a job is still running; exiting anyway", file=sys.stderr)
+            _say("logr daemon: a job is still running; exiting anyway", logging.WARNING)
     return 0
 
 
@@ -559,7 +609,11 @@ def cmd_notify(args: argparse.Namespace, ctx: Ctx) -> int:
     for f in rep.failed:
         print(f"  ✗ {f}")
     for s in rep.skipped_unconfigured:
-        print(f"  - not configured on this server: {s}")
+        print(f"  - skipped: {s}")
+    for b in rep.bounced:
+        print(f"  ✗ email to {b} bounced, stopped until the address is confirmed again")
+    for u in rep.capped:
+        print(f"  - {u}: reached {notify.DAILY_CAP} messages in 24 hours; the rest waits")
     return 1 if rep.failed else 0
 
 
@@ -652,7 +706,7 @@ def check_sources(sources: list[Source], http: Any = None) -> list[dict[str, Any
 
 
 def cmd_check_sources(args: argparse.Namespace, ctx: Ctx) -> int:
-    sources = [Source(s) for s in args.source] if args.source else list(CONNECTORS)
+    sources = _only_enabled([Source(s) for s in args.source] if args.source else None, ctx, "checked")
     rows = check_sources(sources)
 
     def pct(row: dict[str, Any], f: str) -> str:
@@ -673,13 +727,75 @@ def cmd_check_sources(args: argparse.Namespace, ctx: Ctx) -> int:
     return 1 if any(r["error"] for r in rows) else 0
 
 
+# --- accounts (oauth mode): invites and users ----------------------------------
+
+
+def _day(d: datetime | None) -> str:
+    return d.strftime("%Y-%m-%d %H:%M") if d else "—"
+
+
+def cmd_invite_create(args: argparse.Namespace, ctx: Ctx) -> int:
+    try:
+        invite, code = accounts.create_invite(ctx.store.db, "cli", note=args.note, days=args.days)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    base = (os.environ.get("LOGR_BASE_URL") or "http://127.0.0.1:8000").rstrip("/")
+    print(f"Invite #{invite.id}, single use, valid until {_day(invite.expires_at)} UTC:")
+    print(f"  {base}/?invite={code}")
+    print("The code is shown only now.", file=sys.stderr)
+    return 0
+
+
+def cmd_invite_ls(args: argparse.Namespace, ctx: Ctx) -> int:
+    rows = accounts.invites(ctx.store.db)
+    if not rows:
+        print("No invites. Create one with `logr invite create`.")
+        return 0
+    now = accounts.utcnow()
+    for i in rows:
+        who = f"used by {i.used_by} {_day(i.used_at)}" if i.used_by else f"expires {_day(i.expires_at)}"
+        note = f"  {i.note}" if i.note else ""
+        print(f"  #{i.id:<4} {i.status(now):<8} {who}  (by {i.created_by}){note}")
+    return 0
+
+
+def cmd_invite_rm(args: argparse.Namespace, ctx: Ctx) -> int:
+    if not accounts.delete_invite(ctx.store.db, args.id):
+        print(f"error: no invite #{args.id}", file=sys.stderr)
+        return 1
+    print(f"Deleted invite #{args.id}.")
+    return 0
+
+
+def cmd_users_ls(args: argparse.Namespace, ctx: Ctx) -> int:
+    rows = accounts.list_users(ctx.store.db)
+    if not rows:
+        print("No accounts yet (local mode has none; in oauth mode they appear at first sign-in).")
+        return 0
+    width = max(len(u.id) for u in rows)
+    for u in rows:
+        state = f"disabled {_day(u.disabled_at)}" if u.disabled_at else f"last sign-in {_day(u.last_login_at)}"
+        print(f"  {u.id:<{width}}  @{u.login:<16} {u.tracked:>3} tracked  {u.sessions:>2} sessions  {state}")
+    return 0
+
+
+def cmd_users_disable(args: argparse.Namespace, ctx: Ctx) -> int:
+    if not accounts.set_disabled(ctx.store.db, args.user_id, args.disable):
+        print(f"error: no user {args.user_id}", file=sys.stderr)
+        return 1
+    print(f"Disabled {args.user_id} and ended all their sessions." if args.disable else f"Enabled {args.user_id}.")
+    return 0
+
+
 def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
     p = retention.prune(ctx.store.db, utcnow(), dry_run=args.dry_run)
     verb = "Would remove" if args.dry_run else "Removed"
     print(f"{verb} {p.notify_sent} sent-notification records (> {retention.SENT_DAYS} days), "
           f"{p.enrichments} cached detail pages (delisted > {retention.ENRICH_DAYS} days), "
           f"{p.listings} listings delisted > {retention.LISTING_DAYS} days and untracked "
-          f"(+{p.date_changes} date changes).")
+          f"(+{p.date_changes} date changes), {p.sessions} expired sessions, "
+          f"{p.disabled_listings} listings from sources turned off (LOGR_SOURCES) that nobody tracks.")
     return 0
 
 
@@ -726,9 +842,11 @@ def _label(uid: str, h: Hackathon | None) -> str:
 
 def cmd_track(args: argparse.Namespace, ctx: Ctx) -> int:
     h = ctx.store.get(args.uid)
+    existing = ctx.tracker.get(args.uid)
+    if h is not None and existing is None and not ctx.store.is_enabled(h.source):
+        raise CliError(f"{args.uid}: {h.source} is turned off (LOGR_SOURCES), so its listings can't be tracked")
     if h is None:
         raise CliError(f"no hackathon {args.uid!r} in the database (see `logr list -v` for uids)")
-    existing = ctx.tracker.get(args.uid)
     if existing:
         print(f"Already tracking {_label(args.uid, h)} — status: {existing.status}")
         if args.status and Status(args.status) != existing.status:
@@ -1068,6 +1186,26 @@ def build_parser() -> argparse.ArgumentParser:
     cs.add_argument("--format", choices=["text", "markdown"], default="text")
     cs.set_defaults(fn=cmd_check_sources)
 
+    iv = sub.add_parser("invite", help="invite codes for new accounts (LOGR_SIGNUP=invite)")
+    ivs = iv.add_subparsers(dest="invite_cmd", required=True)
+    ic = ivs.add_parser("create", help="make a single-use invite link")
+    ic.add_argument("--note", default="", help="who it's for (shown to admins)")
+    ic.add_argument("--days", type=int, default=accounts.INVITE_DAYS, help="valid for (default 14, max 90)")
+    ic.set_defaults(fn=cmd_invite_create)
+    ivs.add_parser("ls", help="list invites").set_defaults(fn=cmd_invite_ls)
+    ir = ivs.add_parser("rm", help="delete an invite")
+    ir.add_argument("id", type=int)
+    ir.set_defaults(fn=cmd_invite_rm)
+
+    us = sub.add_parser("users", help="accounts (oauth mode): ls, disable, enable")
+    uss = us.add_subparsers(dest="users_cmd", required=True)
+    uss.add_parser("ls", help="list accounts").set_defaults(fn=cmd_users_ls)
+    for name, disable, help_ in (("disable", True, "sign a user out everywhere and refuse their sign-ins"),
+                                 ("enable", False, "let a disabled user sign in again")):
+        p_ = uss.add_parser(name, help=help_)
+        p_.add_argument("user_id", help="e.g. github:12345 (see `logr users ls`)")
+        p_.set_defaults(fn=cmd_users_disable, disable=disable)
+
     pn = sub.add_parser("prune", help="delete old data (also runs after every scheduled sync)")
     pn.add_argument("--dry-run", action="store_true", help="only say what would be removed")
     pn.set_defaults(fn=cmd_prune)
@@ -1154,12 +1292,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    try:
+        enabled_sources()  # a typo in LOGR_SOURCES stops every command, before anything is shown
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     store = Store(args.db)
     try:
         return args.fn(args, Ctx(args, store))
     except CliError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return exc.code
+    except limits.LimitReached as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     finally:
         store.close()
 

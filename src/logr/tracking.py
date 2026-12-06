@@ -20,8 +20,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from logr import migrations
-from logr.models import Deadline, Hackathon, RoundKind, utcnow
+from logr import limits, migrations
+from logr.models import Deadline, Hackathon, RoundKind, to_utc, utcnow
 
 LOCAL_USER = "local"
 
@@ -50,7 +50,7 @@ def _aware_utc(dt: datetime | None, what: str) -> datetime | None:
         return None
     if dt.tzinfo is None or dt.tzinfo.utcoffset(dt) is None:
         raise ValueError(f"{what} must be timezone-aware")
-    return dt.astimezone(UTC)
+    return to_utc(dt, what)
 
 
 class Status(StrEnum):
@@ -151,6 +151,8 @@ class Tracker:
         entry (old=None)."""
         status = Status(status)
         if not self._exists(uid):
+            n = self.db.execute("SELECT COUNT(*) FROM tracked WHERE user_id=?", (self.user_id,)).fetchone()[0]
+            limits.check_count(n, limits.TRACKED_MAX, "tracked hackathons (untrack some first)")
             now = _iso(utcnow())
             with self.db:
                 # ON CONFLICT: another request may have tracked it since the check
@@ -229,6 +231,7 @@ class Tracker:
         """Change status and record it. Setting the current status again is a no-op
         (no history entry)."""
         status = Status(status)
+        limits.check_text("the status note", note or "", limits.STATUS_NOTE_CHARS)
         cur = self.get(uid)
         if cur is None:
             raise KeyError(uid)
@@ -242,6 +245,11 @@ class Tracker:
                 "INSERT INTO tracked_status_history (user_id, uid, old_status, new_status, changed_at, note)"
                 " VALUES (?,?,?,?,?,?)",
                 (self.user_id, uid, cur.status.value, status.value, now, note))
+            # keep the latest limits.HISTORY_MAX: flipping a status back and forth can't fill the disk
+            self.db.execute(
+                "DELETE FROM tracked_status_history WHERE user_id=? AND uid=? AND id NOT IN"
+                " (SELECT id FROM tracked_status_history WHERE user_id=? AND uid=? ORDER BY id DESC LIMIT ?)",
+                (self.user_id, uid, self.user_id, uid, limits.HISTORY_MAX))
         return self._get_or_raise(uid)
 
     def history(self, uid: str) -> list[StatusChange]:
@@ -265,11 +273,14 @@ class Tracker:
     def append_note(self, uid: str, text: str, now: datetime | None = None) -> Tracked:
         """Append a line ``"[YYYY-MM-DD HH:MM UTC] text"`` to notes (newline-separated)."""
         self._require(uid)
+        limits.check_text("a note", text.strip(), limits.NOTE_CHARS)
         when = _aware_utc(now, "now") if now is not None else utcnow()
         line = f"[{when:%Y-%m-%d %H:%M} UTC] {text.strip()}"
         row = self.db.execute("SELECT notes FROM tracked WHERE user_id=? AND uid=?", (self.user_id, uid)).fetchone()
         existing = row[0] or ""
         notes = f"{existing}\n{line}" if existing else line
+        if len(notes) > limits.NOTES_TOTAL:
+            raise limits.LimitReached(f"this hackathon's notes are full ({limits.NOTES_TOTAL} characters)")
         with self.db:
             self.db.execute("UPDATE tracked SET notes=? WHERE user_id=? AND uid=?", (notes, self.user_id, uid))
             self._touch(uid)
@@ -278,6 +289,7 @@ class Tracker:
     def set_repo(self, uid: str, url: str | None) -> Tracked:
         self._require(uid)
         url = (url or "").strip() or None
+        limits.check_text("the repo URL", url or "", limits.URL_CHARS)
         with self.db:
             self.db.execute("UPDATE tracked SET repo_url=? WHERE user_id=? AND uid=?", (url, self.user_id, uid))
             self._touch(uid)
@@ -289,7 +301,12 @@ class Tracker:
         name = (name or "").strip()
         if not name:
             raise ValueError("team member name is empty")
+        limits.check_text("a teammate's name", name, limits.NAME_CHARS)
         self._require(uid)
+        known = {r[0] for r in self.db.execute("SELECT name_key FROM tracked_team WHERE user_id=? AND uid=?",
+                                               (self.user_id, uid))}
+        if name.casefold() not in known:
+            limits.check_count(len(known), limits.TEAM_MAX, "teammates per hackathon")
         with self.db:
             cur = self.db.execute("INSERT INTO tracked_team (user_id, uid, name, name_key) VALUES (?,?,?,?)"
                                   " ON CONFLICT DO NOTHING", (self.user_id, uid, name, name.casefold()))
@@ -314,8 +331,12 @@ class Tracker:
         text = (text or "").strip()
         if not text:
             raise ValueError("todo text is empty")
+        limits.check_text("a to-do", text, limits.TODO_CHARS)
         due = _aware_utc(due_at, "due_at")
         self._require(uid)
+        n = self.db.execute("SELECT COUNT(*) FROM tracked_checklist WHERE user_id=? AND uid=?",
+                            (self.user_id, uid)).fetchone()[0]
+        limits.check_count(n, limits.TODOS_MAX, "to-dos per hackathon")
         with self.db:
             cur = self.db.execute(
                 "INSERT INTO tracked_checklist (user_id, uid, text, done, due_at) VALUES (?,?,?,0,?)",

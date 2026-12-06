@@ -15,6 +15,7 @@ import dataclasses
 import re
 import secrets
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -166,7 +167,8 @@ def _deadlines(h: Hackathon | None, t: Tracked, now: datetime, since: datetime) 
     return past + ahead
 
 
-def tracked_events(store: Store, user_id: str, now: datetime) -> list[IcsEvent]:
+def tracked_events(store: Store, user_id: str, now: datetime,
+                   best: Mapping[str, Hackathon] | None = None) -> list[IcsEvent]:
     """Events for one user's tracked hackathons:
     - every deadline from ``tracking.upcoming(best, t, now - 30 days)`` (so the
       last month stays visible), using the merged group's best record
@@ -177,12 +179,16 @@ def tracked_events(store: Store, user_id: str, now: datetime) -> list[IcsEvent]:
       are going to the event (``ATTENDING``) the span carries the alarms, and the
       instant "event starts" milestone from ``upcoming`` is left out (same moment).
     Deadlines get alarms 1 day and 3 hours before. Descriptions include status
-    and source URL. Terminal statuses contribute nothing."""
+    and source URL. Terminal statuses contribute nothing.
+
+    ``best`` (uid -> best record) saves merging the catalog again when the
+    caller has it already (the web server's listings cache)."""
     since = now - LOOKBACK
     tracked = [t for t in Tracker(store.db, user_id).all() if t.status not in TERMINAL]
     if not tracked:
         return []
-    best = best_records(store.all(include_delisted=True))
+    if best is None:
+        best = best_records(store.all(include_delisted=True))
     events: list[IcsEvent] = []
     used: set[str] = set()
     for t in tracked:
@@ -271,8 +277,11 @@ class FeedTokens:
 
     def user_for(self, token: str) -> str | None:
         """Constant-time comparison isn't needed for a DB lookup by a 256-bit
-        random token, but reject empty/short tokens without querying."""
+        random token, but reject empty/short tokens without querying. A disabled
+        account's token is no one's: disabling ends every way in, not just the
+        sessions (local mode's user has no ``users`` row, hence the outer join)."""
         if not isinstance(token, str) or len(token) < MIN_TOKEN_LEN:
             return None
-        row = self.db.execute("SELECT user_id FROM feed_tokens WHERE token = ?", (token,)).fetchone()
+        row = self.db.execute("SELECT f.user_id FROM feed_tokens f LEFT JOIN users u ON u.id = f.user_id"
+                              " WHERE f.token = ? AND u.disabled_at IS NULL", (token,)).fetchone()
         return row[0] if row else None

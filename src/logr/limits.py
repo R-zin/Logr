@@ -1,0 +1,35 @@
+"""Size limits per user. Generous for real use; they stop one account (or a
+script with its cookie) from filling the server's disk. Checked in the domain
+layer, so the CLI and the API share them; ``LimitReached`` is a ``ValueError``
+that the API answers with 400 and the CLI with exit code 2."""
+
+from __future__ import annotations
+
+TRACKED_MAX = 500  # hackathons tracked by one user
+NOTE_CHARS = 2_000  # one note
+NOTES_TOTAL = 50_000  # all notes on one tracked hackathon
+TODOS_MAX = 100  # to-dos on one tracked hackathon
+TODO_CHARS = 500
+TEAM_MAX = 50  # teammates on one tracked hackathon
+NAME_CHARS = 100  # a teammate's name
+SEARCHES_MAX = 50  # saved searches per user
+FILTER_CHARS = 4_000  # one saved search's filter, as JSON
+URL_CHARS = 500  # project repo URL
+STATUS_NOTE_CHARS = 500
+PREF_CHARS = 1_000  # one preference value (an address, a webhook URL, Luma places)
+HISTORY_MAX = 100  # status changes kept per tracked hackathon (the oldest go first)
+
+
+class LimitReached(ValueError):
+    pass
+
+
+def check_text(what: str, text: str, limit: int) -> None:
+    if len(text) > limit:
+        raise LimitReached(f"{what} is too long: at most {limit} characters")
+
+
+def check_count(n: int, limit: int, what: str) -> None:
+    """``n`` already exist; adding one more must stay within ``limit``."""
+    if n >= limit:
+        raise LimitReached(f"at most {limit} {what}")

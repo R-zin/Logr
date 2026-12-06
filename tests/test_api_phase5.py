@@ -183,7 +183,8 @@ def test_calendar_ics_oauth_without_cookie(oauth):
 
 def test_notify_empty(client):
     assert client.get("/api/notify").json() == {
-        "channels": {name: {"configured": False, "available": name == "discord", "destination": None}
+        "channels": {name: {"configured": False, "available": name == "discord", "destination": None,
+                            "confirmation": None}
                      for name in ("email", "telegram", "discord")},
         "remind_offsets": "7d,1d,3h",
         "last_pass_at": None,
@@ -199,8 +200,10 @@ def test_notify_shape(db):
     Outbox(s.db).set_last_pass("local", datetime(2026, 11, 28, 9, 30, tzinfo=UTC))
     s.close()
     body = c.get("/api/notify").json()
-    assert body["channels"]["email"] == {"configured": True, "available": False, "destination": "Me@example.com"}
-    assert body["channels"]["telegram"] == {"configured": False, "available": True, "destination": None}
+    assert body["channels"]["email"] == {"configured": True, "available": False, "destination": "Me@example.com",
+                                         "confirmation": None}  # local mode: nothing to confirm
+    assert body["channels"]["telegram"] == {"configured": False, "available": True, "destination": None,
+                                            "confirmation": None}
     discord = body["channels"]["discord"]
     assert discord["configured"] and discord["available"]
     assert discord["destination"] == notify.mask_secret(WEBHOOK) and WEBHOOK not in str(body)

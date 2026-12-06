@@ -2,23 +2,28 @@
 
 from __future__ import annotations
 
-import copy
-import logging
-import re
+import os
 from pathlib import Path
-from typing import Any
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
 from starlette.routing import Match, Mount
-from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from logr import auth as auth_mod
+from logr import limits
 from logr.auth import AuthConfig
+from logr.catalog import ListingsCache
+from logr.logging_config import AccessTiming
+from logr.logging_config import RedactSecrets as RedactSecrets  # re-exported
+from logr.logging_config import server_log_config as log_config
 from logr.notify import NotifierConfig
+from logr.store import enabled_sources
 
-from . import account, feeds, hackathons, health, searches, sync, tracking
+from . import account, admin, feeds, hackathons, health, searches, security, site, sync, tracking
+from .bodylimit import BodyLimit
 from .deps import csrf
+from .ratelimit import RateLimiter, RateLimitMiddleware
 
 
 class _StaticMount(Mount):
@@ -38,16 +43,31 @@ def create_app(
     auth: AuthConfig | None = None,
     static_dir: str | Path | None = None,
     notifier: NotifierConfig | None = None,
+    api_docs: bool | None = None,
 ) -> FastAPI:
     config = auth if auth is not None else AuthConfig.from_env()
+    docs = api_docs if api_docs is not None else api_docs_enabled(config)
     notifier_config = notifier if notifier is not None else NotifierConfig.from_env()
+    # Phase 7.4-7.5: bad LOGR_SOURCES or operator details stop the server here (ValueError)
+    enabled_sources()
+    site_config = site.SiteConfig.from_env()
     # CSRF is an app-wide dependency so it covers every router, auth's included.
-    app = FastAPI(title="Logr", docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json",
-                  dependencies=[Depends(csrf)])
+    app = FastAPI(title="Logr", docs_url="/api/docs" if docs else None, redoc_url=None,
+                  openapi_url="/api/openapi.json", dependencies=[Depends(csrf)])
     app.state.db_path = str(db_path)
     app.state.auth = config
     app.state.notifier = notifier_config
+    app.state.site = site_config
+    app.state.limiter = RateLimiter()
+    app.state.listings = ListingsCache()  # merged listings between requests (logr.catalog)
+    app.add_middleware(BodyLimit)  # 413 over bodylimit.MAX_BODY; inside the rate limit, which counts it
+    app.add_middleware(RateLimitMiddleware, limiter=app.state.limiter,
+                       db_path=str(db_path) if config.mode == "oauth" else None)
     auth_mod.ensure_users_table(str(db_path))
+
+    @app.exception_handler(limits.LimitReached)
+    def _limit_reached(request: Request, exc: limits.LimitReached) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
 
     app.include_router(auth_mod.router)
     app.include_router(hackathons.router)
@@ -56,42 +76,43 @@ def create_app(
     app.include_router(sync.router)
     app.include_router(feeds.router)
     app.include_router(account.router)
+    app.include_router(admin.router)
     app.include_router(health.router)
+    app.include_router(site.router)  # public: operator details for the privacy/terms/contact pages
 
     if static_dir is not None and Path(static_dir).is_dir():
-        app.router.routes.append(_StaticMount("/", app=StaticFiles(directory=str(static_dir), html=True),
+        app.router.routes.append(_StaticMount("/", app=security.DashboardFiles(directory=static_dir),
                                               name="static"))
+    security.install(app)  # last, so its headers cover every response
     return app
 
 
-# Query parameters that are credentials: the calendar-feed token (polled by
-# calendar apps for months) and the one-time OAuth code.
-_SECRET_PARAMS = re.compile(r"([?&](?:token|code)=)[^&#\s]*")
+def api_docs_enabled(config: AuthConfig, env: dict[str, str] | None = None) -> bool:
+    """Serve the interactive docs page (``/api/docs``)? ``LOGR_API_DOCS=on|off``;
+    by default on in local mode only. The page runs Swagger UI's scripts from a
+    CDN on the API's own origin, which a server where people sign in shouldn't
+    do unless its operator asks. ``/api/openapi.json`` (plain JSON) stays."""
+    env = env if env is not None else dict(os.environ)
+    value = (env.get("LOGR_API_DOCS") or "").strip().lower()
+    if value in ("on", "off"):
+        return value == "on"
+    if value:
+        raise ValueError(f"LOGR_API_DOCS must be on or off, not {value!r}")
+    return config.mode == "local"
 
 
-class RedactSecrets(logging.Filter):
-    """Blanks credential query parameters in uvicorn's access-log lines (whose
-    args are ``(client, method, path, http_version, status)``)."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.args, tuple):
-            record.args = tuple(_SECRET_PARAMS.sub(r"\1[redacted]", a) if isinstance(a, str) else a
-                                for a in record.args)
-        return True
-
-
-def log_config() -> dict[str, Any]:
-    """Uvicorn's default logging, with ``RedactSecrets`` on the access log."""
-    import uvicorn.config
-
-    cfg = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
-    cfg.setdefault("filters", {})["redact_secrets"] = {"()": RedactSecrets}
-    cfg["handlers"]["access"]["filters"] = ["redact_secrets"]
-    return cfg
+def trusted_proxies(env: dict[str, str] | None = None) -> str:
+    """Addresses whose X-Forwarded-For uvicorn believes (``LOGR_TRUSTED_PROXIES``,
+    comma-separated IPs or CIDRs). Default: loopback, i.e. a reverse proxy on the
+    same machine; a remote client can't connect from there."""
+    env = env if env is not None else dict(os.environ)
+    return (env.get("LOGR_TRUSTED_PROXIES") or "").strip() or "127.0.0.1,::1"
 
 
 def run(db_path: str | Path, host: str = "127.0.0.1", port: int = 8000,
         static_dir: str | Path | None = None) -> None:
     import uvicorn
 
-    uvicorn.run(create_app(db_path, static_dir=static_dir), host=host, port=port, log_config=log_config())
+    uvicorn.run(AccessTiming(create_app(db_path, static_dir=static_dir)), host=host, port=port,
+                log_config=log_config(),
+                proxy_headers=True, forwarded_allow_ips=trusted_proxies())

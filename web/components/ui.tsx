@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 import { api, ApiError, type Deadline, type Mode, type Source, type Status } from "@/lib/api";
@@ -125,18 +126,34 @@ export function useCurrentPath(): string {
 }
 
 export function SignInButtons({ compact = false }: { compact?: boolean }) {
-  const { me } = useSession();
+  const { me, invite } = useSession();
   const next = useCurrentPath();
   if (!me || me.auth_mode !== "oauth") return null;
   if (!me.providers.length) return <span className="text-xs text-muted">No sign-in providers configured</span>;
   return (
     <div className="flex flex-wrap items-center gap-2">
+      {!compact && invite && me.signup === "invite" && (
+        <span className="basis-full text-xs text-good">Invite applied: sign in to create your account.</span>
+      )}
       {me.providers.map((p) => (
-        <a key={p} href={api.loginUrl(p, next)} className={cx("btn-secondary", compact && "btn-sm")}>
+        <a key={p} href={api.loginUrl(p, next, invite)} className={cx("btn-secondary", compact && "btn-sm")}>
           {p === "github" ? <IconGitHub /> : p === "google" ? <IconGoogle /> : null}
           {compact ? (p === "github" ? "GitHub" : p === "google" ? "Google" : p) : `Sign in with ${p === "github" ? "GitHub" : p === "google" ? "Google" : p}`}
         </a>
       ))}
+      {!compact && (
+        <span className="basis-full text-xs text-muted">
+          By signing in you agree to the{" "}
+          <Link href="/terms/" className="underline underline-offset-2 hover:text-ink">
+            Terms
+          </Link>{" "}
+          and the{" "}
+          <Link href="/privacy/" className="underline underline-offset-2 hover:text-ink">
+            Privacy policy
+          </Link>
+          .
+        </span>
+      )}
     </div>
   );
 }
@@ -215,8 +232,7 @@ export function Approx({ label = "Approximate: the source doesn't publish the ex
     <abbr
       title={label}
       aria-label="approximately"
-      className="cursor-help font-semibold text-warm no-underline decoration-dotted"
-      style={{ textDecoration: "none" }}
+      className="cursor-help font-semibold text-warm no-underline decoration-dotted [text-decoration:none]"
     >
       ~
     </abbr>

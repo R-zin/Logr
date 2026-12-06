@@ -5,10 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Query, Request, Response
+from pydantic import TypeAdapter
 
 from logr.tracking import Status, Tracked
 
+from . import etag
 from .deps import UserViewDep, View, bad_request, not_found
 from .schemas import (
     NoteIn,
@@ -21,6 +23,7 @@ from .schemas import (
 )
 
 router = APIRouter(prefix="/api/tracked")
+_TRACKED_LIST = TypeAdapter(list[TrackedOut])
 
 
 def _require(view: View, uid: str) -> Tracked:
@@ -31,18 +34,20 @@ def _require(view: View, uid: str) -> Tracked:
 
 
 @router.get("", response_model=list[TrackedOut])
-def list_tracked(view: UserViewDep, status: Annotated[list[Status] | None, Query()] = None) -> list[TrackedOut]:
+def list_tracked(request: Request, view: UserViewDep,
+                 status: Annotated[list[Status] | None, Query()] = None) -> Response:
     out = view.tracked_list(status or None)
     far = datetime.max.replace(tzinfo=UTC)
     out.sort(key=lambda o: (o.next_action is None, o.next_action.at if o.next_action else far))
-    return out
+    return etag.json_response(request, _TRACKED_LIST.dump_json(out), private=True)
 
 
 @router.post("", response_model=TrackedOut, status_code=201)
 def track(body: TrackIn, view: UserViewDep, response: Response) -> TrackedOut:
-    if view.store.get(body.uid) is None:
-        raise not_found(f"no hackathon {body.uid!r}")
+    h = view.store.get(body.uid)
     existing = view.tracker.get(body.uid)
+    if h is None or (existing is None and not view.store.is_enabled(h.source)):
+        raise not_found(f"no hackathon {body.uid!r}")  # a source turned off (LOGR_SOURCES) is unlisted
     if existing is not None:
         response.status_code = 200
         return view.tracked_out(existing)

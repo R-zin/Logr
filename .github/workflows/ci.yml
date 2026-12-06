@@ -123,6 +123,118 @@ jobs:
       - name: Smoke test
         working-directory: web
         run: node scripts/smoke.mjs http://127.0.0.1:8000
+      - name: OAuth flows (fake GitHub; sign-in, invites, sessions, disabling)
+        run: |
+          cp demo.db oauth.db
+          python scripts/e2e_oauth_server.py oauth.db web/out 8001 > oauth.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8001/api/me && break; sleep 0.5; done
+          cd web && node scripts/e2e-oauth.mjs http://127.0.0.1:8001
+      - name: Server logs
+        if: always()
+        run: cat serve.log oauth.log 2>/dev/null || true
+
+  zap:
+    # OWASP ZAP baseline (passive) scan of the real server and dashboard. Fails on any
+    # High-risk alert unless .zap/rules.tsv ignores that rule with a reason
+    # (scripts/zap_check.py reads the JSON report). Not run locally: needs Docker.
+    name: Security scan (OWASP ZAP baseline)
+    runs-on: ubuntu-latest
+    needs: web
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-out
+          path: web/out
+      - name: Install server
+        run: pip install -e '.[web]'
+      - name: Seed a demo database from the test fixtures
+        run: python scripts/seed_demo.py demo.db
+      - name: Start logr serve
+        run: |
+          test -f web/out/csp.json || { echo "web/out has no csp.json: the build's CSP manifest is missing"; exit 1; }
+          logr --db demo.db serve --port 8000 --static web/out > serve.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8000/api/health > /dev/null && exit 0; sleep 0.5; done
+          cat serve.log; exit 1
+      - name: ZAP baseline scan
+        run: |
+          # The image runs as user "zap" (uid 1000); the runner's checkout belongs to
+          # another uid, so give it a directory it can write its reports to.
+          mkdir -p zap && cp .zap/rules.tsv zap/ && chmod -R a+rwX zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:2.17.1 \
+            zap-baseline.py -t http://127.0.0.1:8000/ -c rules.tsv -J report.json -r report.html -I -T 10
+      - name: Fail on High-risk findings
+        run: python scripts/zap_check.py zap/report.json .zap/rules.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report
+          path: zap/
+          retention-days: 7
       - name: Server log
         if: always()
-        run: cat serve.log
+        run: cat serve.log 2>/dev/null || true
+
+  # --- Phase 7.6: the container image and compose file --------------------------
+  docker:
+    name: Docker image (build, run on a demo database, smoke test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose.yaml with the example settings
+        run: docker compose --env-file deploy/.env.example -f compose.yaml config --quiet
+      - name: Build the image
+        run: docker build -t logr:ci .
+      - name: Litestream is in the image
+        run: docker run --rm logr:ci litestream version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Seed a demo database from the test fixtures
+        run: |
+          pip install -e .
+          mkdir data
+          python scripts/seed_demo.py data/logr.db
+          sudo chown -R 10001:10001 data  # the image's non-root user
+      - name: Start the container (JSON logs) and wait for its health check
+        run: |
+          docker run -d --name logr -p 127.0.0.1:8000:8000 -v "$PWD/data:/data" \
+            -e LOGR_AUTH=local -e LOGR_LOG_FORMAT=json \
+            --health-interval=2s --health-start-period=5s \
+            logr:ci logr serve --host 0.0.0.0 --port 8000 --allow-remote --static /app/web/out
+          for i in $(seq 1 60); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' logr)" = healthy ] && exit 0
+            sleep 1
+          done
+          docker logs logr; exit 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install Playwright
+        working-directory: web
+        run: |
+          npm ci
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: Smoke test against the container
+        working-directory: web
+        run: node scripts/smoke.mjs http://127.0.0.1:8000
+      - name: Every log line is one JSON object
+        run: |
+          docker logs logr > container.log 2>&1
+          python -c "import json; rows = [json.loads(l) for l in open('container.log') if l.strip()]; print(len(rows), 'JSON lines')"
+      - name: Restore drill inside the image (on a `logr backup` copy)
+        run: |
+          docker exec logr logr backup /data/drill.db
+          docker exec logr /app/scripts/restore_drill.sh --from /data/drill.db --allow-empty
+      - name: Container logs
+        if: always()
+        run: docker logs logr || true

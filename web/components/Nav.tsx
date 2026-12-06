@@ -110,8 +110,12 @@ function UserMenu() {
   );
 }
 
+const ADMIN_LINK = { href: "/admin/", label: "Admin" };
+
 function NavInner() {
   const pathname = usePathname() || "/";
+  const { me } = useSession();
+  const links = me?.is_admin && me.auth_mode === "oauth" ? [...LINKS, ADMIN_LINK] : LINKS;
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(false), [pathname]);
 
@@ -120,7 +124,7 @@ function NavInner() {
       <nav aria-label="Main" className="mx-auto flex h-14 max-w-7xl items-center gap-6 px-4 sm:px-6">
         <Logo />
         <ul className="hidden items-center gap-1 md:flex">
-          {LINKS.map((l) => {
+          {links.map((l) => {
             const active = isActive(pathname, l.href);
             return (
               <li key={l.href}>
@@ -156,7 +160,7 @@ function NavInner() {
       </nav>
       {open && (
         <ul id="mobile-nav" className="border-t border-line px-2 py-2 md:hidden">
-          {LINKS.map((l) => {
+          {links.map((l) => {
             const active = isActive(pathname, l.href);
             return (
               <li key={l.href}>

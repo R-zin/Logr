@@ -17,7 +17,6 @@ import secrets
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any, Literal, cast
 from urllib.parse import urlencode
 
@@ -27,11 +26,15 @@ from fastapi.responses import RedirectResponse
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pydantic import BaseModel
 
-from logr import migrations
+from logr import accounts, migrations
 
 SESSION_COOKIE = "logr_session"
 STATE_COOKIE = "logr_oauth_state"
-SESSION_MAX_AGE = 30 * 24 * 3600
+# The cookie lives as long as a session can (accounts.LIFETIME); the server ends
+# it sooner after accounts.IDLE unused, at logout, or when the user is disabled.
+SESSION_MAX_AGE = int(accounts.LIFETIME.total_seconds())
+SignupPolicy = Literal["invite", "allowlist", "open", "closed"]
+SIGNUP_POLICIES: tuple[SignupPolicy, ...] = ("invite", "allowlist", "open", "closed")
 CSRF_HEADER = "X-Requested-With"
 CSRF_VALUE = "logr"
 
@@ -47,7 +50,6 @@ class User(BaseModel):
 LOCAL_USER = User(id="local", provider="local", login="local", name="Local user")
 
 STATE_MAX_AGE = 10 * 60
-_SESSION_SALT = "logr-session"
 _STATE_SALT = "logr-oauth-state"
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _HTTP_TIMEOUT = 10.0
@@ -81,15 +83,21 @@ class AuthConfig:
     base_url: str = "http://127.0.0.1:8000"
     providers: dict[str, OAuthProvider] = field(default_factory=dict)
     admins: frozenset[str] = frozenset()
+    # Who may create an account (admins always can; existing users always sign in):
+    # invite = with an admin's invite code; allowlist = ids, verified Google
+    # emails or "@domain"s in signup_allow; open = anyone; closed = nobody new.
+    signup: SignupPolicy = "invite"
+    signup_allow: frozenset[str] = frozenset()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> AuthConfig:
-        """Read LOGR_AUTH, LOGR_SESSION_SECRET, LOGR_BASE_URL, LOGR_ADMINS and the
-        LOGR_{GITHUB,GOOGLE}_CLIENT_{ID,SECRET} variables (``env`` defaults to
-        ``os.environ``). A provider is configured only if both its id and secret
-        are set. Raises ValueError for: unknown LOGR_AUTH; oauth mode without
-        LOGR_SESSION_SECRET (or shorter than 32 chars); oauth mode with no
-        provider configured."""
+        """Read LOGR_AUTH, LOGR_SESSION_SECRET, LOGR_BASE_URL, LOGR_ADMINS,
+        LOGR_SIGNUP, LOGR_SIGNUP_ALLOW and the LOGR_{GITHUB,GOOGLE}_CLIENT_{ID,SECRET}
+        variables (``env`` defaults to ``os.environ``). A provider is configured
+        only if both its id and secret are set. Raises ValueError for: unknown
+        LOGR_AUTH or LOGR_SIGNUP; oauth mode without LOGR_SESSION_SECRET (or
+        shorter than 32 chars); oauth mode with no provider configured;
+        LOGR_SIGNUP=allowlist with an empty LOGR_SIGNUP_ALLOW."""
         if env is None:
             env = os.environ
 
@@ -108,6 +116,12 @@ class AuthConfig:
 
         if not secret or len(secret) < 32:
             raise ValueError("LOGR_AUTH=oauth needs LOGR_SESSION_SECRET of at least 32 characters")
+        signup = get("LOGR_SIGNUP").lower() or "invite"
+        if signup not in SIGNUP_POLICIES:
+            raise ValueError(f"LOGR_SIGNUP must be one of {', '.join(SIGNUP_POLICIES)}, not {signup!r}")
+        allow = frozenset(a.strip().lower() for a in get("LOGR_SIGNUP_ALLOW").split(",") if a.strip())
+        if signup == "allowlist" and not allow:
+            raise ValueError("LOGR_SIGNUP=allowlist needs LOGR_SIGNUP_ALLOW (ids, emails or @domains)")
         providers: dict[str, OAuthProvider] = {}
         for name, authorize, token, userinfo, scope in _PROVIDER_ENDPOINTS:
             cid = get(f"LOGR_{name.upper()}_CLIENT_ID")
@@ -123,7 +137,7 @@ class AuthConfig:
                 "and/or LOGR_GOOGLE_CLIENT_ID/SECRET"
             )
         return cls(mode="oauth", session_secret=secret, base_url=base_url,
-                   providers=providers, admins=admins)
+                   providers=providers, admins=admins, signup=cast(SignupPolicy, signup), signup_allow=allow)
 
     @property
     def secure_cookies(self) -> bool:
@@ -188,7 +202,7 @@ def require_csrf(request: Request) -> None:
 
 
 def _now_iso() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return accounts.iso(accounts.utcnow())
 
 
 class _Conn:
@@ -219,35 +233,70 @@ def _serializer(config: AuthConfig, salt: str) -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(config.session_secret, salt=salt)
 
 
-def _load_user(db_path: str, user_id: str) -> User | None:
-    with _connect(db_path) as db:
-        row = db.execute(
-            "SELECT id, provider, login, name, avatar_url FROM users WHERE id = ?", (user_id,)
-        ).fetchone()
-    return User(**dict(row)) if row else None
-
-
 def _resolve_user(request: Request) -> User | None:
     config: AuthConfig = request.app.state.auth
     if config.mode == "local":
         return LOCAL_USER
     raw = request.cookies.get(SESSION_COOKIE)
-    if not raw or not config.session_secret:
+    if not raw:
         return None
-    try:
-        data = _serializer(config, _SESSION_SALT).loads(raw, max_age=SESSION_MAX_AGE)
-    except BadSignature:  # includes SignatureExpired
+    with _connect(request.app.state.db_path) as db:
+        found = accounts.session_user(db, raw)
+    if found is None:
         return None
-    uid = data.get("uid") if isinstance(data, dict) else None
-    if not isinstance(uid, str):
-        return None
-    return _load_user(request.app.state.db_path, uid)
+    sid, row = found
+    request.state.logr_session_id = sid
+    return User(id=row["id"], provider=row["provider"], login=row["login"], name=row["name"],
+                avatar_url=row["avatar_url"])
 
 
-def _upsert_user(db_path: str, user: User) -> None:
+def current_session_id(request: Request) -> int | None:
+    """The id of the session this request was signed in with, if any."""
+    current_user(request)
+    return getattr(request.state, "logr_session_id", None)
+
+
+# Why a sign-in was refused; the dashboard shows a message for each.
+LoginRefusal = Literal["account_disabled", "invite_required", "invite_invalid", "not_allowed", "signup_closed"]
+
+
+def _allowed(user: User, email: str | None, allow: frozenset[str]) -> bool:
+    """LOGR_SIGNUP_ALLOW entries: a user id (``github:12345``, ``google:<sub>``),
+    a verified Google email, or ``@domain`` for any verified email there."""
+    if user.id.lower() in allow:
+        return True
+    if email:
+        email = email.lower()
+        return email in allow or "@" + email.rsplit("@", 1)[-1] in allow
+    return False
+
+
+def _admit(db_path: str, user: User, config: AuthConfig, *, email: str | None,
+           invite: str | None) -> LoginRefusal | None:
+    """Create or update the user if the sign-up policy lets them in; else the
+    reason not. One write transaction, so an invite code makes one account."""
     now = _now_iso()
     with _connect(db_path) as db:
         migrations.migrate(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT disabled_at FROM users WHERE id = ?", (user.id,)).fetchone()
+        refusal: LoginRefusal | None = None
+        if row is not None:
+            if row["disabled_at"]:
+                refusal = "account_disabled"
+        elif user.id not in config.admins:
+            if config.signup == "closed":
+                refusal = "signup_closed"
+            elif config.signup == "allowlist" and not _allowed(user, email, config.signup_allow):
+                refusal = "not_allowed"
+            elif config.signup == "invite":
+                if not invite:
+                    refusal = "invite_required"
+                elif not accounts.consume_invite(db, invite, user.id):
+                    refusal = "invite_invalid"
+        if refusal is not None:
+            db.rollback()
+            return refusal
         db.execute(
             "INSERT INTO users (id, provider, login, name, avatar_url, created_at, last_login_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
@@ -255,6 +304,7 @@ def _upsert_user(db_path: str, user: User) -> None:
             "last_login_at = excluded.last_login_at",
             (user.id, user.provider, user.login, user.name, user.avatar_url, now, now),
         )
+    return None
 
 
 def _safe_next(value: str | None) -> str:
@@ -272,7 +322,7 @@ def _set_cookie(response: Response, config: AuthConfig, name: str, value: str, m
 
 
 def end_session(response: Response, config: AuthConfig) -> None:
-    """Sign out: clear the session cookie on ``response``."""
+    """Clear the session cookie on ``response`` (the caller ends the session itself)."""
     _delete_cookie(response, config, SESSION_COOKIE)
 
 
@@ -348,6 +398,15 @@ def _user_from_profile(provider: str, profile: dict[str, Any]) -> User:
                 name=text("name") or login, avatar_url=text("picture"))
 
 
+def _verified_email(provider: str, profile: dict[str, Any]) -> str | None:
+    """An email the provider vouches for (Google only: GitHub's read:user scope
+    gives no verified address)."""
+    email = profile.get("email")
+    if provider == "google" and profile.get("email_verified") is True and isinstance(email, str) and "@" in email:
+        return email
+    return None
+
+
 # ------------------------------------------------------------------- routes
 
 # Routes: GET /api/me, GET /api/auth/{provider}/login, GET /api/auth/{provider}/callback,
@@ -364,11 +423,13 @@ def me(request: Request) -> dict[str, Any]:
         "auth_mode": config.mode,
         "providers": sorted(config.providers),
         "is_admin": is_admin(user, config),
+        "signup": config.signup if config.mode == "oauth" else None,
     }
 
 
 @router.get("/api/auth/{provider}/login")
-def login(request: Request, provider: str, next: str | None = None) -> RedirectResponse:
+def login(request: Request, provider: str, next: str | None = None,
+          invite: str | None = None) -> RedirectResponse:
     config: AuthConfig = request.app.state.auth
     p = _get_provider(config, provider)
     state = secrets.token_urlsafe(32)
@@ -383,7 +444,8 @@ def login(request: Request, provider: str, next: str | None = None) -> RedirectR
         params["prompt"] = "select_account"
     response = RedirectResponse(f"{p.authorize_url}?{urlencode(params)}", status_code=302)
     cookie = _serializer(config, _STATE_SALT).dumps(
-        {"state": state, "next": _safe_next(next), "provider": provider}
+        {"state": state, "next": _safe_next(next), "provider": provider,
+         "invite": invite.strip()[:64] if invite and invite.strip() else None}
     )
     _set_cookie(response, config, STATE_COOKIE, cookie, STATE_MAX_AGE)
     return response
@@ -416,17 +478,43 @@ def callback(request: Request, provider: str, code: str | None = None, state: st
 
     profile = _fetch_profile(p, code, _redirect_uri(config, provider))
     user = _user_from_profile(provider, profile)
-    _upsert_user(request.app.state.db_path, user)
+    db_path = request.app.state.db_path
+    invite = saved.get("invite") if isinstance(saved.get("invite"), str) else None
+    refusal = _admit(db_path, user, config, email=_verified_email(provider, profile), invite=invite)
+    if refusal is not None:
+        response = RedirectResponse(f"/?login_error={refusal}", status_code=302)
+        _delete_cookie(response, config, STATE_COOKIE)
+        return response
 
+    with _connect(db_path) as db:
+        old = request.cookies.get(SESSION_COOKIE)
+        if old:  # a new id at every sign-in: a session fixed before login dies here
+            accounts.end_session(db, old)
+        token = accounts.start_session(db, user.id, request.headers.get("user-agent"))
     response = RedirectResponse(_safe_next(saved.get("next")), status_code=302)
     _delete_cookie(response, config, STATE_COOKIE)
-    session = _serializer(config, _SESSION_SALT).dumps({"uid": user.id})
-    _set_cookie(response, config, SESSION_COOKIE, session, SESSION_MAX_AGE)
+    _set_cookie(response, config, SESSION_COOKIE, token, SESSION_MAX_AGE)
     return response
 
 
 @router.post("/api/auth/logout", status_code=204, dependencies=[Depends(require_csrf)])
 def logout(request: Request) -> Response:
+    raw = request.cookies.get(SESSION_COOKIE)
+    if raw and request.app.state.auth.mode == "oauth":
+        with _connect(request.app.state.db_path) as db:
+            accounts.end_session(db, raw)
+    response = Response(status_code=204)
+    end_session(response, request.app.state.auth)
+    return response
+
+
+@router.post("/api/auth/logout-everywhere", status_code=204, dependencies=[Depends(require_csrf)])
+def logout_everywhere(request: Request) -> Response:
+    """End every session of the signed-in user, this one included."""
+    user = require_user(request)
+    if request.app.state.auth.mode == "oauth":
+        with _connect(request.app.state.db_path) as db:
+            accounts.revoke_all(db, user.id)
     response = Response(status_code=204)
     end_session(response, request.app.state.auth)
     return response

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -12,9 +13,54 @@ from typing import Any
 
 from logr import migrations
 from logr.models import DATE_FIELDS, Hackathon, Source, utcnow
+from logr.sources import CONNECTORS
 
 TRACKED_DATES = DATE_FIELDS
 DELIST_AFTER = 3  # consecutive successful syncs a listing must be missing from
+SOURCES_ENV = "LOGR_SOURCES"
+
+
+def enabled_sources(env: Mapping[str, str] | None = None) -> frozenset[Source]:
+    """The sources this server syncs and lists: ``LOGR_SOURCES``, a comma-separated
+    list (``none`` turns every source off); unset or blank means every source Logr
+    has a connector for. The operator turns a source off when its owner asks, or
+    while permission is pending (docs/SOURCES.md).
+
+    Raises ValueError naming any unknown source: a typo must stop the server at
+    start-up, not quietly show a source that was meant to be off."""
+    env = os.environ if env is None else env
+    raw = (env.get(SOURCES_ENV) or "").strip()
+    if not raw:
+        return frozenset(CONNECTORS)
+    names = [n.strip().lower() for n in raw.split(",") if n.strip()]
+    valid = ", ".join(s.value for s in CONNECTORS)
+    if not names:
+        raise ValueError(f"{SOURCES_ENV} lists no sources; use a comma-separated list of {valid}, or 'none'")
+    if names == ["none"]:
+        return frozenset()
+    bad = [n for n in names if n not in {s.value for s in CONNECTORS}]
+    if bad:
+        raise ValueError(f"{SOURCES_ENV}: unknown source {', '.join(map(repr, bad))}; "
+                         f"use a comma-separated list of {valid}, or 'none'")
+    return frozenset(Source(n) for n in names)
+
+
+def source_enabled(source: Source | str, enabled: Iterable[Source]) -> bool:
+    """THE check for whether a source's data may be synced and shown publicly;
+    ``enabled`` is ``enabled_sources()``. Every public read goes through it,
+    via ``Store.is_enabled``: ``Store.all()`` (listings, search, merging, the
+    calendar, reminders' best records), ``Store.last_runs()`` (sync status,
+    health), ``sync.sync`` and ``retention.prune``. ``Store.get(uid)`` doesn't,
+    because a user's own tracked hackathons stay visible to them; code that shows
+    one listing publicly checks ``is_enabled`` itself.
+
+    Sources Logr doesn't sync (user-submitted listings) are always enabled; a
+    name Logr no longer knows is not."""
+    try:
+        src = Source(source)
+    except ValueError:
+        return False
+    return src in enabled or src not in CONNECTORS
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -49,7 +95,10 @@ class Meta:
 
 
 class Store:
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, sources: Iterable[Source] | None = None) -> None:
+        """``sources``: the enabled sources (default ``enabled_sources()``, from
+        ``LOGR_SOURCES``); see ``is_enabled``."""
+        self.enabled = frozenset(sources) if sources is not None else enabled_sources()
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         # check_same_thread=False: the web server may open a Store in one worker
@@ -66,6 +115,17 @@ class Store:
 
     def close(self) -> None:
         self.db.close()
+
+    # --- source permissions (LOGR_SOURCES) ----------------------------------
+
+    def is_enabled(self, source: Source | str) -> bool:
+        """Whether this source's data may be synced and shown publicly
+        (``source_enabled`` with this store's ``LOGR_SOURCES``)."""
+        return source_enabled(source, self.enabled)
+
+    def disabled_sources(self) -> list[Source]:
+        """Connector sources turned off, for SQL filters."""
+        return [s for s in CONNECTORS if not self.is_enabled(s)]
 
     # --- listings ---------------------------------------------------------
 
@@ -210,12 +270,25 @@ class Store:
 
     # --- reads ------------------------------------------------------------
 
+    def catalog_version(self) -> int:
+        """A number that changes, in the same transaction, with every write that
+        could change what ``all`` returns (triggers from migration 5; see
+        ``logr.catalog``), whichever process or connection made it."""
+        return int(self.db.execute("SELECT version FROM catalog_version WHERE id = 1").fetchone()[0])
+
     def all(self, sources: Iterable[Source] | None = None, *, include_delisted: bool = False) -> list[Hackathon]:
+        """Listings from enabled sources only (``is_enabled``), so a disabled
+        source's listings vanish from lists, searches and merged groups at once,
+        and a hackathon also listed on an enabled source shows only that copy."""
         clauses, args = [], []
         if sources:
             srcs = [s.value for s in sources]
             clauses.append(f"source IN ({','.join('?' * len(srcs))})")
             args += srcs
+        off = [s.value for s in self.disabled_sources()]
+        if off:
+            clauses.append(f"source NOT IN ({','.join('?' * len(off))})")
+            args += off
         if not include_delisted:
             clauses.append("delisted_at IS NULL")
         sql = "SELECT data FROM hackathons" + (" WHERE " + " AND ".join(clauses) if clauses else "")
@@ -236,7 +309,9 @@ class Store:
         ).fetchall()
 
     def last_runs(self) -> list[sqlite3.Row]:
-        return self.db.execute(
+        """The latest run of each enabled source (a disabled one isn't synced, so
+        its last run would read as failing or stale for ever)."""
+        return [r for r in self.db.execute(
             "SELECT r.* FROM sync_runs r JOIN (SELECT source, MAX(id) id FROM sync_runs GROUP BY source) m"
             " ON r.id = m.id ORDER BY r.source"
-        ).fetchall()
+        ) if self.is_enabled(r["source"])]

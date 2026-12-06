@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import sqlite3
-import time
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from itsdangerous import URLSafeTimedSerializer
 
 from logr import auth
 from logr.auth import (
@@ -143,7 +141,8 @@ def client_for(app: FastAPI, base_url: str = "http://testserver") -> TestClient:
 
 @pytest.fixture
 def oauth_app(tmp_path):
-    return make_app(tmp_path, AuthConfig.from_env(oauth_env(LOGR_ADMINS="github:42")))
+    # sign-up policy has its own tests (test_sessions.py); these cover the OAuth mechanics
+    return make_app(tmp_path, AuthConfig.from_env(oauth_env(LOGR_ADMINS="github:42", LOGR_SIGNUP="open")))
 
 
 def fake_providers(monkeypatch, *, github=None, google=None, token_status=200, calls=None):
@@ -203,6 +202,7 @@ def test_local_mode(tmp_path):
     c = client_for(make_app(tmp_path, AuthConfig()))
     assert c.get("/api/me").json() == {
         "user": LOCAL_USER.model_dump(), "auth_mode": "local", "providers": [], "is_admin": True,
+        "signup": None,
     }
     assert c.get("/t/private").json() == {"user": "local"}
     assert c.get("/t/admin").status_code == 200
@@ -226,6 +226,7 @@ def test_is_admin():
 def test_me_anonymous(oauth_app):
     assert client_for(oauth_app).get("/api/me").json() == {
         "user": None, "auth_mode": "oauth", "providers": ["github", "google"], "is_admin": False,
+        "signup": "open",
     }
 
 
@@ -389,24 +390,6 @@ def test_callback_network_error(oauth_app, monkeypatch):
 # ------------------------------------------------------------------ sessions
 
 
-def session_for(uid: str, secret: str = SECRET) -> str:
-    return URLSafeTimedSerializer(secret, salt="logr-session").dumps({"uid": uid})
-
-
-def test_session_cookie_roundtrip_and_tampering(oauth_app, monkeypatch):
-    fake_providers(monkeypatch)
-    sign_in(client_for(oauth_app))  # creates github:42
-    c = client_for(oauth_app)
-    c.cookies.set(SESSION_COOKIE, session_for("github:42"))
-    assert c.get("/t/whoami").json() == {"user": "github:42"}
-    c.cookies.set(SESSION_COOKIE, session_for("github:42")[:-2] + "zz")
-    assert c.get("/t/whoami").json() == {"user": None}
-    c.cookies.set(SESSION_COOKIE, session_for("github:42", secret="o" * 40))
-    assert c.get("/t/whoami").json() == {"user": None}
-    c.cookies.set(SESSION_COOKIE, "garbage")
-    assert c.get("/t/whoami").json() == {"user": None}
-
-
 def test_session_for_unknown_or_deleted_user(oauth_app, monkeypatch):
     fake_providers(monkeypatch)
     c = client_for(oauth_app)
@@ -417,24 +400,6 @@ def test_session_for_unknown_or_deleted_user(oauth_app, monkeypatch):
     db.commit()
     db.close()
     assert c.get("/t/whoami").json() == {"user": None}
-
-
-def test_expired_session(oauth_app, monkeypatch):
-    fake_providers(monkeypatch)
-    sign_in(client_for(oauth_app))
-    real = time.time
-    monkeypatch.setattr(time, "time", lambda: real() - SESSION_MAX_AGE - 60)
-    old = session_for("github:42")
-    monkeypatch.setattr(time, "time", real)
-    c = client_for(oauth_app)
-    c.cookies.set(SESSION_COOKIE, old)
-    assert c.get("/t/whoami").json() == {"user": None}
-    # still valid just inside the window
-    monkeypatch.setattr(time, "time", lambda: real() - SESSION_MAX_AGE + 60)
-    fresh_enough = session_for("github:42")
-    monkeypatch.setattr(time, "time", real)
-    c.cookies.set(SESSION_COOKIE, fresh_enough)
-    assert c.get("/t/whoami").json() == {"user": "github:42"}
 
 
 def test_logout_clears_cookie(oauth_app, monkeypatch):
@@ -459,14 +424,17 @@ def test_require_user_and_admin_anonymous(oauth_app):
 
 def test_secure_cookies_on_https(tmp_path, monkeypatch):
     fake_providers(monkeypatch)
-    app = make_app(tmp_path, AuthConfig.from_env(oauth_env(LOGR_BASE_URL="https://logr.example.com")))
+    app = make_app(tmp_path, AuthConfig.from_env(oauth_env(LOGR_BASE_URL="https://logr.example.com",
+                                                           LOGR_SIGNUP="open")))
     c = client_for(app, base_url="https://testserver")
     r, q = start_login(c, "github")
     assert "Secure" in r.headers["set-cookie"]
     assert q["redirect_uri"] == ["https://logr.example.com/api/auth/github/callback"]
     r = c.get("/api/auth/github/callback", params={"code": "abc", "state": q["state"][0]})
-    assert r.status_code == 302
-    assert all("Secure" in h for h in r.headers.get_list("set-cookie"))
+    assert r.status_code == 302 and r.headers["location"] == "/tracked"
+    cookies = r.headers.get_list("set-cookie")
+    assert any(h.startswith(f"{SESSION_COOKIE}=") for h in cookies)
+    assert all("Secure" in h for h in cookies)
 
 
 # ------------------------------------------------------------------ CSRF
