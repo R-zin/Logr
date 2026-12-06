@@ -287,9 +287,12 @@ def test_editing_its_dates_alerts_nobody_but_the_owner(tmp_path):
         s.db.execute("UPDATE tracked SET added_at=? WHERE scope_id=?", (iso(first), Scope.user(user).key))
     s.db.commit()
     s.upsert_many([h.model_copy(update={"registration_closes_at": SOON + timedelta(days=2)})])
-    alice = notify.collect(s, ALICE, NOW + timedelta(minutes=1), since=first)
+    # The move is stamped with the real clock when upsert_many runs, which on a slow machine is long
+    # after NOW was taken (at import): look from just after the real clock, not from NOW.
+    later = datetime.now(UTC) + timedelta(minutes=1)
+    alice = notify.collect(s, ALICE, later, since=first)
     assert [m.kind for m in alice] == ["moved"] and "Alice's private hack" in alice[0].subject
-    bob = notify.collect(s, BOB, NOW + timedelta(minutes=1), since=first)
+    bob = notify.collect(s, BOB, later, since=first)
     assert bob == [], [m.text for m in bob]
 
 
