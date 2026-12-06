@@ -110,6 +110,11 @@ logr feed-url                                   # subscribe in Google/Apple Cale
 | `logr mine [--status S] [--all]` | Your tracked hackathons, sorted by next action. Won, lost and withdrawn are hidden unless you pass `--all`. |
 | `logr note UID TEXT` · `logr repo UID URL\|--clear` · `logr team UID add\|rm NAME` | Notes (timestamped), project repo, teammates |
 | `logr todo UID add TEXT [--due DATE]` · `done\|undo\|rm ID` | Checklist. `--due` takes `YYYY-MM-DD` (23:59 that day) or `YYYY-MM-DD HH:MM`, in your display timezone. |
+| `logr add --from URL\|-` · `logr drafts [ls\|show\|save\|discard]` | Read a hackathon from a link or pasted text (needs an AI provider, see docs/DEPLOY.md). You check and confirm the draft before anything is saved. LinkedIn: paste the text. |
+| `logr tokens create NAME [--days N]` · `ls` · `revoke ID` | Access tokens for the browser extension (`extension/`, "Save to Logr"; see its README) |
+| `logr ingest-mail` | Read forwarded announcements now (needs `LOGR_INGEST_*` and the AI provider) |
+| `logr llm status\|test` | The AI provider's cost this month, and one test request |
+| `logr rounds check [UID]` | Read Hack2skill round dates now |
 | `logr search save NAME [filters] [--alert A]` · `ls` · `rm NAME` · `alert NAME A` | Saved searches. Use one with `logr list --saved NAME`. An alert (`off`, `instant`, `daily`, `weekly`) sends one digest of new matches per period. |
 | `logr mute UID` | Stop reminders about one hackathon (per person, per board) |
 | `logr ws ls\|create\|rename\|invite\|join\|leave\|members` | Shared workspaces (`LOGR_WORKSPACES`, on with accounts): a team board with owner, editor and viewer roles. `--ws NAME` on any tracking command uses that board. Only a workspace's owner can delete a hackathon for good. |

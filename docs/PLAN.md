@@ -673,6 +673,43 @@ Evaluation: hold out your last 10 tracked hackathons and see how many land in th
 - Budget limits stop extraction when they are reached.
 - Recommendations beat the deadline sort.
 
+**Status of Phase 10:** built by a contract agent, then four agents in parallel (the AI-model client and extractor; the ingestion API, CLI and dashboard; tokens, forwarded email and the browser extension; Hack2skill rounds and "For you"), then a merge agent for the one clash between two of them. Two adversarial reviewers (security, correctness) found 15 problems, each proven by a failing test; a fixer fixed them, and every fix was checked by reverting it (the agents' 40+ reverts, and 4 more by the lead).
+- **10.1 extractor:**
+  - an OpenAI-compatible client (OpenRouter, NVIDIA NIM, any other) that finds the strictest JSON mode the server accepts and remembers it;
+  - Logr, not the model, converts every date to UTC;
+  - every quoted piece of evidence is checked against the text, and a missing one drops that field to low confidence;
+  - a monthly budget and a daily cap per user, checked and reserved in one transaction;
+  - `logr llm status|test`, an admin section, and the provider named on the privacy page.
+- **10.2 inputs:** pasted text or a link becomes a draft you review (each field shows its confidence and quote); nothing is saved without a confirming call. Forwarded email (a personal address, only from your confirmed addresses). Personal access tokens, allowed on four routes only. The "Save to Logr" extension (it never fetches LinkedIn; it sends only selected text).
+- **10.3 Hack2skill rounds:** read weekly from tracked events' pages through the extractor, with back-off; a moved round alerts, a first appearance doesn't.
+- **10.4 "For you":** no AI model; explainable (1 to 3 reasons per listing).
+- **Merging found:** the extension's review link opened nothing (now it opens its draft); two agents had each written their own draft step (now one).
+- **The review found (proved, then fixed):**
+  - a hostile page or robots.txt could freeze the server: quadratic HTML parsing, a robots.txt wildcard pattern that took minutes, deeply nested JSON that caused errors;
+  - two concurrent requests could both pass the daily cap;
+  - a one-character quote counted as evidence;
+  - part of an API key could reach the logs;
+  - page shortening could drop the real date line; an over-large robots.txt made Logr refuse a whole site;
+  - drafts ignored a changed timezone; email forwarded as an attachment gave no text; a mail server without MOVE failed the message;
+  - a link with a password in it was stored and sent to the provider;
+  - a provider answer without token counts cost nothing; a reworded and moved round was kept twice.
+- **Not verified:**
+  - any real AI provider (none was called; model quality against the targets in §6 needs the evaluation run on candidate models, which costs money);
+  - a real Hack2skill page (it may need JavaScript);
+  - a real IMAP server, and the extension in a real browser.
+- **Evaluation:** "For you" put the held-out hackathons in the top 10 for 47 of 80 on 8 made-up users, against 29 of 80 for the deadline order; the demo database has too little history to evaluate.
+- **Owner decisions:**
+  - which model to use (run `scripts/eval_extractor.py` on 2 or 3 candidates);
+  - Hack2skill's permission is still not asked, and its rounds default to Asia/Kolkata;
+  - a user at their daily cap can tell whether someone else submitted the same text (cache hits skip the cap);
+  - cached results keep a deleted user's quoted text up to 14 days;
+  - "For you" with a workspace selected may use the workspace's tracking;
+  - the email "move to folder" option keeps mail the privacy page says is deleted;
+  - local mode also accepts mail from your own notification address;
+  - 30 page fetches per user per hour;
+  - drafts kept 30 days, even if discarded;
+  - robots.txt answering 401 or 403 refuses the site (stricter than RFC 9309 on purpose).
+
 **Phase 10 contract** (the shared foundation; the four parts below build on it in parallel and add no migration step):
 - **Schema, migration step 8** (all of Phase 10's):
   - `api_tokens(id, user_id, name, token_hash UNIQUE, prefix, created_at, last_used_at, expires_at, revoked_at)`;
