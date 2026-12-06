@@ -8,7 +8,14 @@ from enum import StrEnum
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 DATE_FIELDS = (
     "registration_opens_at",
@@ -209,6 +216,18 @@ class Round(BaseModel):
     kind: RoundKind = RoundKind.OTHER
     starts_at: datetime | None = None
     ends_at: datetime | None = None
+    # Phase 10.3: a date read from prose without a time, or in a zone the page
+    # doesn't state (``logr.rounds``). Every connector's rounds are exact.
+    approximate: bool = False
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Left out when False, so a stored listing with exact rounds (every
+        source's) reads and compares exactly as before the field existed."""
+        out = handler(self)
+        if not self.approximate:
+            out.pop("approximate", None)
+        return out
 
     @model_validator(mode="after")
     def _derive_kind(self) -> Round:
@@ -532,7 +551,7 @@ class Hackathon(BaseModel):
                                 self.is_approx("submission_deadline")))
         for r in self.rounds:
             if r.kind is RoundKind.SUBMISSION and r.ends_at:
-                out.append(Deadline(f"{r.name} ends", r.ends_at, False))
+                out.append(Deadline(f"{r.name} ends", r.ends_at, r.approximate))
         out.sort(key=lambda d: d.at)  # stable: on a tie the generic label above wins
         # "submission due" and a submission round ending at the same instant are
         # one deadline; registration closing at that instant is a different one.
@@ -553,7 +572,7 @@ class Hackathon(BaseModel):
         by_at: dict[datetime, Deadline] = {}
         for r in self.rounds:
             if r.kind is RoundKind.EVENT and r.starts_at and r.starts_at not in by_at:
-                by_at[r.starts_at] = Deadline(f"{r.name} starts", r.starts_at, False)
+                by_at[r.starts_at] = Deadline(f"{r.name} starts", r.starts_at, r.approximate)
         if self.starts_at and self.starts_at not in by_at:
             by_at[self.starts_at] = Deadline("event starts", self.starts_at, self.is_approx("starts_at"))
         return sorted(by_at.values(), key=lambda d: d.at)

@@ -58,7 +58,7 @@ from logr import (
 )
 from logr.dedupe import Listing, group
 from logr.models import Hackathon, Kind, Links, Mode, Prize, Source, in_zone, owner_key, to_utc, utcnow
-from logr.scheduler import Scheduler, luma_scope, resolve_admins
+from logr.scheduler import Scheduler, default_rounds_fn, luma_scope, resolve_admins
 from logr.scopes import Role, Scope
 from logr.searches import (
     ALERTS,
@@ -708,7 +708,8 @@ def _make_scheduler(args: argparse.Namespace) -> Scheduler:
     _notifier_config()  # fail fast on a bad LOGR_SMTP_PORT etc.
     _admins()
     return Scheduler(args.db, sync_every=timedelta(hours=args.sync_every),
-                     notify_every=timedelta(minutes=args.notify_every))
+                     notify_every=timedelta(minutes=args.notify_every),
+                     rounds_fn=default_rounds_fn(args.db))  # Phase 10.3: does nothing until LOGR_LLM_* is set
 
 
 def _wait_for_shutdown() -> None:
@@ -974,6 +975,45 @@ def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
           f"{p.api_tokens} access tokens revoked or expired > {limits.API_TOKEN_GONE_DAYS} days ago, "
           f"{p.round_checks} round checks of listings that are gone.")
     return 0
+
+
+# --- Phase 10.3: Hack2skill rounds --------------------------------------------------------------
+
+
+def cmd_rounds_check(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Read the rounds of tracked Hack2skill events now: those due, or UID."""
+    from logr import extract, rounds
+
+    if args.uid is not None:
+        try:
+            rounds.checkable(ctx.store, args.uid)
+        except ValueError as exc:
+            raise CliError(str(exc), 2) from None
+    try:
+        extractor = extract.get_extractor(ctx.store.db)
+    except extract.ExtractorUnavailable as exc:
+        raise CliError(f"{exc} Rounds are read by the LLM extractor: set LOGR_LLM_PROVIDER, LOGR_LLM_MODEL and "
+                       "the others in docs/DEPLOY.md.", 1) from None
+    now = utcnow()
+    rep = rounds.run(ctx.store, now, extractor, uids=[args.uid] if args.uid else None)
+    if rep.busy:
+        raise CliError("another round check is running; try again in a minute", 1)
+    for c in rep.checks:
+        mark = "✗" if c.outcome in rounds.FAILED else "✓"
+        what = {"ok": f"{c.rounds} round(s)", "no_rounds": f"no rounds on the page ({c.rounds} kept)"}.get(
+            c.outcome, f"{c.outcome}: {c.message}")
+        when = f" · next {_fmt_dt(c.next_check_at, ctx.tz)}" if c.next_check_at else ""
+        print(f"  {mark} {c.uid}  {what}{when}")
+        for _, field, old, new in c.changes:
+            print(f"      ↳ {field}: {old or '—'} → {new or '—'}")
+    if not rep.checks and not rep.paused:
+        print("Nothing to check: no tracked Hack2skill event is due.")
+    if rep.waiting:
+        print(f"{rep.waiting} more due: the next run reads them (at most {limits.ROUND_CHECKS_PER_RUN} pages a run).")
+    if rep.paused:
+        print(f"Stopped: {rep.message}", file=sys.stderr)
+        return 1
+    return 1 if rep.checks and all(c.outcome in rounds.FAILED for c in rep.checks) else 0
 
 
 def cmd_feed_url(args: argparse.Namespace, ctx: Ctx) -> int:
@@ -1923,6 +1963,13 @@ def build_parser() -> argparse.ArgumentParser:
     pn = sub.add_parser("prune", help="delete old data (also runs after every scheduled sync)")
     pn.add_argument("--dry-run", action="store_true", help="only say what would be removed")
     pn.set_defaults(fn=cmd_prune)
+
+    # Phase 10.3
+    rd = sub.add_parser("rounds", help="Hack2skill rounds, read from tracked events' pages by the LLM extractor")
+    rds = rd.add_subparsers(dest="rounds_cmd", required=True)
+    rc = rds.add_parser("check", help="read the rounds of tracked Hack2skill events now (those due, or UID)")
+    rc.add_argument("uid", nargs="?", help="one tracked Hack2skill listing, read even if it isn't due")
+    rc.set_defaults(fn=cmd_rounds_check)
 
     fu = sub.add_parser("feed-url", help="calendar subscription URL (Google/Apple/Outlook)")
     fu.add_argument("--rotate", action="store_true", help="replace the secret token; the old URL stops working")

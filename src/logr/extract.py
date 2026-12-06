@@ -19,6 +19,10 @@ returns, what Logr makes of it, and how callers ask for an extraction.
   configured one (``LOGR_LLM_*``, logr.llmconfig) or raises
   ``ExtractorUnavailable``. ``FakeExtractor`` answers from canned extractions,
   for tests. Call it as ``extract.get_extractor(...)`` so tests can replace it.
+- Phase 10.3: ``Extraction.rounds`` (optional, flat ``RoundValue`` items) is an
+  event's timeline (Hack2skill's idea round, prototype round, finale). ``to_draft``
+  converts each round's dates by the same rules and keeps them in
+  ``Draft.rounds``; ``logr.rounds`` stores them on a tracked Hack2skill listing.
 """
 
 from __future__ import annotations
@@ -39,10 +43,11 @@ from logr import llmconfig, manual, pagetext
 from logr.manual import ListingFields
 from logr.models import SHORT_TEXT, Kind, Mode, to_utc
 
-SCHEMA_VERSION = "1"  # change it whenever Extraction changes: cached results (llm_cache) are keyed by it
+SCHEMA_VERSION = "2"  # 2: rounds (Phase 10.3). Change it whenever Extraction changes: cached results (llm_cache) are keyed by it
 EVIDENCE_CHARS = 300  # of a quote kept in a draft (the whole quote is checked)
 FAR_PAST = timedelta(days=366)  # a date further from today than these is probably the wrong year
 FAR_FUTURE = timedelta(days=730)
+ROUNDS_MAX = 12  # rounds kept from one text (Phase 10.3)
 
 Confidence = Literal["high", "medium", "low"]
 TzSource = Literal["stated", "inferred_from_location", "unknown"]
@@ -110,6 +115,30 @@ class DateValue(BaseModel):
         return _lower(v)
 
 
+class RoundValue(BaseModel):
+    """One round or stage of the event (Phase 10.3), flat as the schema must be
+    (a ``DateValue`` inside would be a fourth level): its dates as the text
+    gives them, in one zone. A date Logr can't read is left empty by
+    ``to_draft`` (with a warning) rather than failing the whole answer."""
+
+    model_config = ConfigDict(extra="ignore")
+    name: str = Field(description="the round's name as the text gives it, e.g. Idea Submission")
+    starts: str | None = Field(default=None, description="when it starts: YYYY-MM-DD HH:MM, or YYYY-MM-DD without "
+                                                         "a time, as the text gives it; never converted")
+    ends: str | None = Field(default=None, description="when it ends or is due, the same way")
+    tz: str | None = Field(default=None, description="IANA zone (e.g. Asia/Kolkata) or UTC offset of both dates")
+    tz_source: TzSource = Field(default="unknown", description="stated in the text, inferred from the location, "
+                                                                 "or unknown")
+    evidence: str | None = Field(default=None, description="the words of the text that give this round's dates, "
+                                                           "copied exactly")
+    confidence: Confidence = "medium"
+
+    @field_validator("confidence", "tz_source", mode="before")
+    @classmethod
+    def _lowered(cls, v: Any) -> Any:
+        return _lower(v)
+
+
 class Extraction(BaseModel):
     """What the model returns for one text: flat, every field null unless the
     text states it (at most about 40 fields, 3 levels deep: smaller models get
@@ -135,6 +164,9 @@ class Extraction(BaseModel):
     themes: Value[list[str]] | None = None
     eligibility: Value[str] | None = Field(default=None, description="who may take part, briefly")
     entry_fee: Value[str] | None = None
+    # Phase 10.3: the event's timeline (``logr.rounds`` reads it for Hack2skill)
+    rounds: list[RoundValue] | None = Field(default=None, description="the event's rounds or stages with their "
+                                                                       "dates, in order; null if the text lists none")
 
     @field_validator("mode", "kind", mode="before")
     @classmethod
@@ -220,6 +252,20 @@ class DraftHints(BaseModel):
     entry_fee: str | None = None
 
 
+class DraftRound(BaseModel):
+    """One round of the event's timeline (Phase 10.3), dates in UTC.
+    ``confidence`` is ``low`` when its name or its quote isn't in the text, or a
+    date is far from today; ``logr.rounds`` keeps only the others."""
+
+    name: str
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    approximate: bool = False  # a date without a time, or in a zone the text doesn't state
+    confidence: Confidence = "medium"
+    evidence: str | None = None
+    evidence_found: bool = False
+
+
 class Draft(BaseModel):
     """What an extraction proposes, for the user to confirm or edit. Nothing is
     saved until they do (``listing_fields``, then ``manual.add``).
@@ -237,6 +283,7 @@ class Draft(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     source_url: str | None = None
     truncated: bool = False
+    rounds: list[DraftRound] = Field(default_factory=list)  # Phase 10.3; a listing added by hand has none
 
     def listing_fields(self, **changes: Any) -> ListingFields:
         """The listing to save: the draft's values with the user's ``changes``
@@ -413,14 +460,14 @@ class _Builder:
         self.info("themes", v.confidence, v.evidence)
         self.values["themes"] = list(out.values())[: manual.THEMES_MAX]
 
-    def date(self, name: str, d: DateValue | None) -> None:
-        if d is None:
-            return
-        label = LABELS[name]
+    def utc(self, label: str, d: DateValue, *, end_of_day: bool) -> tuple[datetime, bool, str] | None:
+        """``d`` in UTC by the rules in the module docstring: (when, approximate,
+        the zone it was read in), with a warning for each assumption. None,
+        warned, when it's out of range. ``end_of_day``: a date alone means 23:59."""
         naive, has_time = parse_local(d.local)
         date_only = d.date_only or not has_time
         if date_only:
-            naive = naive.replace(hour=23, minute=59, second=0) if name in _END_OF_DAY else naive.replace(
+            naive = naive.replace(hour=23, minute=59, second=0) if end_of_day else naive.replace(
                 hour=0, minute=0, second=0)
         approximate = date_only
         stated = zone(d.tz) if d.tz_source != "unknown" else None
@@ -445,17 +492,73 @@ class _Builder:
                 self.warn(f"The {label} ({d.local}) happens twice in {tz_name}: the clocks go back that night. "
                           "Check it.")
         try:
-            at = to_utc(local, label)
+            return to_utc(local, label), approximate, tz_name
         except ValueError:
             self.warn(f"The {label} ({d.local}) is out of range; it was left empty.")
+            return None
+
+    def far(self, at: datetime) -> bool:
+        """Further from today than a real event's date is likely to be: probably the wrong year."""
+        return not self.now - FAR_PAST <= at <= self.now + FAR_FUTURE
+
+    def date(self, name: str, d: DateValue | None) -> None:
+        if d is None:
             return
+        label = LABELS[name]
+        got = self.utc(label, d, end_of_day=name in _END_OF_DAY)
+        if got is None:
+            return
+        at, approximate, tz_name = got
         info = self.info(name, d.confidence, d.evidence, approximate=approximate, tz=tz_name)
-        if not self.now - FAR_PAST <= at <= self.now + FAR_FUTURE:
+        if self.far(at):
             self.fields[name] = info.model_copy(update={"confidence": "low"})
             self.warn(f"The {label} ({d.local}) is far from today: check the year.")
         elif name in _DEADLINES and at < self.now:
             self.warn(f"The {label} ({d.local} {tz_name}) has already passed.")
         self.values[name] = at
+
+    def round_(self, r: RoundValue) -> DraftRound | None:
+        """One round (Phase 10.3): its dates converted like the listing's (a
+        start alone is the start of that day, an end alone its end), its name
+        and quote checked against the text. A round that has passed is no
+        warning: a timeline has past rounds. None if it has no usable date."""
+        name = _cut(r.name, SHORT_TEXT)[0] if r.name and r.name.strip() else None
+        if name is None:
+            return None
+        dates: dict[str, datetime] = {}
+        approximate = far = False
+        for which, local in (("start", r.starts), ("end", r.ends)):
+            if local is None or not local.strip():
+                continue
+            label = f"“{name}” {which}"
+            try:
+                d = DateValue(local=local, tz=r.tz, tz_source=r.tz_source)
+            except ValueError:
+                self.warn(f"The {label} ({_cut(local, 40)[0]}) isn't a date Logr can read; it was left empty.")
+                continue
+            got = self.utc(label, d, end_of_day=which == "end")
+            if got is None:
+                continue
+            dates[which] = got[0]
+            approximate = approximate or got[1]
+            if self.far(got[0]):
+                far = True
+                self.warn(f"The {label} ({local.strip()}) is far from today: check the year.")
+        if not dates:
+            return None
+        found = quote_found(r.evidence, self.haystack)
+        named = quote_found(name, self.haystack)
+        confidence: Confidence = r.confidence if found and named and not far else "low"
+        if not named:
+            self.warn(f"The round “{name}” isn't named in the text: check it.")
+        elif not found:
+            self.warn(f"The quote given for the round “{name}” isn't in the text: check it.")
+        if "start" in dates and "end" in dates and dates["end"] < dates["start"]:
+            confidence = "low"
+            self.warn(f"The round “{name}” ends before it starts: check its dates.")
+        return DraftRound(name=name, starts_at=dates.get("start"), ends_at=dates.get("end"), approximate=approximate,
+                          confidence=confidence, evidence=_cut(r.evidence, EVIDENCE_CHARS)[0] if r.evidence else None,
+                          evidence_found=found)
 
     def order(self) -> None:
         v = self.values
@@ -504,9 +607,12 @@ def to_draft(extraction: Extraction, input_text: str, user_tz: str, now: datetim
     if truncated:
         b.warn("The text was shortened to fit: Logr kept the beginning and every part that mentions dates. "
                "Check for anything missing.")
+    rounds = [r for r in (b.round_(x) for x in (e.rounds or [])[:ROUNDS_MAX]) if r is not None]
+    if len(e.rounds or []) > ROUNDS_MAX:
+        b.warn(f"Only the first {ROUNDS_MAX} rounds were kept.")
     values = DraftValues.model_validate({k: v for k, v in b.values.items() if v is not None})
     return Draft(is_hackathon=e.is_hackathon, reason=reason, values=values, fields=b.fields, hints=hints,
-                 warnings=b.warnings, source_url=source_url, truncated=truncated)
+                 warnings=b.warnings, source_url=source_url, truncated=truncated, rounds=rounds)
 
 
 # --- asking for an extraction --------------------------------------------------------------------

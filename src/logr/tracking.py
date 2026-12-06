@@ -796,7 +796,7 @@ def upcoming(h: Hackathon | None, t: Tracked, now: datetime) -> list[Deadline]:
     out: list[Deadline] = []
     if h is not None:
         if t.status in (Status.SUBMITTED, Status.SHORTLISTED):
-            ds = [Deadline(f"{r.name} ends", r.ends_at, False) for r in h.rounds
+            ds = [Deadline(f"{r.name} ends", r.ends_at, r.approximate) for r in h.rounds
                   if r.kind is RoundKind.SUBMISSION and r.ends_at and r.starts_at and r.starts_at > now]
         else:
             ds = h.deadlines()
