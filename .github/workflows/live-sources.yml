@@ -1,0 +1,57 @@
+name: Live source check
+
+# Once a week, fetch one page from each real source and check it still parses
+# with the fields Logr needs. The normal CI never touches the network, so this
+# is what notices a site changing its API or page layout. A failure opens (or
+# comments on) an issue labelled "source-check".
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"  # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        run: pip install -e .
+      - name: Check each source
+        id: check
+        run: |
+          set +e
+          logr --db "$RUNNER_TEMP/live.db" check-sources --format markdown > report.md
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Open or update the issue
+        if: steps.check.outputs.status != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "The weekly live check found a source that no longer works as expected."
+            echo
+            cat report.md
+            echo
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          } > body.md
+          gh label create source-check --color d93f0b --description "A source site changed" >/dev/null 2>&1 || true
+          open=$(gh issue list --state open --label source-check --json number --jq '.[0].number')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file body.md
+          else
+            gh issue create --title "Live source check failed" --label source-check --body-file body.md
+          fi
+      - name: Fail the run
+        if: steps.check.outputs.status != '0'
+        run: exit 1

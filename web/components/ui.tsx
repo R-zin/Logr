@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 import { api, ApiError, type Deadline, type Mode, type Source, type Status } from "@/lib/api";

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import copy
+import logging
+import re
 from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, FastAPI
 from starlette.routing import Match, Mount
@@ -13,7 +17,7 @@ from logr import auth as auth_mod
 from logr.auth import AuthConfig
 from logr.notify import NotifierConfig
 
-from . import feeds, hackathons, searches, sync, tracking
+from . import account, feeds, hackathons, health, searches, sync, tracking
 from .deps import csrf
 
 
@@ -51,6 +55,8 @@ def create_app(
     app.include_router(searches.router)
     app.include_router(sync.router)
     app.include_router(feeds.router)
+    app.include_router(account.router)
+    app.include_router(health.router)
 
     if static_dir is not None and Path(static_dir).is_dir():
         app.router.routes.append(_StaticMount("/", app=StaticFiles(directory=str(static_dir), html=True),
@@ -58,8 +64,34 @@ def create_app(
     return app
 
 
+# Query parameters that are credentials: the calendar-feed token (polled by
+# calendar apps for months) and the one-time OAuth code.
+_SECRET_PARAMS = re.compile(r"([?&](?:token|code)=)[^&#\s]*")
+
+
+class RedactSecrets(logging.Filter):
+    """Blanks credential query parameters in uvicorn's access-log lines (whose
+    args are ``(client, method, path, http_version, status)``)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(_SECRET_PARAMS.sub(r"\1[redacted]", a) if isinstance(a, str) else a
+                                for a in record.args)
+        return True
+
+
+def log_config() -> dict[str, Any]:
+    """Uvicorn's default logging, with ``RedactSecrets`` on the access log."""
+    import uvicorn.config
+
+    cfg = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    cfg.setdefault("filters", {})["redact_secrets"] = {"()": RedactSecrets}
+    cfg["handlers"]["access"]["filters"] = ["redact_secrets"]
+    return cfg
+
+
 def run(db_path: str | Path, host: str = "127.0.0.1", port: int = 8000,
         static_dir: str | Path | None = None) -> None:
     import uvicorn
 
-    uvicorn.run(create_app(db_path, static_dir=static_dir), host=host, port=port)
+    uvicorn.run(create_app(db_path, static_dir=static_dir), host=host, port=port, log_config=log_config())

@@ -58,6 +58,8 @@ class LumaConnector(Connector):
     def __init__(self, http: Any, *, places: list[str] | tuple[str, ...] = (), **kw: Any) -> None:
         super().__init__(http, **kw)
         self.coords: list[tuple[float, float] | None] = [None, *(resolve_place(p) for p in places)]
+        # order- and spelling-independent: "Bengaluru ; delhi" == "delhi;bengaluru"
+        self.scope = ";".join(sorted({f"{c[0]:.4f},{c[1]:.4f}" for c in self.coords if c}))
 
     def fetch(self) -> Iterator[Hackathon]:
         seen: set[str] = set()

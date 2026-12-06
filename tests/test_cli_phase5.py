@@ -1,16 +1,16 @@
 """CLI for Phase 5: notify, daemon, serve --schedule, ics, feed-url, notify prefs."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from logr import cli, notify
+from logr import cli, locks, notify
 from logr.models import Hackathon, Source
 from logr.searches import Preferences
 from logr.store import Store
 from logr.tracking import Tracker
 
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 WEBHOOK = "https://discord.com/api/webhooks/123456789012345678/abcDEF_ghi-jklMNOpqrsTUVwxyz0123456789wxyz"
 
 
@@ -86,6 +86,21 @@ def test_notify_pass_summary_and_exit_code(db, capsys, monkeypatch, fake_config)
     out = capsys.readouterr().out
     assert "1 failed" in out and "local/discord: HTTP 404" in out
     assert calls == [False, False]
+
+
+def test_notify_while_another_pass_runs(db, capsys, fake_config):
+    s = Store(db)
+    lease = locks.acquire(s.db, locks.NOTIFY, "scheduler", timedelta(minutes=30))  # e.g. a web worker's pass
+    try:
+        assert run(db, "notify") == 0
+        assert "Another notification pass is running" in capsys.readouterr().out
+        assert run(db, "notify", "--dry-run") == 0  # a dry run sends nothing, so it isn't blocked
+        assert "Dry run:" in capsys.readouterr().out
+    finally:
+        locks.release(s.db, lease)
+        s.close()
+    run(db, "notify")
+    assert "Notification pass: 1 user(s)" in capsys.readouterr().out
 
 
 def test_notify_admins_from_env(db, capsys, monkeypatch, fake_config):

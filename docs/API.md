@@ -104,6 +104,26 @@ Any of these on a uid that isn't tracked returns 404.
 | `PUT /api/prefs/{key}` | `{"value"}` | 200. Validated like `logr prefs set`; 400 if invalid, 404 for an unknown key. |
 | `DELETE /api/prefs/{key}` | — | 204 |
 
+## Account and operations (Phase 6)
+
+| Method & path | Auth | Response |
+|---|---|---|
+| `GET /api/health` | public | 200 `{"status": "ok"\|"degraded", "problems": [str], "database": {"ok": true, "schema_version": int}, "sources": [{"source", "last_ok_at", "last_run_at"}], "scheduler": {"notify_last_run_at", "sync_last_run_at"}, "checked_at"}` while the database can be read; 503 `{"status": "down", ...}` when it can't. `degraded` problems: no successful sync yet, none in 24h, or (when the scheduler runs) no notification pass in an hour. No error texts, URLs or user data. |
+| `GET /api/me/export` | signed in | The user's data as a download (`Content-Disposition: attachment`), in the export format below. |
+| `DELETE /api/me` | signed in, CSRF header | 204: the account and every row of the user's data are deleted (`logr.userdata.delete_user`) and the session cookie is cleared. 409 in local auth mode, where there is no account (back up and delete the database instead). |
+
+**Export format** (`logr export`, `GET /api/me/export`, read by `logr import`):
+
+```json
+{"format": "logr-export", "version": 1, "schema_version": 2, "exported_at": "2026-12-03T10:00:00Z",
+ "user_id": "github:123", "user": {"provider": "github", "login": "...", "name": "...", "avatar_url": null, "created_at": "..."},
+ "tables": {"tracked": [{"uid": "devfolio:x", "status": "registered", "added_at": "...", "updated_at": "...", "notes": "", "repo_url": null}],
+            "tracked_status_history": [...], "tracked_team": [...], "tracked_checklist": [...],
+            "saved_searches": [...], "preferences": [...]}}
+```
+
+Rows are the table's columns without `user_id` and autoincrement `id`, in their original order. Not exported: the calendar-feed token (a credential; make a new one after importing) and notification bookkeeping. Import validates the format version, table and column names and statuses, and writes everything in one transaction or nothing.
+
 ## Notifications and calendar feed (Phase 5)
 Behaviour is defined in `logr/notify.py` and `logr/ics.py`.
 

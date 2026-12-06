@@ -30,6 +30,11 @@ Reminder rules
   hackathon is tracked 2 hours before its deadline).
 - Dedupe key: ``f"rem:{uid}:{d.label}:{d.at.isoformat()}:{int(o.total_seconds())}"``.
   If the deadline moves, ``d.at`` changes, so the reminder schedule restarts.
+  Except: an offset already sent (or suppressed) for the same uid and label at a
+  time up to ``REFINE_WINDOW`` *earlier* isn't sent again. That's the most a
+  date-only deadline (00:00 UTC) moves when the exact time is read, which isn't a
+  move and logs nothing; without this the "7 days" reminder came twice. A real
+  move still gets its "moved" alert, and the remaining offsets follow it.
 
 Moved alerts
 ------------
@@ -44,6 +49,9 @@ Health alerts (admins only)
 From ``Store.last_runs()``: a source whose latest run has ``error`` → key
 ``f"health:error:{source}:{run_id}"``; a latest run with ``fetched == 0`` and no
 error → ``f"health:empty:{source}:{run_id}"`` (the endpoint probably changed);
+a latest run whose share of listings with a deadline, location or prize fell
+below half its 7-day median (``_coverage_drops``) → ``f"health:drift:{source}:{run_id}"``
+(the page or API changed and the parser is losing fields);
 no successful run of any source in the last 24h → ``f"health:stale:{YYYY-MM-DD}"``.
 
 Delivery
@@ -63,9 +71,10 @@ import re
 import smtplib
 import sqlite3
 import ssl
-from collections.abc import Mapping
+import statistics
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from typing import Literal, Protocol
 from urllib.parse import quote, urlsplit
@@ -73,6 +82,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from logr import locks, migrations
 from logr.dedupe import best_records
 from logr.models import Deadline, Hackathon
 from logr.searches import Preferences
@@ -87,6 +97,9 @@ MAX_OFFSET = timedelta(days=60)
 MAX_OFFSETS = 6
 STALE_AFTER = timedelta(hours=24)
 RETRY_FOR = timedelta(days=7)  # an undelivered moved alert is retried this long
+# Most a date-only deadline (stored as 00:00 UTC) moves when its exact time is
+# read: 23:59 on that day at UTC-12 is 35h59m later.
+REFINE_WINDOW = timedelta(hours=36)
 SMTP_TIMEOUT = 15.0
 HTTP_TIMEOUT = 10.0
 TELEGRAM_API = "https://api.telegram.org"
@@ -123,7 +136,8 @@ class ChannelError(Exception):
 
 
 class Channel(Protocol):
-    name: Literal["email", "telegram", "discord"]
+    @property
+    def name(self) -> Literal["email", "telegram", "discord"]: ...
 
     def send(self, msg: Message) -> None:
         """Deliver or raise ChannelError. Must not log secrets."""
@@ -292,13 +306,18 @@ class Outbox:
 
     def __init__(self, db: sqlite3.Connection) -> None:
         self.db = db
-        self.db.executescript(_OUTBOX_SCHEMA)
-        self.db.commit()
+        migrations.migrate(db)
 
     def was_sent(self, user_id: str, key: str, channel: str) -> bool:
         row = self.db.execute("SELECT 1 FROM notify_sent WHERE user_id=? AND key=? AND channel=?",
                               (user_id, key, channel)).fetchone()
         return row is not None
+
+    def keys_with_prefix(self, user_id: str, prefix: str) -> list[str]:
+        """Distinct keys sent (or suppressed) on any channel that start with ``prefix``."""
+        return [r[0] for r in self.db.execute(
+            "SELECT DISTINCT key FROM notify_sent WHERE user_id=? AND substr(key, 1, ?) = ?",
+            (user_id, len(prefix), prefix))]
 
     def mark_sent(self, user_id: str, key: str, channel: str, at: datetime) -> None:
         """Idempotent."""
@@ -316,6 +335,38 @@ class Outbox:
                 "INSERT INTO notify_state (user_id, last_pass_at) VALUES (?,?)"
                 " ON CONFLICT(user_id) DO UPDATE SET last_pass_at=excluded.last_pass_at",
                 (user_id, _iso(at)))
+
+    def _retries(self, user_id: str, now: datetime) -> list[tuple[Message, str]]:
+        """Undelivered moved alerts for ``user_id`` (expired ones are dropped)."""
+        cutoff = now - RETRY_FOR
+        out: list[tuple[Message, str]] = []
+        expired: list[tuple[str, str]] = []
+        for key, channel, blob, created in self.db.execute(
+                "SELECT key, channel, message, created_at FROM notify_retry WHERE user_id=? ORDER BY created_at, key",
+                (user_id,)).fetchall():
+            if _parse_dt(created) < cutoff:
+                expired.append((key, channel))
+                continue
+            try:
+                out.append((Message(**json.loads(blob)), channel))
+            except (TypeError, ValueError):
+                expired.append((key, channel))
+        for key, channel in expired:
+            self._drop_retry(user_id, key, channel)
+        return out
+
+
+    def _queue_retry(self, user_id: str, msg: Message, channel: str, at: datetime) -> None:
+        blob = json.dumps({"kind": msg.kind, "key": msg.key, "subject": msg.subject, "text": msg.text,
+                           "url": msg.url, "uid": msg.uid})
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO notify_retry (user_id, key, channel, message, created_at)"
+                            " VALUES (?,?,?,?,?)", (user_id, msg.key, channel, blob, _iso(at)))
+
+
+    def _drop_retry(self, user_id: str, key: str, channel: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM notify_retry WHERE user_id=? AND key=? AND channel=?", (user_id, key, channel))
 
 
 def collect(store: Store, user_id: str, now: datetime, *, since: datetime | None) -> list[Message]:
@@ -335,13 +386,36 @@ def suppressed_keys(store: Store, user_id: str, now: datetime) -> list[str]:
     return suppressed
 
 
+DRIFT_WINDOW = timedelta(days=7)
+DRIFT_MIN_RUNS = 3  # earlier successful runs needed for a baseline
+DRIFT_FLOOR = 0.2  # fields usually rarer than this are too noisy to alert on
+
+
+def _coverage_drops(store: Store, run: sqlite3.Row) -> list[tuple[str, float, float]]:
+    """(field, this run, 7-day median) for each field whose coverage fell below
+    half its median over the source's earlier successful runs."""
+    rows = store.db.execute(
+        "SELECT cov_deadline, cov_location, cov_prize FROM sync_runs WHERE source=? AND id<? AND error IS NULL"
+        " AND cov_deadline IS NOT NULL AND started_at >= ?",
+        (run["source"], run["id"], _iso(_parse_dt(run["started_at"]) - DRIFT_WINDOW))).fetchall()
+    if len(rows) < DRIFT_MIN_RUNS:
+        return []
+    out = []
+    for i, name in enumerate(("deadline", "location", "prize")):
+        med = statistics.median(r[i] for r in rows)
+        cur = run[f"cov_{name}"]
+        if med >= DRIFT_FLOOR and cur is not None and cur < med / 2:
+            out.append((name, cur, med))
+    return out
+
+
 def health_messages(store: Store, now: datetime) -> list[Message]:
     now = _aware(now)
     out: list[Message] = []
     for r in store.last_runs():
         source, run_id = r["source"], r["id"]
         started = _parse_dt(r["started_at"]) if r["started_at"] else None
-        when = f" (run started {_fmt_long(started, timezone.utc)})" if started else ""
+        when = f" (run started {_fmt_long(started, UTC)})" if started else ""
         if r["error"]:
             err = _one_line(str(r["error"]))[:300]
             out.append(Message(
@@ -355,6 +429,16 @@ def health_messages(store: Store, now: datetime) -> list[Message]:
                 subject=f"⚠️ Logr sync: {source} returned nothing",
                 text=f"The latest {source} sync finished without error but fetched 0 listings{when}.\n"
                      "The source's endpoint or page layout has probably changed."))
+        elif r["finished_at"] and r["cov_deadline"] is not None:
+            drift = _coverage_drops(store, r)
+            if drift:
+                lines = "\n".join(f"- {f}: {now_:.0%} of listings (usually {med:.0%})" for f, now_, med in drift)
+                out.append(Message(
+                    kind="health", key=f"health:drift:{source}:{run_id}",
+                    subject=f"⚠️ Logr sync: {source} listings are missing fields",
+                    text=f"The latest {source} sync{when} found far fewer listings with:\n{lines}\n\n"
+                         "The source has probably changed its pages or API, and Logr is losing these "
+                         "fields. Listings are still synced, but deadlines may be missing."))
     ok_times = [
         _parse_dt(row[0]) for row in store.db.execute(
             "SELECT r.finished_at FROM sync_runs r JOIN (SELECT MAX(id) id FROM sync_runs"
@@ -363,10 +447,10 @@ def health_messages(store: Store, now: datetime) -> list[Message]:
     any_runs = store.db.execute("SELECT 1 FROM sync_runs LIMIT 1").fetchone() is not None
     if any_runs and not any(t >= now - STALE_AFTER for t in ok_times):
         last = max(ok_times) if ok_times else None
-        detail = f"The last successful sync finished {_fmt_long(last, timezone.utc)}." if last else \
+        detail = f"The last successful sync finished {_fmt_long(last, UTC)}." if last else \
             "No sync has ever completed successfully."
         out.append(Message(
-            kind="health", key=f"health:stale:{now.astimezone(timezone.utc):%Y-%m-%d}",
+            kind="health", key=f"health:stale:{now.astimezone(UTC):%Y-%m-%d}",
             subject="⚠️ Logr sync: no successful sync in 24h",
             text=f"No source has synced successfully in the last 24 hours. {detail}\n"
                  "Is the scheduler (`logr daemon`) running?"))
@@ -380,6 +464,7 @@ class PassReport:
     failed: list[str] = field(default_factory=list)  # "user/channel: error" (no secrets)
     skipped_unconfigured: list[str] = field(default_factory=list)  # "user: telegram (no bot token)"
     would_send: list[tuple[str, str, Message]] = field(default_factory=list)  # dry run: (user, channel, msg)
+    busy: bool = False  # skipped: another pass was running (it sends what this one would have)
 
 
 def run_pass(
@@ -387,7 +472,7 @@ def run_pass(
     now: datetime,
     config: NotifierConfig,
     *,
-    admins: list[str] = (),
+    admins: Sequence[str] = (),
     dry_run: bool = False,
     channel_factory=channels_for,
 ) -> PassReport:
@@ -396,7 +481,21 @@ def run_pass(
     send every (message, channel) not yet sent; mark sent on success; mark
     suppressed keys; set last_pass = now. Admins additionally get
     health_messages. ``dry_run``: send nothing, mark nothing, don't advance
-    last_pass; fill ``would_send``. ``channel_factory`` is injectable for tests."""
+    last_pass; fill ``would_send``. ``channel_factory`` is injectable for tests.
+
+    Only one pass runs at a time across processes (``locks.NOTIFY``): two
+    overlapping passes would both see a message as not yet sent and send it
+    twice. A pass that finds another running returns at once with ``busy``."""
+    if dry_run:
+        return _run_pass(store, now, config, admins=admins, dry_run=True, channel_factory=channel_factory)
+    with locks.held(store.db, locks.NOTIFY, "notify", locks.NOTIFY_TTL) as lease:
+        if lease is None:
+            return PassReport(busy=True)
+        return _run_pass(store, now, config, admins=admins, dry_run=False, channel_factory=channel_factory)
+
+
+def _run_pass(store: Store, now: datetime, config: NotifierConfig, *, admins: Sequence[str],
+              dry_run: bool, channel_factory) -> PassReport:
     now = _aware(now)
     report = PassReport()
     outbox = Outbox(store.db)
@@ -464,7 +563,7 @@ def send_test(prefs: Mapping[str, str], config: NotifierConfig, *, channel_facto
     """Send a "Logr test notification" through each of the user's channels.
     Returns {channel: "ok" | error message}. Includes configured-but-unavailable
     channels as e.g. {"telegram": "server has no LOGR_TELEGRAM_BOT_TOKEN"}."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     out: dict[str, str] = {}
     unavailable = dict(_unavailable_reasons(prefs, config))
     channels = {ch.name: ch for ch in channel_factory(prefs, config)}
@@ -493,67 +592,8 @@ def send_test(prefs: Mapping[str, str], config: NotifierConfig, *, channel_facto
 
 # --- private helpers ---------------------------------------------------------------
 
-_OUTBOX_SCHEMA = """
-CREATE TABLE IF NOT EXISTS notify_sent (
-    user_id TEXT NOT NULL,
-    key     TEXT NOT NULL,
-    channel TEXT NOT NULL,
-    sent_at TEXT NOT NULL,
-    UNIQUE (user_id, key, channel)
-);
-CREATE TABLE IF NOT EXISTS notify_state (
-    user_id      TEXT PRIMARY KEY,
-    last_pass_at TEXT
-);
--- moved alerts a channel failed to deliver; collect() won't produce them again
--- once last_pass has moved past the change, so they're kept here for retrying.
-CREATE TABLE IF NOT EXISTS notify_retry (
-    user_id    TEXT NOT NULL,
-    key        TEXT NOT NULL,
-    channel    TEXT NOT NULL,
-    message    TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, key, channel)
-);
-"""
 
 
-def _outbox_retries(self: Outbox, user_id: str, now: datetime) -> list[tuple[Message, str]]:
-    """Undelivered moved alerts for ``user_id`` (expired ones are dropped)."""
-    cutoff = now - RETRY_FOR
-    out: list[tuple[Message, str]] = []
-    expired: list[tuple[str, str]] = []
-    for key, channel, blob, created in self.db.execute(
-            "SELECT key, channel, message, created_at FROM notify_retry WHERE user_id=? ORDER BY created_at, key",
-            (user_id,)).fetchall():
-        if _parse_dt(created) < cutoff:
-            expired.append((key, channel))
-            continue
-        try:
-            out.append((Message(**json.loads(blob)), channel))
-        except (TypeError, ValueError):
-            expired.append((key, channel))
-    for key, channel in expired:
-        self._drop_retry(user_id, key, channel)
-    return out
-
-
-def _outbox_queue_retry(self: Outbox, user_id: str, msg: Message, channel: str, at: datetime) -> None:
-    blob = json.dumps({"kind": msg.kind, "key": msg.key, "subject": msg.subject, "text": msg.text,
-                       "url": msg.url, "uid": msg.uid})
-    with self.db:
-        self.db.execute("INSERT OR IGNORE INTO notify_retry (user_id, key, channel, message, created_at)"
-                        " VALUES (?,?,?,?,?)", (user_id, msg.key, channel, blob, _iso(at)))
-
-
-def _outbox_drop_retry(self: Outbox, user_id: str, key: str, channel: str) -> None:
-    with self.db:
-        self.db.execute("DELETE FROM notify_retry WHERE user_id=? AND key=? AND channel=?", (user_id, key, channel))
-
-
-Outbox._retries = _outbox_retries  # type: ignore[attr-defined]
-Outbox._queue_retry = _outbox_queue_retry  # type: ignore[attr-defined]
-Outbox._drop_retry = _outbox_drop_retry  # type: ignore[attr-defined]
 
 
 def _keep_for_retry(outbox: Outbox, user: str, msg: Message, channel: str, now: datetime) -> None:
@@ -564,12 +604,12 @@ def _keep_for_retry(outbox: Outbox, user: str, msg: Message, channel: str, now: 
 
 
 def _iso(dt: datetime) -> str:
-    return _aware(dt).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return _aware(dt).astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _parse_dt(s: str) -> datetime:
     d = datetime.fromisoformat(s.strip().replace("Z", "+00:00"))
-    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    return (d if d.tzinfo else d.replace(tzinfo=UTC)).astimezone(UTC)
 
 
 def _parse_dt_opt(s: str | None) -> datetime | None:
@@ -609,7 +649,7 @@ def _tz_for(prefs: Mapping[str, str]):
             return ZoneInfo(name)
         except (ZoneInfoNotFoundError, ValueError):
             pass
-    return timezone.utc
+    return UTC
 
 
 def _tzname(dt: datetime) -> str:
@@ -700,6 +740,19 @@ def _rem_key(uid: str, d: Deadline, offset_seconds: int) -> str:
     return f"rem:{uid}:{d.label}:{d.at.isoformat()}:{offset_seconds}"
 
 
+def _stages_done_before(outbox: Outbox, user_id: str, uid: str, d: Deadline) -> set[int]:
+    """Offsets (seconds) already sent or suppressed, on any channel, for this
+    deadline when it was up to ``REFINE_WINDOW`` earlier (see the module doc)."""
+    prefix = f"rem:{uid}:{d.label}:"
+    out: set[int] = set()
+    for key in outbox.keys_with_prefix(user_id, prefix):
+        at_s, _, off = key[len(prefix):].rpartition(":")
+        at = _parse_dt_opt(at_s)
+        if at is not None and d.at - REFINE_WINDOW <= at < d.at and off.isdigit():
+            out.add(int(off))
+    return out
+
+
 def _fmt_round_value(v: str | None, tz) -> str:
     if v is None:
         return "(none)"
@@ -758,12 +811,16 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     tz = _tz_for(prefs)
     offsets = _offsets_for(prefs)
     tracker = Tracker(store.db, user_id)
+    outbox = Outbox(store.db)  # make sure notify_sent exists (collect() may run before any pass)
     items: list[tuple[datetime, int, str, Message]] = []
     suppressed: list[str] = []
     for t in tracker.all():
         h = best.get(t.uid) or store.get(t.uid)
         for d in upcoming(h, t, now):
             due = [o for o in offsets if d.at - o <= now < d.at]
+            if due:
+                done = _stages_done_before(outbox, user_id, t.uid, d)
+                due = [o for o in due if int(o.total_seconds()) not in done]
             if not due:
                 continue
             smallest = min(due)
@@ -776,11 +833,20 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
         # changes since the previous pass, but never from before the user tracked it
         after = max(since, t.added_at) if since is not None else t.added_at
         own = store.get(t.uid) or h
+        # Your record's history, plus that of the merged group's best record: its
+        # dates are the ones you're shown and reminded of. Twins often report the
+        # same move (in one sync, or a pass apart), so a row whose new value is the
+        # one last seen for that field is an echo. A single record never echoes:
+        # each of its changes differs from the one before.
+        uids = [t.uid] if h is None or h.uid == t.uid else [t.uid, h.uid]
+        last: dict[str, str | None] = {}
         for row in store.db.execute(
-                "SELECT id, field, old_value, new_value, changed_at FROM date_changes WHERE uid=? ORDER BY id",
-                (t.uid,)).fetchall():
+                "SELECT id, field, old_value, new_value, changed_at FROM date_changes "
+                f"WHERE uid IN ({','.join('?' * len(uids))}) ORDER BY id", uids).fetchall():
+            echo = row["field"] in last and last[row["field"]] == row["new_value"]
+            last[row["field"]] = row["new_value"]
             changed = _parse_dt_opt(row["changed_at"])
-            if changed is None or changed <= after or changed > now:
+            if echo or changed is None or changed <= after or changed > now:
                 continue
             msg, sort_at = _moved(row, own, t.uid, tz)
             items.append((sort_at or now, 1, msg.key, msg))
@@ -895,14 +961,15 @@ class EmailChannel:
         em["From"] = c.smtp_from or c.smtp_user or ""
         em["To"] = self.to
         em.set_content(_body(msg))
+        host = c.smtp_host or ""  # set: email_enabled checked it
         try:
             ctx = ssl.create_default_context()
             if c.smtp_starttls:
-                smtp = smtplib.SMTP(c.smtp_host, c.smtp_port, timeout=self.timeout)
+                smtp = smtplib.SMTP(host, c.smtp_port, timeout=self.timeout)
             elif c.smtp_port == 465:
-                smtp = smtplib.SMTP_SSL(c.smtp_host, c.smtp_port, timeout=self.timeout, context=ctx)
+                smtp = smtplib.SMTP_SSL(host, c.smtp_port, timeout=self.timeout, context=ctx)
             else:
-                smtp = smtplib.SMTP(c.smtp_host, c.smtp_port, timeout=self.timeout)
+                smtp = smtplib.SMTP(host, c.smtp_port, timeout=self.timeout)
             with smtp:
                 if c.smtp_starttls:
                     smtp.starttls(context=ctx)

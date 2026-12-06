@@ -1,0 +1,299 @@
+"""Versioned schema migrations, tracked by ``PRAGMA user_version``.
+
+Every table Logr uses is created here, nowhere else. ``migrate(db)`` brings a
+database up to ``LATEST``: when it already is, that's one ``PRAGMA`` read and
+nothing is written, so opening a store per request costs nothing. Otherwise
+the missing steps run in order inside one ``BEGIN IMMEDIATE`` transaction
+(the version is re-read under the lock, so two processes starting together
+apply each step once); a step that fails rolls back with nothing applied.
+
+Adding a step: append ``Migration(N, "what it does", fn)`` to ``STEPS``. A step
+gets the connection inside the transaction and must use ``db.execute`` (never
+``executescript``, which commits). Steps are never edited once released.
+
+A database whose version is newer than ``LATEST`` was written by a newer Logr;
+it's refused (``SchemaTooNew``) rather than half-understood.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+
+
+class SchemaTooNew(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Migration:
+    version: int
+    name: str
+    apply: Callable[[sqlite3.Connection], None]
+
+
+# --- 001: the schema as of Phase 6 ------------------------------------------------
+
+_BASELINE = """
+-- listings (store.py)
+CREATE TABLE IF NOT EXISTS hackathons (
+    uid                    TEXT PRIMARY KEY,
+    source                 TEXT NOT NULL,
+    source_id              TEXT NOT NULL,
+    title                  TEXT NOT NULL,
+    url                    TEXT NOT NULL,
+    registration_closes_at TEXT,
+    submission_deadline    TEXT,
+    starts_at              TEXT,
+    data                   TEXT NOT NULL,
+    first_seen_at          TEXT NOT NULL,
+    last_seen_at           TEXT NOT NULL,
+    missing_syncs          INTEGER NOT NULL DEFAULT 0,
+    delisted_at            TEXT,
+    fetch_scope            TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_h_reg ON hackathons(registration_closes_at);
+CREATE INDEX IF NOT EXISTS ix_h_sub ON hackathons(submission_deadline);
+CREATE INDEX IF NOT EXISTS ix_h_source ON hackathons(source);
+
+CREATE TABLE IF NOT EXISTS date_changes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid        TEXT NOT NULL REFERENCES hackathons(uid),
+    field      TEXT NOT NULL,
+    old_value  TEXT,
+    new_value  TEXT,
+    changed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS enrichments (
+    uid        TEXT PRIMARY KEY,
+    fetched_at TEXT NOT NULL,
+    patch      TEXT,            -- JSON patch overlaid on the listing; NULL = nothing extra found
+    error      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    source      TEXT NOT NULL,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT,
+    fetched     INTEGER DEFAULT 0,
+    created     INTEGER DEFAULT 0,
+    updated     INTEGER DEFAULT 0,
+    error       TEXT,
+    enriched    INTEGER DEFAULT 0,
+    enrich_errors INTEGER DEFAULT 0,
+    delisted    INTEGER DEFAULT 0
+);
+
+-- accounts (auth.py)
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    login TEXT NOT NULL,
+    name TEXT NOT NULL,
+    avatar_url TEXT,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT
+);
+
+-- tracking (tracking.py)
+CREATE TABLE IF NOT EXISTS tracked (
+    user_id    TEXT NOT NULL DEFAULT 'local',
+    uid        TEXT NOT NULL,
+    status     TEXT NOT NULL,
+    added_at   TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    notes      TEXT NOT NULL DEFAULT '',
+    repo_url   TEXT,
+    PRIMARY KEY (user_id, uid)
+);
+
+CREATE TABLE IF NOT EXISTS tracked_status_history (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    TEXT NOT NULL DEFAULT 'local',
+    uid        TEXT NOT NULL,
+    old_status TEXT,
+    new_status TEXT NOT NULL,
+    changed_at TEXT NOT NULL,
+    note       TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_tracked_hist ON tracked_status_history(user_id, uid);
+
+CREATE TABLE IF NOT EXISTS tracked_team (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id  TEXT NOT NULL DEFAULT 'local',
+    uid      TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    name_key TEXT NOT NULL,             -- casefolded name, for case-insensitive uniqueness
+    UNIQUE (user_id, uid, name_key)
+);
+
+CREATE TABLE IF NOT EXISTS tracked_checklist (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT 'local',
+    uid     TEXT NOT NULL,
+    text    TEXT NOT NULL,
+    done    INTEGER NOT NULL DEFAULT 0,
+    due_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_tracked_checklist ON tracked_checklist(user_id, uid);
+
+-- saved searches and preferences (searches.py)
+CREATE TABLE IF NOT EXISTS saved_searches (
+    user_id    TEXT NOT NULL DEFAULT 'local',
+    name       TEXT NOT NULL,
+    filter     TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS preferences (
+    user_id    TEXT NOT NULL DEFAULT 'local',
+    key        TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
+);
+
+-- calendar feed (ics.py)
+CREATE TABLE IF NOT EXISTS feed_tokens (
+    user_id    TEXT PRIMARY KEY,
+    token      TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+
+-- notifications (notify.py)
+CREATE TABLE IF NOT EXISTS notify_sent (
+    user_id TEXT NOT NULL,
+    key     TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    UNIQUE (user_id, key, channel)
+);
+CREATE TABLE IF NOT EXISTS notify_state (
+    user_id      TEXT PRIMARY KEY,
+    last_pass_at TEXT
+);
+-- moved alerts a channel failed to deliver; collect() won't produce them again
+-- once last_pass has moved past the change, so they're kept here for retrying.
+CREATE TABLE IF NOT EXISTS notify_retry (
+    user_id    TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    channel    TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, key, channel)
+);
+
+-- scheduler (scheduler.py) and leases (locks.py)
+CREATE TABLE IF NOT EXISTS scheduler_state (job TEXT PRIMARY KEY, last_run_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS locks (
+    name        TEXT PRIMARY KEY,
+    owner       TEXT NOT NULL,
+    acquired_at TEXT NOT NULL,
+    expires_at  TEXT NOT NULL
+);
+"""
+
+# Columns added (Phases 2-6) before migrations existed; CREATE TABLE IF NOT
+# EXISTS leaves an old table alone, so add them before creating indexes.
+_LEGACY_COLUMNS = [
+    ("hackathons", "missing_syncs", "INTEGER NOT NULL DEFAULT 0"),
+    ("hackathons", "delisted_at", "TEXT"),
+    ("hackathons", "fetch_scope", "TEXT"),
+    ("sync_runs", "enriched", "INTEGER DEFAULT 0"),
+    ("sync_runs", "enrich_errors", "INTEGER DEFAULT 0"),
+    ("sync_runs", "delisted", "INTEGER DEFAULT 0"),
+]
+
+
+def _columns(db: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+
+
+def _baseline(db: sqlite3.Connection) -> None:
+    for table, col, ddl in _LEGACY_COLUMNS:
+        cols = _columns(db, table)
+        if cols and col not in cols:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    for stmt in statements(_BASELINE):
+        db.execute(stmt)
+
+
+def _sync_coverage(db: sqlite3.Connection) -> None:
+    # share (0..1) of a successful run's listings that had a deadline, a known
+    # location (online counts) and a prize; NULL for failed and older runs
+    for col in COVERAGE_FIELDS:
+        db.execute(f"ALTER TABLE sync_runs ADD COLUMN cov_{col} REAL")
+
+
+COVERAGE_FIELDS = ("deadline", "location", "prize")
+
+STEPS: list[Migration] = [
+    Migration(1, "baseline: every table as of Phase 6", _baseline),
+    Migration(2, "sync_runs: field coverage (drift detection)", _sync_coverage),
+]
+
+# Tables holding one user's data, keyed by ``user_id`` (``users`` by ``id``):
+# what export, import and account deletion cover.
+USER_TABLES = (
+    "tracked", "tracked_status_history", "tracked_team", "tracked_checklist",
+    "saved_searches", "preferences", "feed_tokens", "notify_sent", "notify_state", "notify_retry",
+)
+
+
+# --- running them -------------------------------------------------------------
+
+
+def latest() -> int:
+    return STEPS[-1].version if STEPS else 0
+
+
+def version(db: sqlite3.Connection) -> int:
+    return int(db.execute("PRAGMA user_version").fetchone()[0])
+
+
+def statements(script: str) -> Iterator[str]:
+    """Split a script into single statements (``db.execute`` runs one).
+    ``complete_statement`` ignores a ``;`` inside a ``--`` comment; comment
+    lines travel with the statement after them."""
+    buf = ""
+    for line in script.splitlines(keepends=True):
+        buf += line
+        if sqlite3.complete_statement(buf):
+            yield buf.strip()
+            buf = ""
+    if any(ln.strip() and not ln.strip().startswith("--") for ln in buf.splitlines()):
+        raise ValueError(f"incomplete SQL statement: {buf.strip()[:60]!r}")
+
+
+def migrate(db: sqlite3.Connection) -> list[int]:
+    """Apply every step the database hasn't had; return their versions
+    (``[]`` when it was up to date — then nothing is written)."""
+    target = latest()
+    current = version(db)
+    if current == target:
+        return []
+    if current > target:
+        raise SchemaTooNew(f"the database is at schema version {current}, but this Logr only knows up to "
+                           f"{target}: upgrade Logr (or restore a backup made with this version)")
+    if db.in_transaction:
+        db.commit()  # BEGIN fails inside an open transaction
+    db.execute("BEGIN IMMEDIATE")
+    applied: list[int] = []
+    try:
+        current = version(db)  # another process may have migrated while we waited for the lock
+        if current > target:
+            raise SchemaTooNew(f"the database is at schema version {current}, newer than {target}")
+        for step in STEPS:
+            if step.version > current:
+                step.apply(db)
+                db.execute(f"PRAGMA user_version = {int(step.version)}")
+                applied.append(step.version)
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return applied

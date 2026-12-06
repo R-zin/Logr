@@ -110,15 +110,21 @@ logr feed-url                                   # subscribe in Google/Apple Cale
 | `logr todo UID add TEXT [--due DATE]` · `done\|undo\|rm ID` | Checklist. `--due` takes `YYYY-MM-DD` (23:59 that day) or `YYYY-MM-DD HH:MM`, in your display timezone. |
 | `logr search save NAME [filters]` · `ls` · `rm NAME` | Saved searches. Use one with `logr list --saved NAME`. |
 | `logr prefs` · `prefs set KEY VALUE` · `prefs unset KEY` | Preferences: `tz`, `luma_near`, `default_search` |
-| `logr serve [--host H] [--port P] [--static DIR] [--schedule]` | Run the web dashboard and JSON API. Serves `web/out` if it has been built. `--schedule` also runs syncs and reminders. |
+| `logr serve [--host H] [--port P] [--static DIR] [--schedule] [--allow-remote]` | Run the web dashboard and JSON API. Serves `web/out` if it has been built. `--schedule` also runs syncs and reminders. In local auth mode a non-loopback `--host` needs `--allow-remote` (there is no sign-in). |
 | `logr daemon [--sync-every H] [--notify-every M]` | Run the scheduler (syncs and reminders) without the web server |
 | `logr notify [--dry-run \| --test]` | Run one reminder pass now, preview it, or send a test message |
 | `logr ics [-o FILE]` · `logr feed-url [--rotate]` | Your deadlines as an .ics file, or your private calendar subscription link |
+| `logr backup [FILE]` | Consistent copy of the whole database, safe while Logr runs (default `backups/<name>-<UTC time>.db` next to it). To restore, stop Logr and copy it back. |
+| `logr export [-o FILE] [--user ID]` · `logr import FILE [--user ID] [--replace]` | One user's tracking, notes, team, checklist, saved searches and preferences as JSON (format in docs/API.md). Import refuses a user who already has data unless `--replace`. |
+| `logr prune [--dry-run]` | Delete old data: sent-notification records after 90 days, cached detail pages of listings delisted 30 days ago, untracked listings delisted a year ago. Also runs after every scheduled sync. |
+| `logr check-sources [-s SOURCE] [--format text\|markdown]` | Fetch one page from each source and check it still parses (nothing is stored). Exit code 1 if any source fails; CI runs it weekly. |
 
 Global options and environment variables:
 - `--db PATH` or `$LOGR_DB`. The default is `~/.local/share/logr/logr.db`; Phase 1 databases upgrade in place.
 - `--tz ZONE`, then `$LOGR_TZ`, then `logr prefs set tz ZONE` sets the timezone for displayed dates.
-- `$LOGR_LUMA_NEAR` (or pref `luma_near`) is a `;`-separated list of default Luma places.
+- `$LOGR_LUMA_NEAR` (or the admins' pref `luma_near`) is a `;`-separated list of Luma places. Every sync uses the same list, whoever starts it.
+- `$LOGR_LOG_LEVEL` (default `INFO`) for `serve` and `daemon`.
+- Databases from any earlier version upgrade in place on first open (`logr/migrations.py`, tracked by `PRAGMA user_version`). A database written by a newer Logr is refused rather than misread.
 
 ## Layout
 
@@ -130,7 +136,11 @@ src/logr/
   dedupe.py        cross-source duplicate detection
   tracking.py      your pipeline: status + history, notes, team, checklist, status-aware deadlines
   searches.py      filters (themes, region, prize, team size), saved searches, preferences
+  migrations.py    every table, as numbered schema steps (PRAGMA user_version)
   store.py         SQLite: hackathons, enrichments cache, date_changes, sync_runs
+  locks.py         database leases: one sync and one notification pass at a time, across processes
+  userdata.py      per-user export/import/delete, database backups
+  retention.py     pruning of old data
   sync.py          runs connectors and enrichment; failures are isolated per source
   cli.py           command-line interface
   api/             FastAPI JSON API (docs/API.md)

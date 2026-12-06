@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from logr.models import DATE_FIELDS, Hackathon
@@ -24,7 +24,7 @@ from logr.store import Store
 from logr.tracking import Status, Tracker
 
 FIX = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
-ANCHOR = datetime(2026, 11, 24, tzinfo=timezone.utc)  # when the fixtures were recorded
+ANCHOR = datetime(2026, 11, 24, tzinfo=UTC)  # when the fixtures were recorded
 
 
 def _load(name: str):
@@ -55,7 +55,7 @@ def main(path: str) -> None:
     items += Hack2skillConnector.parse(_load("hack2skill.json"))
     items += LumaConnector.parse(_load("luma.json"))
 
-    delta = datetime.now(timezone.utc) + timedelta(days=3) - ANCHOR
+    delta = datetime.now(UTC) + timedelta(days=3) - ANCHOR
     items = [_shift(h, delta) for h in items]
 
     store = Store(path)

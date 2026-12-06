@@ -32,7 +32,7 @@ def _require(view: View, uid: str) -> Tracked:
 
 @router.get("", response_model=list[TrackedOut])
 def list_tracked(view: UserViewDep, status: Annotated[list[Status] | None, Query()] = None) -> list[TrackedOut]:
-    out = [view.tracked_out(t) for t in view.tracker.all(status or None)]
+    out = view.tracked_list(status or None)
     far = datetime.max.replace(tzinfo=UTC)
     out.sort(key=lambda o: (o.next_action is None, o.next_action.at if o.next_action else far))
     return out

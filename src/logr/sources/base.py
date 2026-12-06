@@ -22,6 +22,10 @@ class Connector(ABC):
 
     source: Source
     can_enrich: bool = False
+    # What this connector searched, as a stable key ("" = the whole source).
+    # Listings only count as missing when the same scope was searched again
+    # (Luma searches chosen cities; one searched elsewhere isn't a miss).
+    scope: str = ""
 
     def __init__(self, http: Http, *, max_pages: int = 30, **_: Any) -> None:
         self.http = http

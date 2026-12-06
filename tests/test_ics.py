@@ -312,6 +312,15 @@ def test_tracked_events_content(store):
     assert len(events_of(cal)) == len(events)
 
 
+def test_registered_event_start_is_one_entry_with_alarms(store):
+    # Once you're going, the start is something to be reminded of. It's already
+    # drawn as the 🏁 span, so it gets the alarms instead of a second, instant entry.
+    Tracker(store.db, "local").track("devfolio:alpha", Status.REGISTERED)
+    at_start = [e for e in tracked_events(store, "local", NOW) if e.start == d(10)]
+    assert [(e.uid, e.end, e.alarm_before) for e in at_start] == [
+        ("devfolio:alpha/event@logr", d(12), [1440, 180])]
+
+
 def test_submitted_only_later_rounds(store):
     tr = Tracker(store.db, "local")
     tr.track("devfolio:alpha", Status.SUBMITTED)

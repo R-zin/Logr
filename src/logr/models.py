@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, NamedTuple
 
@@ -66,7 +66,7 @@ def classify_round(name: str) -> RoundKind:
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _utc(v: datetime | None) -> datetime | None:
@@ -74,7 +74,7 @@ def _utc(v: datetime | None) -> datetime | None:
         return None
     if v.tzinfo is None:
         raise ValueError("naive datetime; connectors must attach a timezone")
-    return v.astimezone(timezone.utc)
+    return v.astimezone(UTC)
 
 
 class Round(BaseModel):
@@ -195,6 +195,20 @@ class Hackathon(BaseModel):
                 continue
             deduped.append(d)
         return deduped
+
+    def milestones(self) -> list[Deadline]:
+        """When the event itself begins: ``starts_at`` and the start of every
+        event-kind round (finale, demo day), in time order, one entry per instant.
+        A round starting exactly at ``starts_at`` names it ("On-Ground Final Round
+        starts"); otherwise it's "event starts". Kept apart from ``deadlines()``,
+        which is about registering and submitting and orders the listings."""
+        by_at: dict[datetime, Deadline] = {}
+        for r in self.rounds:
+            if r.kind is RoundKind.EVENT and r.starts_at and r.starts_at not in by_at:
+                by_at[r.starts_at] = Deadline(f"{r.name} starts", r.starts_at, False)
+        if self.starts_at and self.starts_at not in by_at:
+            by_at[self.starts_at] = Deadline("event starts", self.starts_at, self.is_approx("starts_at"))
+        return sorted(by_at.values(), key=lambda d: d.at)
 
     def next_deadline(self, now: datetime | None = None) -> Deadline | None:
         now = now or utcnow()

@@ -8,7 +8,7 @@ from datetime import timedelta
 from typing import Any
 
 from logr.http import Http
-from logr.models import Hackathon, Source, utcnow
+from logr.models import Hackathon, Mode, Source, utcnow
 from logr.sources import CONNECTORS
 from logr.sources.base import Connector
 from logr.store import DELIST_AFTER, Store, UpsertResult
@@ -32,9 +32,11 @@ class SourceReport:
     enriched: int = 0
     enrich_errors: int = 0
     delisted: int = 0
+    coverage: dict[str, float] | None = None
 
 
-def _enrich(conn: Connector, store: Store, items: list[Hackathon], opts: SyncOptions) -> tuple[list[Hackathon], int, int]:
+def _enrich(conn: Connector, store: Store, items: list[Hackathon],
+            opts: SyncOptions) -> tuple[list[Hackathon], int, int]:
     """Fetch detail for open listings whose cache is stale, soonest deadline
     first, then overlay every cached patch (fresh or not) onto the listings."""
     now = utcnow()
@@ -62,6 +64,20 @@ def _enrich(conn: Connector, store: Store, items: list[Hackathon], opts: SyncOpt
     return out, done, errors
 
 
+def coverage(items: list[Hackathon]) -> dict[str, float] | None:
+    """Share of listings with a deadline, a known location (online counts) and
+    a prize. A sharp drop means the source changed its pages or API and the
+    parser is silently losing fields (see ``notify.health_messages``)."""
+    if not items:
+        return None
+    n = len(items)
+    return {
+        "deadline": sum(bool(h.registration_closes_at or h.submission_deadline) for h in items) / n,
+        "location": sum(bool(h.location) or h.mode is Mode.ONLINE for h in items) / n,
+        "prize": sum(bool(h.prize) for h in items) / n,
+    }
+
+
 def sync(
     store: Store,
     sources: Iterable[Source] | None = None,
@@ -83,14 +99,17 @@ def sync(
                 rep.fetched = len(items)
                 items, rep.enriched, rep.enrich_errors = _enrich(conn, store, items, opts)
                 rep.result = store.upsert_many(items)
+                rep.coverage = coverage(items)
                 # An empty result usually means the endpoint broke, not that every
                 # hackathon vanished — don't let it delist the whole source.
                 if items:
-                    rep.delisted = store.mark_seen(src, {h.uid for h in items}, delist_after=opts.delist_after)
+                    rep.delisted = store.mark_seen(src, {h.uid for h in items}, scope=conn.scope,
+                                                   delist_after=opts.delist_after)
             except Exception as exc:  # noqa: BLE001 — isolate per-source failures
                 rep.error = f"{type(exc).__name__}: {exc}"[:500]
             store.finish_run(run_id, fetched=rep.fetched, result=rep.result, error=rep.error,
-                             enriched=rep.enriched, enrich_errors=rep.enrich_errors, delisted=rep.delisted)
+                             enriched=rep.enriched, enrich_errors=rep.enrich_errors, delisted=rep.delisted,
+                             coverage=None if rep.error else rep.coverage)
             reports.append(rep)
     finally:
         if own_http:

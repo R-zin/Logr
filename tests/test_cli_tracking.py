@@ -1,7 +1,7 @@
 """End-to-end CLI tests for Phase 3: tracking, saved searches, preferences."""
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -12,7 +12,7 @@ from logr.searches import Filter, Preferences
 from logr.store import Store
 from logr.tracking import Status, Tracker
 
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 
 
 def hk(source, sid, title, **kw):
@@ -129,8 +129,8 @@ def test_mine_sorting_hiding_and_missing_listing(db, capsys):
     s.db.execute("DELETE FROM hackathons WHERE uid = 'devpost:big'")
     s.db.commit()
     s.close()
-    run(db, "todo", "devpost:big", "add", "write", "post-mortem", "--due", (NOW + timedelta(days=1)).strftime("%Y-%m-%d"),
-        tz="UTC")
+    due = (NOW + timedelta(days=1)).strftime("%Y-%m-%d")
+    run(db, "todo", "devpost:big", "add", "write", "post-mortem", "--due", due, tz="UTC")
     capsys.readouterr()
     assert run(db, "mine") == 0
     rows = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith(("interested", "registered"))]
@@ -184,9 +184,9 @@ def test_todo_due_parsing_in_display_tz(db, capsys):
     assert run(db, "todo", "devfolio:ai", "add", "c", "--due", f"{year}-01-15 09:30", tz="America/New_York") == 0
     dues = [it.due_at for it in tracker(db).get("devfolio:ai").checklist]
     assert dues == [
-        datetime(year, 1, 15, 18, 29, tzinfo=timezone.utc),  # 23:59 IST
-        datetime(year, 1, 15, 4, 0, tzinfo=timezone.utc),
-        datetime(year, 1, 15, 14, 30, tzinfo=timezone.utc),
+        datetime(year, 1, 15, 18, 29, tzinfo=UTC),  # 23:59 IST
+        datetime(year, 1, 15, 4, 0, tzinfo=UTC),
+        datetime(year, 1, 15, 14, 30, tzinfo=UTC),
     ]
     capsys.readouterr()
     assert run(db, "todo", "devfolio:ai", "add", "d", "--due", "next tuesday") == 2
@@ -408,13 +408,13 @@ def test_sync_luma_places_precedence(db, monkeypatch):
 def test_mine_uses_best_record_of_merged_group(tmp_path, capsys):
     """Tracking the Luma copy of a hackathon also on Devfolio: deadlines come
     from Devfolio's exact record, not Luma's approximation."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from logr.models import Hackathon, Source
     from logr.store import Store
 
     db = tmp_path / "m.db"
-    start = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=20)
+    start = datetime.now(UTC).replace(microsecond=0) + timedelta(days=20)
     s = Store(db)
     s.upsert_many([
         Hackathon(source=Source.DEVFOLIO, source_id="d", title="ETHIndia 2027", url="https://d",

@@ -4,81 +4,22 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from logr import migrations
 from logr.models import DATE_FIELDS, Hackathon, Source, utcnow
 
 TRACKED_DATES = DATE_FIELDS
 DELIST_AFTER = 3  # consecutive successful syncs a listing must be missing from
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS hackathons (
-    uid                    TEXT PRIMARY KEY,
-    source                 TEXT NOT NULL,
-    source_id              TEXT NOT NULL,
-    title                  TEXT NOT NULL,
-    url                    TEXT NOT NULL,
-    registration_closes_at TEXT,
-    submission_deadline    TEXT,
-    starts_at              TEXT,
-    data                   TEXT NOT NULL,
-    first_seen_at          TEXT NOT NULL,
-    last_seen_at           TEXT NOT NULL,
-    missing_syncs          INTEGER NOT NULL DEFAULT 0,
-    delisted_at            TEXT
-);
-CREATE INDEX IF NOT EXISTS ix_h_reg ON hackathons(registration_closes_at);
-CREATE INDEX IF NOT EXISTS ix_h_sub ON hackathons(submission_deadline);
-CREATE INDEX IF NOT EXISTS ix_h_source ON hackathons(source);
-
-CREATE TABLE IF NOT EXISTS date_changes (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    uid        TEXT NOT NULL REFERENCES hackathons(uid),
-    field      TEXT NOT NULL,
-    old_value  TEXT,
-    new_value  TEXT,
-    changed_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS enrichments (
-    uid        TEXT PRIMARY KEY,
-    fetched_at TEXT NOT NULL,
-    patch      TEXT,            -- JSON patch overlaid on the listing; NULL = nothing extra found
-    error      TEXT
-);
-
-CREATE TABLE IF NOT EXISTS sync_runs (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    source      TEXT NOT NULL,
-    started_at  TEXT NOT NULL,
-    finished_at TEXT,
-    fetched     INTEGER DEFAULT 0,
-    created     INTEGER DEFAULT 0,
-    updated     INTEGER DEFAULT 0,
-    error       TEXT,
-    enriched    INTEGER DEFAULT 0,
-    enrich_errors INTEGER DEFAULT 0,
-    delisted    INTEGER DEFAULT 0
-);
-"""
-
-# Columns added after Phase 1: (table, column, DDL)
-MIGRATIONS = [
-    ("hackathons", "missing_syncs", "INTEGER NOT NULL DEFAULT 0"),
-    ("hackathons", "delisted_at", "TEXT"),
-    ("sync_runs", "enriched", "INTEGER DEFAULT 0"),
-    ("sync_runs", "enrich_errors", "INTEGER DEFAULT 0"),
-    ("sync_runs", "delisted", "INTEGER DEFAULT 0"),
-]
-
 
 def _iso(dt: datetime | None) -> str | None:
     """UTC ISO-8601 with a 'Z' suffix — same form pydantic writes into ``data``."""
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if dt else None
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z") if dt else None
 
 
 def _round_map(data: dict[str, Any]) -> dict[str, str]:
@@ -121,14 +62,7 @@ class Store:
         self._migrate()
 
     def _migrate(self) -> None:
-        # Old databases: CREATE TABLE IF NOT EXISTS leaves existing tables alone,
-        # so add any missing columns before creating indexes that might use them.
-        for table, col, ddl in MIGRATIONS:
-            cols = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
-            if cols and col not in cols:
-                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
-        self.db.executescript(SCHEMA)
-        self.db.commit()
+        migrations.migrate(self.db)  # one PRAGMA read when already up to date
 
     def close(self) -> None:
         self.db.close()
@@ -191,19 +125,25 @@ class Store:
                     changes.append((f"round: {name}", ro.get(name), rn.get(name)))
         return sorted(changes)
 
-    def mark_seen(self, source: Source, seen_uids: set[str], *, delist_after: int = DELIST_AFTER) -> int:
+    def mark_seen(self, source: Source, seen_uids: set[str], *, scope: str = "",
+                  delist_after: int = DELIST_AFTER) -> int:
         """After a *successful* sync: reset seen listings, count misses for the
         rest, and delist those missing ``delist_after`` times in a row.
-        Returns how many were newly delisted."""
+        Returns how many were newly delisted.
+
+        ``scope`` is what the connector searched (``Connector.scope``). A listing
+        last seen under another scope (Luma: other cities) wasn't looked for, so
+        it isn't counted as missing; rows from before scopes were recorded are."""
         now = _iso(utcnow())
         with self.db:
             known = {r["uid"] for r in self.db.execute("SELECT uid FROM hackathons WHERE source=?", (source.value,))}
             seen = known & seen_uids
             missing = known - seen_uids
-            self.db.executemany("UPDATE hackathons SET missing_syncs=0, delisted_at=NULL WHERE uid=?",
-                                [(u,) for u in seen])
-            self.db.executemany("UPDATE hackathons SET missing_syncs=missing_syncs+1 WHERE uid=?",
-                                [(u,) for u in missing])
+            self.db.executemany("UPDATE hackathons SET missing_syncs=0, delisted_at=NULL, fetch_scope=? WHERE uid=?",
+                                [(scope, u) for u in seen])
+            self.db.executemany("UPDATE hackathons SET missing_syncs=missing_syncs+1 "
+                                "WHERE uid=? AND (fetch_scope IS NULL OR fetch_scope=?)",
+                                [(u, scope) for u in missing])
             cur = self.db.execute(
                 "UPDATE hackathons SET delisted_at=? WHERE source=? AND delisted_at IS NULL AND missing_syncs>=?",
                 (now, source.value, delist_after),
@@ -251,16 +191,21 @@ class Store:
             cur = self.db.execute(
                 "INSERT INTO sync_runs (source, started_at) VALUES (?, ?)", (source.value, _iso(utcnow()))
             )
-        return int(cur.lastrowid)
+        assert cur.lastrowid is not None
+        return cur.lastrowid
 
     def finish_run(self, run_id: int, *, fetched: int, result: UpsertResult | None, error: str | None,
-                   enriched: int = 0, enrich_errors: int = 0, delisted: int = 0) -> None:
+                   enriched: int = 0, enrich_errors: int = 0, delisted: int = 0,
+                   coverage: Mapping[str, float] | None = None) -> None:
+        """``coverage``: field -> share of listings that had it (see ``sync.coverage``)."""
+        cov = coverage or {}
         with self.db:
             self.db.execute(
                 "UPDATE sync_runs SET finished_at=?, fetched=?, created=?, updated=?, error=?,"
-                " enriched=?, enrich_errors=?, delisted=? WHERE id=?",
+                " enriched=?, enrich_errors=?, delisted=?, cov_deadline=?, cov_location=?, cov_prize=? WHERE id=?",
                 (_iso(utcnow()), fetched, result.created if result else 0, result.updated if result else 0,
-                 error, enriched, enrich_errors, delisted, run_id),
+                 error, enriched, enrich_errors, delisted,
+                 cov.get("deadline"), cov.get("location"), cov.get("prize"), run_id),
             )
 
     # --- reads ------------------------------------------------------------

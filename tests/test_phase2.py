@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -9,7 +9,7 @@ import pytest
 from logr import cli
 from logr.dedupe import group, normalize, titles_match
 from logr.http import Http
-from logr.models import Hackathon, Mode, Round, RoundKind, Source, classify_round
+from logr.models import Hackathon, Round, RoundKind, Source, classify_round
 from logr.sources.devpost import DevpostConnector, dates_patch, parse_dates_page
 from logr.sources.luma import LumaConnector, resolve_place
 from logr.sources.unstop import UnstopConnector, parse_rounds, rounds_patch
@@ -17,7 +17,7 @@ from logr.store import Store
 from logr.sync import SyncOptions, sync
 
 FIX = Path(__file__).parent / "fixtures"
-UTC = timezone.utc
+UTC = UTC
 NOW = datetime(2026, 11, 25, 6, tzinfo=UTC)
 
 
@@ -319,6 +319,48 @@ def test_luma_searches_each_place():
     assert len({h.uid for h in items}) == len(items)  # deduped across queries
     assert sum("latitude" in p for p in seen) == 2  # both queries, once each, near Bengaluru
     assert sum("latitude" not in p for p in seen) == 2  # plus the global feed
+
+
+def _luma_api(live):
+    """Fake Luma search: ``live`` maps a feed ("global", "bengaluru", "mumbai")
+    to the event ids it currently lists."""
+    near = {resolve_place("bengaluru")[0]: "bengaluru", resolve_place("mumbai")[0]: "mumbai"}
+
+    def handler(req):
+        lat = req.url.params.get("latitude")
+        feed = "global" if lat is None else near[float(lat)]
+        entries = [{"event": {"api_id": e, "name": f"{e} Hackathon", "url": e, "location_type": "offline",
+                              "start_at": "2026-12-20T10:00:00Z"}} for e in sorted(live.get(feed, ()))]
+        return httpx.Response(200, json={"entries": entries, "has_more": False})
+
+    return Http(httpx.Client(transport=httpx.MockTransport(handler)), min_interval=0)
+
+
+def _luma_sync(s, http, places):
+    sync(s, [Source.LUMA], http=http, options=SyncOptions(
+        enrich=False, delist_after=2, connector_opts={Source.LUMA: {"places": places}}))
+
+
+def test_reveals_bug_luma_scope_change_delists_listings_still_on_luma():
+    # The admin switches the Luma city from Bengaluru to Mumbai (or runs a one-off
+    # `logr sync --luma-near mumbai`). The Bengaluru-only hackathon wasn't looked
+    # for, but it used to count as missing and was delisted after two syncs.
+    live = {"global": {"g"}, "bengaluru": {"blr"}, "mumbai": {"bom"}}
+    s, http = Store(":memory:"), _luma_api(live)
+    _luma_sync(s, http, ["bengaluru"])
+    _luma_sync(s, http, ["mumbai"])
+    _luma_sync(s, http, ["mumbai"])
+    assert {h.uid for h in s.all()} == {"luma:g", "luma:blr", "luma:bom"}
+    # a hackathon that really disappears from the scope being searched is still delisted
+    live["mumbai"] = set()
+    _luma_sync(s, http, ["mumbai"])
+    _luma_sync(s, http, ["mumbai"])
+    assert {h.uid for h in s.all()} == {"luma:g", "luma:blr"}
+    # and back on the old scope, the Bengaluru listing is checked again
+    live["bengaluru"] = set()
+    _luma_sync(s, http, ["Bengaluru "])  # same place, written differently
+    _luma_sync(s, http, ["bengaluru"])
+    assert {h.uid for h in s.all()} == {"luma:g"}
 
 
 def test_cli_rejects_unknown_place(tmp_path, capsys):

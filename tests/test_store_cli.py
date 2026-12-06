@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -9,7 +9,7 @@ from logr.models import Hackathon, Mode, Source
 from logr.store import Store
 from logr.sync import sync
 
-NOW = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 24, 12, tzinfo=UTC)
 
 
 def hk(sid, **kw):
@@ -80,7 +80,7 @@ def test_sync_isolates_failing_source():
 def test_cli_list_json_and_show(tmp_path, capsys):
     db = tmp_path / "t.db"
     s = Store(db)
-    soon = datetime.now(timezone.utc) + timedelta(days=2)
+    soon = datetime.now(UTC) + timedelta(days=2)
     s.upsert_many([hk("a", registration_closes_at=soon, organizer="Org")])
     s.close()
 

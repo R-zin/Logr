@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import httpx
@@ -47,7 +47,7 @@ def test_devpost_parse():
     assert k.title == "Kiroween 2026"
     assert k.mode is Mode.ONLINE and k.location is None
     assert k.prize == "$100,000"
-    assert k.submission_deadline == datetime(2026, 12, 4, tzinfo=timezone.utc)
+    assert k.submission_deadline == datetime(2026, 12, 4, tzinfo=UTC)
     assert k.approx_fields == ["submission_deadline", "starts_at"]
     assert "Machine Learning/AI" in k.themes
     assert k.image_url.startswith("https://")
@@ -60,8 +60,8 @@ def test_devfolio_parse():
     assert m.url == "https://makerspark.devfolio.co/"
     assert m.mode is Mode.OFFLINE
     assert "Thiruvananthapuram" in m.location
-    assert m.registration_closes_at == datetime(2026, 11, 25, 18, 29, tzinfo=timezone.utc)
-    assert m.starts_at == datetime(2026, 12, 9, 3, 30, tzinfo=timezone.utc)
+    assert m.registration_closes_at == datetime(2026, 11, 25, 18, 29, tzinfo=UTC)
+    assert m.starts_at == datetime(2026, 12, 9, 3, 30, tzinfo=UTC)
     # Devfolio submissions close when the hack ends; exact dates otherwise
     assert m.submission_deadline == m.ends_at
     assert m.approx_fields == ["submission_deadline"]
@@ -75,7 +75,7 @@ def test_unstop_parse():
     assert b.organizer == "Bharat Academix"
     assert b.mode is Mode.ONLINE
     # 2026-12-08T00:00+05:30 → UTC
-    assert b.registration_closes_at == datetime(2026, 12, 7, 18, 30, tzinfo=timezone.utc)
+    assert b.registration_closes_at == datetime(2026, 12, 7, 18, 30, tzinfo=UTC)
     assert b.team_size_min == 1 and b.team_size_max == 6
     assert b.prize and b.prize.startswith("₹")
 
@@ -87,7 +87,7 @@ def test_hack2skill_parse():
     assert b.title == "Build 2036"
     assert b.url == "https://hack2skill.com/event/build2036"
     assert b.mode is Mode.HYBRID
-    assert b.registration_closes_at == datetime(2026, 11, 30, 18, 29, tzinfo=timezone.utc)
+    assert b.registration_closes_at == datetime(2026, 11, 30, 18, 29, tzinfo=UTC)
     assert items[2].organizer is None  # community event
 
 

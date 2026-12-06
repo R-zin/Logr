@@ -12,11 +12,12 @@ from logr.models import Hackathon, Mode, Source
 from logr.searches import Filter, prize_usd
 from logr.tracking import upcoming
 
-from .deps import ViewDep, bad_request, dt_or_none, not_found
+from .deps import ViewDep, bad_request, dt, dt_or_none, not_found
 from .schemas import (
     CalendarEvent,
     CalendarOut,
     DateChangeOut,
+    EventKind,
     HackathonDetail,
     HackathonList,
     RoundOut,
@@ -79,9 +80,10 @@ def list_hackathons(
         f = base.merged(params)
     elif view.user is not None and not no_prefs and not has_filter_params:
         default = view.prefs.get("default_search")
-        base = view.searches.get(_norm_name(default)) if default else None
+        key = _norm_name(default) if default else None
+        base = view.searches.get(key) if key else None
         if base is not None:  # a dangling default_search is ignored
-            saved_name = _norm_name(default)
+            saved_name = key
             f = base.merged(params)
 
     rows = select(view.store.all(f.sources, include_delisted=f.include_closed), now=view.now, merge=merge, filter=f)
@@ -115,7 +117,7 @@ def get_hackathon(uid: str, view: ViewDep) -> HackathonDetail:
         **dict(base),
         rounds=[RoundOut(name=r.name, kind=r.kind.value, starts_at=r.starts_at, ends_at=r.ends_at) for r in h.rounds],
         date_changes=[DateChangeOut(field=r["field"], old_value=r["old_value"], new_value=r["new_value"],
-                                    changed_at=dt_or_none(r["changed_at"])) for r in view.store.history(uid)],
+                                    changed_at=dt(r["changed_at"])) for r in view.store.history(uid)],
         first_seen_at=dt_or_none(meta.first_seen_at) if meta else None,
         last_seen_at=dt_or_none(meta.last_seen_at) if meta else None,
         delisted_at=dt_or_none(meta.delisted_at) if meta else None,
@@ -136,9 +138,11 @@ def _parse_when(name: str, value: str | None) -> datetime:
     return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(UTC)
 
 
-def _deadline_kind(label: str) -> str:
+def _deadline_kind(label: str) -> EventKind:
     if label.startswith("todo: "):
         return "todo"
+    if label.endswith(" starts"):  # Hackathon.milestones(): "event starts", "<round> starts"
+        return "start"
     return "deadline" if label in DEADLINE_LABELS else "round_end"
 
 
@@ -163,7 +167,7 @@ def calendar(
 
     events: list[CalendarEvent] = []
 
-    def add(uid: str, title: str, label: str, at: datetime | None, approx: bool, kind: str, status) -> None:
+    def add(uid: str, title: str, label: str, at: datetime | None, approx: bool, kind: EventKind, status) -> None:
         if at is not None and start <= at < end:
             events.append(CalendarEvent(uid=uid, title=title, label=label, at=at, approximate=approx,
                                         kind=kind, tracked_status=status))
@@ -171,10 +175,10 @@ def calendar(
     if scope == "tracked":
         for t in view.tracker.all():
             own = view.store.get(t.uid)
-            h = view.best(t.uid) if own else None
+            best = view.best(t.uid) if own else None
             title = own.title if own else t.uid
             # status-aware, as of the start of the range (todos included)
-            for d in upcoming(h, t, start):
+            for d in upcoming(best, t, start):
                 add(t.uid, title, d.label, d.at, d.approximate, _deadline_kind(d.label), t.status)
     else:
         for lst in select(view.store.all(), now=start, include_closed=False):

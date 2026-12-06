@@ -18,10 +18,11 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from logr import migrations
 from logr.dedupe import best_records
 from logr.models import Deadline, Hackathon
 from logr.store import Store
-from logr.tracking import TERMINAL, Tracked, Tracker, upcoming
+from logr.tracking import ATTENDING, TERMINAL, Tracked, Tracker, upcoming
 
 PRODID = "-//Logr//Hackathon deadlines//EN"
 
@@ -172,7 +173,9 @@ def tracked_events(store: Store, user_id: str, now: datetime) -> list[IcsEvent]:
       (``dedupe.best_records``); approximate ones get "(approx.)" in the summary;
     - todos with due dates (summary "✅ <hackathon>: <todo>"), done ones excluded;
     - for each tracked hackathon with ``starts_at``, one event spanning
-      starts_at → ends_at (or a 1-hour event) "🏁 <title>".
+      starts_at → ends_at (or a 1-hour event) "🏁 <title>". For statuses that
+      are going to the event (``ATTENDING``) the span carries the alarms, and the
+      instant "event starts" milestone from ``upcoming`` is left out (same moment).
     Deadlines get alarms 1 day and 3 hours before. Descriptions include status
     and source URL. Terminal statuses contribute nothing."""
     since = now - LOOKBACK
@@ -189,11 +192,15 @@ def tracked_events(store: Store, user_id: str, now: datetime) -> list[IcsEvent]:
         base = _uid_part(t.uid)
         status = t.status.value.replace("_", " ")
 
-        def describe(*extra: str) -> str:
+        def describe(*extra: str, status: str = status, url: str | None = url) -> str:
             return "\n".join([*extra, f"Status: {status}", *([url] if url else [])])
 
+        # The 🏁 span below already marks the start; don't add an instant for it too.
+        at_span = {m for m in h.milestones() if m.at == h.starts_at} if h is not None else set()
         # Listing deadlines (todos are handled below, with their own stable ids).
         for d in _deadlines(h, dataclasses.replace(t, checklist=[]), now, since):
+            if d in at_span:
+                continue
             approx = " (approx.)" if d.approximate else ""
             events.append(IcsEvent(
                 uid=_unique(f"{base}/{_slug(d.label)}@logr", used),
@@ -225,6 +232,7 @@ def tracked_events(store: Store, user_id: str, now: datetime) -> list[IcsEvent]:
                     end=end,
                     description=describe(*([h.location] if h.location else [])),
                     url=url,
+                    alarm_before=list(DEADLINE_ALARMS) if t.status in ATTENDING else None,
                 ))
     events.sort(key=lambda e: (e.start, e.uid))
     return events
@@ -239,13 +247,7 @@ class FeedTokens:
 
     def __init__(self, db: sqlite3.Connection) -> None:
         self.db = db
-        with self.db:
-            self.db.execute(
-                "CREATE TABLE IF NOT EXISTS feed_tokens ("
-                " user_id    TEXT PRIMARY KEY,"
-                " token      TEXT NOT NULL UNIQUE,"
-                " created_at TEXT NOT NULL)"
-            )
+        migrations.migrate(db)
 
     def _get(self, user_id: str) -> str | None:
         row = self.db.execute("SELECT token FROM feed_tokens WHERE user_id = ?", (user_id,)).fetchone()

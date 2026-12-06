@@ -14,9 +14,10 @@ import math
 import re
 import sqlite3
 from dataclasses import dataclass, fields, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from logr import migrations
 from logr.models import Hackathon, Mode, Source
 
 LOCAL_USER = "local"
@@ -168,6 +169,50 @@ def region_matches(region: str, location: str | None) -> bool:
     return any(re.search(rf"(?<![a-z0-9]){re.escape(v)}", loc) for v in _region_variants(reg))
 
 
+# --- words ------------------------------------------------------------------
+
+_WORD = re.compile(r"[^\W\d_]+|\d+")
+_STEM_MIN = 4  # shorter words are acronyms or fragments: "ai", "ml", "art", "web"
+
+
+def words(text: str) -> list[str]:
+    """Lowercase words and numbers, letters and digits split apart:
+    "Web3" → ["web", "3"], "AI/ML" → ["ai", "ml"], "Inteligência" stays one word."""
+    return _WORD.findall(text.lower())
+
+
+def _word_eq(want: str, have: str) -> bool:
+    return want == have or (len(want) >= _STEM_MIN and have.startswith(want))
+
+
+def phrase_in(want: list[str], have: list[str]) -> bool:
+    """``want`` appears as consecutive words of ``have``. A word of 4+ letters
+    also matches the start of a word ("health" → "Healthcare"); shorter ones must
+    match whole, so "ai" never matches "Blockchain" or "Air" and "art" never
+    matches "Artificial". An empty ``want`` matches anything."""
+    n = len(want)
+    return any(all(_word_eq(a, b) for a, b in zip(want, have[i:i + n], strict=True)) for i in range(len(have) - n + 1))
+
+
+def theme_matches(want: str, theme: str) -> bool:
+    return phrase_in(words(want), words(theme))
+
+
+def search_matches(query: str, have: list[str]) -> bool:
+    """Every query word is somewhere in ``have`` (the listing's words), in any
+    order: "ai hackathon" finds "AI Agents Hackathon". Words follow ``phrase_in``'s
+    rule, except the last, which may be the start of any word, since the
+    dashboard searches as you type ("hac"). A city also matches its other
+    spellings ("bengaluru" finds "Bangalore")."""
+    for variant in _region_variants(_norm_place(query)):
+        want = words(variant)
+        last = len(want) - 1
+        if all(any(_word_eq(w, h) or (i == last and h.startswith(w)) for h in have)
+               for i, w in enumerate(want)):
+            return True
+    return False
+
+
 # --- filter -----------------------------------------------------------------
 
 
@@ -214,12 +259,11 @@ class Filter:
         if self.modes and h.mode not in self.modes:
             return False
         if self.search:
-            hay = " ".join([h.title, h.organizer or "", h.location or "", *h.themes]).lower()
-            if self.search.lower() not in hay:
+            hay = words(" ".join([h.title, h.organizer or "", h.location or "", *h.themes]))
+            if not search_matches(self.search, hay):
                 return False
         if self.themes:
-            have = [t.lower() for t in h.themes]
-            if not any(want.lower() in t for want in self.themes for t in have):
+            if not any(theme_matches(want, t) for want in self.themes for t in h.themes):
                 return False
         if self.region and self.region.strip() and not region_matches(self.region, h.location):
             return False
@@ -346,7 +390,7 @@ _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _norm_name(name: str) -> str:
@@ -355,18 +399,10 @@ def _norm_name(name: str) -> str:
 
 class SavedSearches:
     def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER) -> None:
-        """Create table if missing."""
+        """Tables come from ``logr.migrations``."""
         self.user_id = user_id
         self.db = db
-        with self.db:
-            self.db.execute(
-                "CREATE TABLE IF NOT EXISTS saved_searches ("
-                " user_id    TEXT NOT NULL DEFAULT 'local',"
-                " name       TEXT NOT NULL,"
-                " filter     TEXT NOT NULL,"
-                " updated_at TEXT NOT NULL,"
-                " PRIMARY KEY (user_id, name))"
-            )
+        migrations.migrate(db)
 
     def save(self, name: str, f: Filter) -> None:
         """Insert or replace. Name is stripped and lower-cased; must match
@@ -425,18 +461,10 @@ SECRET_PREF_KEYS: frozenset[str] = frozenset({"notify_discord_webhook"})
 
 class Preferences:
     def __init__(self, db: sqlite3.Connection, user_id: str = LOCAL_USER) -> None:
-        """Create table if missing."""
+        """Tables come from ``logr.migrations``."""
         self.user_id = user_id
         self.db = db
-        with self.db:
-            self.db.execute(
-                "CREATE TABLE IF NOT EXISTS preferences ("
-                " user_id    TEXT NOT NULL DEFAULT 'local',"
-                " key        TEXT NOT NULL,"
-                " value      TEXT NOT NULL,"
-                " updated_at TEXT NOT NULL,"
-                " PRIMARY KEY (user_id, key))"
-            )
+        migrations.migrate(db)
 
     def get(self, key: str) -> str | None:
         row = self.db.execute(

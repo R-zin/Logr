@@ -40,7 +40,7 @@ const META: Record<Channel, ChannelMeta> = {
     autoComplete: "off",
     help: (
       <>
-        Send <span className="font-mono">/start</span> to your Logr server's bot first (ask the admin for its name), then enter your
+        Send <span className="font-mono">/start</span> to your Logr server&apos;s bot first (ask the admin for its name), then enter your
         numeric chat id (the admin, or a bot like <span className="font-mono">@userinfobot</span>, can tell you). For a channel, add the
         bot and use <span className="font-mono">@channelname</span>.
       </>
@@ -176,7 +176,7 @@ function ChannelRow({ channel, ch, isAdmin, onChanged }: { channel: Channel; ch:
       <div className="min-w-0">
         {ch.configured && !ch.available && (
           <div className="mb-3 rounded-lg border border-warm/30 bg-warm-soft px-3 py-2 text-xs text-ink">
-            <p className="font-medium text-warm">Set up, but the server isn't configured for this channel.</p>
+            <p className="font-medium text-warm">Set up, but the server isn&apos;t configured for this channel.</p>
             <p className="mt-0.5 text-muted">
               {meta.serverNeeds} {isAdmin ? "See" : "Ask your admin, or see"} <span className="font-mono">docs/DEPLOY.md</span>. Nothing is sent
               here until then.

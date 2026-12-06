@@ -16,9 +16,8 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Iterator
-from datetime import date, datetime, time, timezone
+from datetime import UTC, date, datetime, time
 from typing import Any
-
 from urllib.parse import urljoin
 
 from logr.models import Hackathon, Mode, Round, RoundKind, Source, classify_round
@@ -26,7 +25,7 @@ from logr.sources.base import Connector, clean, iso, parse_dt, rounds_json
 
 API = "https://devpost.com/api/hackathons"
 
-_MON = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+_MON: list[str] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 _ROW = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S)
 _CELL = re.compile(r"<td([^>]*)>(.*?)</td>", re.S)
 _ISO = re.compile(r'data-iso-date="([^"]+)"')
@@ -136,8 +135,8 @@ class DevpostConnector(Connector):
             period = parse_period(h.get("submission_period_dates"))
             start = end = None
             if period:
-                start = datetime.combine(period[0], time.min, timezone.utc)
-                end = datetime.combine(period[1], time.min, timezone.utc)
+                start = datetime.combine(period[0], time.min, UTC)
+                end = datetime.combine(period[1], time.min, UTC)
             loc = (h.get("displayed_location") or {}).get("location")
             mode = Mode.ONLINE if (loc or "").lower() == "online" else Mode.OFFLINE if loc else Mode.UNKNOWN
             yield Hackathon(

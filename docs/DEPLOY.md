@@ -19,10 +19,16 @@ the other job.
 
 ```sh
 logr serve --schedule                      # dashboard + API + scheduled jobs
-logr serve --schedule --sync-every 4 --notify-every 10 --host 0.0.0.0 --port 8000
+LOGR_AUTH=oauth logr serve --schedule --sync-every 4 --notify-every 10 --host 0.0.0.0 --port 8000
 ```
 
-`--sync-every` is in hours, `--notify-every` in minutes. Logs go to stderr.
+`--sync-every` is in hours, `--notify-every` in minutes. Logs go to stderr
+(`$LOGR_LOG_LEVEL`, default INFO); the calendar-feed `token=` and OAuth `code=`
+are blanked in access-log lines.
+
+Local auth mode has no sign-in, so `serve` refuses a non-loopback `--host` in
+that mode unless you pass `--allow-remote` (only on a network that is yours
+alone). For anything shared, use `LOGR_AUTH=oauth`.
 
 ## Option 2: scheduler without the web server
 
@@ -31,8 +37,21 @@ logr daemon                                # Ctrl-C or SIGTERM to stop cleanly
 logr daemon --sync-every 6 --notify-every 15
 ```
 
-Use this if you only use the CLI, or run the web server as a separate process
-(don't also pass `--schedule` to that server, or both will run the jobs).
+Use this if you only use the CLI, or run the web server as a separate process.
+Syncs and notification passes take a lease in the database (`logr/locks.py`),
+so even if two processes run the scheduler, each job runs once at a time.
+
+## Backups, health and old data
+
+- `logr backup [FILE]` makes a consistent copy while Logr runs (`VACUUM INTO`,
+  then an integrity check). Run it from cron and keep the copies off the
+  machine. To restore: stop Logr, copy the file over the database, start Logr.
+- `GET /api/health` is for uptime monitors and load balancers: 200 with
+  `"status": "ok"` or `"degraded"` (and why), 503 if the database can't be read.
+- Old data is pruned after every scheduled sync (`logr prune --dry-run` shows
+  what would go).
+- Upgrades migrate the database on first open. Take a backup first; an older
+  Logr refuses a database a newer one has migrated.
 
 ## systemd
 

@@ -10,21 +10,24 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ipaddress
 import json
 import logging
 import os
 import signal
+import sqlite3
 import sys
 import threading
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from functools import cached_property
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logr import ics, notify
+from logr import ics, locks, migrations, notify, retention, userdata
 from logr.dedupe import Listing, group
 from logr.models import Hackathon, Mode, Source, utcnow
-from logr.scheduler import Scheduler, resolve_admins
+from logr.scheduler import Scheduler, luma_scope, resolve_admins
 from logr.searches import LOCAL_USER, PREF_KEYS, SECRET_PREF_KEYS, Filter, Preferences, SavedSearches
 from logr.sources import CONNECTORS
 from logr.sources.luma import resolve_place
@@ -99,7 +102,9 @@ def select(
 
 
 def _src_label(lst: Listing) -> str:
-    return "+".join(s.value for s in lst.sources) if len(lst.sources) <= 2 else f"{lst.sources[0]}+{len(lst.sources) - 1}"
+    if len(lst.sources) <= 2:
+        return "+".join(s.value for s in lst.sources)
+    return f"{lst.sources[0]}+{len(lst.sources) - 1}"
 
 
 # --- context ----------------------------------------------------------------
@@ -178,7 +183,7 @@ def _parse_due(text: str, tz: tzinfo | None) -> datetime:
         if end_of_day:
             dt = dt.replace(hour=23, minute=59)
         local = dt.replace(tzinfo=tz) if tz is not None else dt.astimezone()
-        return local.astimezone(timezone.utc)
+        return local.astimezone(UTC)
     raise CliError(f"bad --due {text!r}; use YYYY-MM-DD or 'YYYY-MM-DD HH:MM'", 2)
 
 
@@ -192,21 +197,24 @@ def _norm_name(name: str) -> str:
 def cmd_sync(args: argparse.Namespace, ctx: Ctx) -> int:
     sources = [Source(s) for s in args.source] if args.source else None
     places = list(args.luma_near or [])
-    if not places:
-        raw = os.environ.get("LOGR_LUMA_NEAR") or ctx.prefs.get("luma_near") or ""
-        places = [p for p in raw.split(";") if p.strip()]
     try:
         for p in places:
             resolve_place(p)
     except ValueError as exc:
         raise CliError(str(exc), 2) from None
+    if not places:  # the same scope as every other sync (see scheduler.luma_scope)
+        places = luma_scope(ctx.store.db)
     opts = SyncOptions(
         enrich=not args.no_enrich,
         enrich_ttl=timedelta(hours=args.enrich_ttl),
         enrich_limit=args.enrich_limit,
         connector_opts={Source.LUMA: {"places": places}},
     )
-    reports = sync(ctx.store, sources, options=opts)
+    with locks.held(ctx.store.db, locks.SYNC, "cli", locks.SYNC_TTL) as lease:
+        if lease is None:
+            current = locks.holder(ctx.store.db, locks.SYNC)
+            raise CliError(locks.busy_message(current) if current else "a sync is already running", 1)
+        reports = sync(ctx.store, sources, options=opts)
     failed = 0
     for r in reports:
         if r.error:
@@ -214,6 +222,7 @@ def cmd_sync(args: argparse.Namespace, ctx: Ctx) -> int:
             print(f"  ✗ {r.source:<11} {r.error}")
             continue
         res = r.result
+        assert res is not None  # set whenever there's no error
         extra = ""
         if r.enriched or r.enrich_errors:
             extra += f" · {r.enriched} detail pages" + (f" ({r.enrich_errors} failed)" if r.enrich_errors else "")
@@ -389,7 +398,8 @@ def cmd_show(args: argparse.Namespace, ctx: Ctx) -> int:
             print(f"  {label:<20} {val}")
     nd = h.next_deadline()
     if nd:
-        print(f"  {'Next deadline':<20} {nd.label}, {_fmt_dt(nd.at, tz, nd.approximate)} (in {_fmt_delta(nd.at, utcnow())})")
+        when = _fmt_dt(nd.at, tz, nd.approximate)
+        print(f"  {'Next deadline':<20} {nd.label}, {when} (in {_fmt_delta(nd.at, utcnow())})")
     if h.rounds:
         print("  Timeline:")
         for r in h.rounds:
@@ -418,14 +428,19 @@ def cmd_serve(args: argparse.Namespace, ctx: Ctx) -> int:
         from logr.api import run  # needs the [web] extra
     except ImportError as exc:
         raise CliError(f"the web server needs extra packages: pip install -e '.[web]' ({exc.name} missing)") from None
+    auth_mode = (os.environ.get("LOGR_AUTH") or "local").strip().lower()
+    if auth_mode == "local" and not _is_loopback(args.host) and not args.allow_remote:
+        raise CliError(f"refusing to serve local mode on {args.host}: local mode has no sign-in, so anyone who "
+                       "can reach this port can read and change your data. Use LOGR_AUTH=oauth for a shared "
+                       "server, or pass --allow-remote if the network is yours alone.", 2)
     static = args.static or (DEFAULT_WEB_DIR if DEFAULT_WEB_DIR.is_dir() else None)
     if static is None:
         print("note: no built dashboard found (web/out); serving the API only. "
               "Build it with: cd web && npm install && npm run build", file=sys.stderr)
     ctx.store.close()  # the server opens its own connection per request
+    _setup_logging()
     sched = _make_scheduler(args) if args.schedule else None
     if sched is not None:
-        _setup_logging()
         sched.start()
     try:
         run(args.db, host=args.host, port=args.port, static_dir=static)
@@ -438,13 +453,25 @@ def cmd_serve(args: argparse.Namespace, ctx: Ctx) -> int:
 # --- scheduler, notifications, calendar ---------------------------------------
 
 
+def _is_loopback(host: str) -> bool:
+    if host.strip().lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
 def _setup_logging() -> None:
+    """Log ``logr.*`` to stderr at ``$LOGR_LOG_LEVEL`` (default INFO), for the
+    long-running commands (serve, daemon)."""
     root = logging.getLogger("logr")
     if not root.handlers:
         h = logging.StreamHandler(sys.stderr)
         h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         root.addHandler(h)
-        root.setLevel(logging.INFO)
+        level = (os.environ.get("LOGR_LOG_LEVEL") or "INFO").strip().upper()
+        root.setLevel(level if level in logging.getLevelNamesMapping() else logging.INFO)
 
 
 def _notifier_config() -> notify.NotifierConfig:
@@ -471,7 +498,7 @@ def _make_scheduler(args: argparse.Namespace) -> Scheduler:
 def _wait_for_shutdown() -> None:
     """Block until SIGINT/SIGTERM (or Ctrl-C)."""
     done = threading.Event()
-    old: dict[int, object] = {}
+    old: dict[signal.Signals, Any] = {}
     if threading.current_thread() is threading.main_thread():
         for sig in (signal.SIGINT, signal.SIGTERM):
             old[sig] = signal.signal(sig, lambda *_: done.set())
@@ -525,6 +552,8 @@ def cmd_notify(args: argparse.Namespace, ctx: Ctx) -> int:
         print(f"Dry run: {len(rep.would_send)} message(s) would be sent to {rep.users} user(s).")
         for user, channel, msg in rep.would_send:
             print(f"  {user:<20} {channel:<9} {msg.subject}")
+    elif rep.busy:
+        print("Another notification pass is running; it will send anything due.")
     else:
         print(f"Notification pass: {rep.users} user(s), {rep.sent} sent, {len(rep.failed)} failed.")
     for f in rep.failed:
@@ -546,6 +575,111 @@ def cmd_ics(args: argparse.Namespace, ctx: Ctx) -> int:
     else:
         sys.stdout.write(text)
         sys.stdout.flush()
+    return 0
+
+
+def cmd_backup(args: argparse.Namespace, ctx: Ctx) -> int:
+    dest = args.dest or userdata.default_backup_path(Path(args.db))
+    try:
+        path = userdata.backup(ctx.store.db, dest)
+    except FileExistsError:
+        raise CliError(f"{dest} already exists; choose another file", 2) from None
+    except (OSError, sqlite3.Error) as exc:
+        raise CliError(f"backup failed: {exc}") from None
+    size = path.stat().st_size
+    print(f"Backed up to {path} ({size / 1024:.0f} KB, schema v{migrations.version(ctx.store.db)}, integrity ok).")
+    print(f"To restore: stop Logr, then copy it over {args.db}.")
+    return 0
+
+
+def cmd_export(args: argparse.Namespace, ctx: Ctx) -> int:
+    data = userdata.export_user(ctx.store.db, args.user)
+    text = json.dumps(data, ensure_ascii=False, indent=1) + "\n"
+    counts = ", ".join(f"{len(rows)} {t}" for t, rows in data["tables"].items() if rows) or "no data"
+    if args.output:
+        try:
+            args.output.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            raise CliError(f"can't write {args.output}: {exc.strerror or exc}") from None
+        print(f"Exported {args.user} ({counts}) to {args.output}")
+    else:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    return 0
+
+
+def cmd_import(args: argparse.Namespace, ctx: Ctx) -> int:
+    try:
+        data = json.loads(args.file.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise CliError(f"can't read {args.file}: {exc.strerror or exc}", 2) from None
+    except ValueError as exc:
+        raise CliError(f"{args.file} isn't JSON: {exc}", 2) from None
+    try:
+        counts = userdata.import_user(ctx.store.db, data, args.user, replace=args.replace)
+    except userdata.BadExport as exc:
+        raise CliError(str(exc), 2) from None
+    summary = ", ".join(f"{n} {t}" for t, n in counts.items() if n) or "nothing"
+    print(f"Imported into {args.user}: {summary}.")
+    return 0
+
+
+def check_sources(sources: list[Source], http: Any = None) -> list[dict[str, Any]]:
+    """One page from each source, parsed, nothing stored: does each still work
+    and still yield the fields Logr needs? (Run weekly by CI against the live
+    sites; see .github/workflows/live-sources.yml.)"""
+    from logr.http import Http
+    from logr.sync import coverage
+
+    own = http is None
+    http = http or Http()
+    out = []
+    try:
+        for src in sources:
+            row: dict[str, Any] = {"source": src.value, "listings": 0, "coverage": None, "error": None}
+            try:
+                items = list(CONNECTORS[src](http, max_pages=1).fetch())
+                row["listings"], row["coverage"] = len(items), coverage(items)
+                if not items:
+                    row["error"] = "no listings parsed (endpoint or page layout changed?)"
+            except Exception as exc:  # noqa: BLE001 — report every source
+                row["error"] = f"{type(exc).__name__}: {exc}"[:300]
+            out.append(row)
+    finally:
+        if own:
+            http.close()
+    return out
+
+
+def cmd_check_sources(args: argparse.Namespace, ctx: Ctx) -> int:
+    sources = [Source(s) for s in args.source] if args.source else list(CONNECTORS)
+    rows = check_sources(sources)
+
+    def pct(row: dict[str, Any], f: str) -> str:
+        return f"{row['coverage'][f]:.0%}" if row["coverage"] else "—"
+
+    if args.format == "markdown":
+        print("| Source | Listings | Deadline | Location | Prize | Result |\n|---|---:|---:|---:|---:|---|")
+        for r in rows:
+            result = f"❌ {r['error']}" if r["error"] else "✅"
+            print(f"| {r['source']} | {r['listings']} | {pct(r, 'deadline')} | {pct(r, 'location')} "
+                  f"| {pct(r, 'prize')} | {result.replace('|', '/')} |")
+    else:
+        for r in rows:
+            mark = "✗" if r["error"] else "✓"
+            detail = r["error"] or (f"deadline {pct(r, 'deadline')}, location {pct(r, 'location')}, "
+                                    f"prize {pct(r, 'prize')}")
+            print(f"  {mark} {r['source']:<11} {r['listings']:>4} listings · {detail}")
+    return 1 if any(r["error"] for r in rows) else 0
+
+
+def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
+    p = retention.prune(ctx.store.db, utcnow(), dry_run=args.dry_run)
+    verb = "Would remove" if args.dry_run else "Removed"
+    print(f"{verb} {p.notify_sent} sent-notification records (> {retention.SENT_DAYS} days), "
+          f"{p.enrichments} cached detail pages (delisted > {retention.ENRICH_DAYS} days), "
+          f"{p.listings} listings delisted > {retention.LISTING_DAYS} days and untracked "
+          f"(+{p.date_changes} date changes).")
     return 0
 
 
@@ -644,11 +778,14 @@ def cmd_mine(args: argparse.Namespace, ctx: Ctx) -> int:
     for t in items:
         h = ctx.store.get(t.uid)
         rows.append((t, h, next_action(ctx.best(t.uid) if h else None, t, now)))
-    far = datetime.max.replace(tzinfo=timezone.utc)
+    far = datetime.max.replace(tzinfo=UTC)
     rows.sort(key=lambda r: (r[2] is None, r[2].at if r[2] else far))
     print(f"{'STATUS':<12} {'NEXT ACTION':<28} {'WHEN':<22} {'IN':>8}  TITLE")
     for t, h, na in rows:
-        label, when, left = (na.label, _fmt_dt(na.at, tz, na.approximate), _fmt_delta(na.at, now)) if na else ("—", "—", "")
+        if na:
+            label, when, left = na.label, _fmt_dt(na.at, tz, na.approximate), _fmt_delta(na.at, now)
+        else:
+            label, when, left = "—", "—", ""
         print(f"{t.status:<12} {_clip(label, 28):<28} {when:<22} {left:>8}  {_clip(h.title if h else t.uid, 60)}")
     extra = f" ({hidden} finished hidden; --all to show)" if hidden else ""
     print(f"\n{len(rows)} tracked{extra}. Times in {ctx.tz_label}.")
@@ -888,6 +1025,8 @@ def build_parser() -> argparse.ArgumentParser:
     sv = sub.add_parser("serve", help="run the web dashboard and JSON API")
     sv.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     sv.add_argument("--port", type=int, default=8000)
+    sv.add_argument("--allow-remote", action="store_true",
+                    help="allow a non-loopback --host in local auth mode (no sign-in: only on a network you trust)")
     sv.add_argument("--static", type=Path, metavar="DIR",
                     help="built dashboard to serve at / (default web/out if present)")
     sv.add_argument("--schedule", action="store_true",
@@ -907,6 +1046,31 @@ def build_parser() -> argparse.ArgumentParser:
     ic = sub.add_parser("ics", help="your tracked deadlines as an iCalendar (.ics) file")
     ic.add_argument("--output", "-o", type=Path, metavar="FILE", help="write to FILE instead of stdout")
     ic.set_defaults(fn=cmd_ics)
+
+    bk = sub.add_parser("backup", help="copy the whole database to a file (safe while Logr is running)")
+    bk.add_argument("dest", nargs="?", type=Path, metavar="FILE",
+                    help="where to write it (default: backups/<db name>-<UTC time>.db next to the database)")
+    bk.set_defaults(fn=cmd_backup)
+
+    ex = sub.add_parser("export", help="one user's tracking, searches and preferences as JSON")
+    ex.add_argument("--output", "-o", type=Path, metavar="FILE", help="write to FILE instead of stdout")
+    ex.add_argument("--user", default=LOCAL_USER, metavar="ID", help="user id (default: local; e.g. github:123)")
+    ex.set_defaults(fn=cmd_export)
+
+    im = sub.add_parser("import", help="load a `logr export` file into a user")
+    im.add_argument("file", type=Path, metavar="FILE")
+    im.add_argument("--user", default=LOCAL_USER, metavar="ID", help="user id (default: local)")
+    im.add_argument("--replace", action="store_true", help="delete the user's existing data first")
+    im.set_defaults(fn=cmd_import)
+
+    cs = sub.add_parser("check-sources", help="fetch one page from each source and check it still parses")
+    cs.add_argument("--source", "-s", action="append", choices=src_choices)
+    cs.add_argument("--format", choices=["text", "markdown"], default="text")
+    cs.set_defaults(fn=cmd_check_sources)
+
+    pn = sub.add_parser("prune", help="delete old data (also runs after every scheduled sync)")
+    pn.add_argument("--dry-run", action="store_true", help="only say what would be removed")
+    pn.set_defaults(fn=cmd_prune)
 
     fu = sub.add_parser("feed-url", help="calendar subscription URL (Google/Apple/Outlook)")
     fu.add_argument("--rotate", action="store_true", help="replace the secret token; the old URL stops working")

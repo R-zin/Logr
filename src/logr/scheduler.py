@@ -25,9 +25,10 @@ import sqlite3
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from logr import migrations
 from logr.models import Source, utcnow
 
 log = logging.getLogger("logr.scheduler")
@@ -39,24 +40,26 @@ MAX_WAIT_SECONDS = 60.0  # the loop re-checks at least this often (clock jumps, 
 
 JobFn = Callable[[datetime], object]
 
-STATE_SCHEMA = "CREATE TABLE IF NOT EXISTS scheduler_state (job TEXT PRIMARY KEY, last_run_at TEXT NOT NULL)"
 
 
 # --- default jobs -------------------------------------------------------------
 
 
 def resolve_admins(env: Mapping[str, str] | None = None) -> list[str]:
-    """Users who receive health alerts: ``["local"]`` in local auth mode, else
-    ``LOGR_ADMINS``. Uses ``auth.AuthConfig.from_env`` when the web extra is
-    installed; falls back to reading the same variables directly."""
+    """The admins (who get health alerts and whose ``luma_near`` sets the sync
+    scope): ``["local"]`` in local auth mode, else ``LOGR_ADMINS``. Uses
+    ``auth.AuthConfig.from_env`` when the web extra is installed and the config
+    is complete; otherwise reads the same two variables directly, since the
+    admin list doesn't need the web server's secrets (``logr sync`` from cron)."""
     env = os.environ if env is None else env
     try:
         from logr.auth import AuthConfig  # needs fastapi ([web] extra)
-    except ImportError:
+
+        cfg = AuthConfig.from_env(env)
+    except (ImportError, ValueError):
         mode = (env.get("LOGR_AUTH") or "local").strip().lower()
         admins = sorted({a.strip() for a in (env.get("LOGR_ADMINS") or "").split(",") if a.strip()})
         return ["local"] if mode == "local" else admins
-    cfg = AuthConfig.from_env(env)
     return ["local"] if cfg.mode == "local" else sorted(cfg.admins)
 
 
@@ -80,16 +83,42 @@ def luma_places(prefs_value: str | None, env: Mapping[str, str] | None = None) -
     return out
 
 
+def luma_scope(db: sqlite3.Connection, env: Mapping[str, str] | None = None,
+               admins: list[str] | None = None) -> list[str]:
+    """The instance's Luma places, the same for every sync (``logr sync``, the
+    scheduler, "Sync now"), so one never delists what another fetched:
+    ``$LOGR_LUMA_NEAR``, else the admins' ``luma_near`` prefs merged in order
+    (in local mode that's the one local user). Invalid places are dropped."""
+    from logr.searches import Preferences
+
+    env = os.environ if env is None else env
+    if (env.get("LOGR_LUMA_NEAR") or "").strip():
+        return luma_places(None, env)
+    admins = resolve_admins(env) if admins is None else admins
+    raw = ";".join(Preferences(db, a).get("luma_near") or "" for a in admins)
+    return list(dict.fromkeys(luma_places(raw, {})))
+
+
 def default_sync_fn(db_path: str | Path) -> JobFn:
     def run_sync(now: datetime) -> None:
-        from logr.searches import Preferences
+        from logr import locks, retention
         from logr.store import Store
         from logr.sync import SyncOptions, sync
 
         store = Store(db_path)
         try:
-            places = luma_places(Preferences(store.db).get("luma_near"))
-            reports = sync(store, None, options=SyncOptions(connector_opts={Source.LUMA: {"places": places}}))
+            with locks.held(store.db, locks.SYNC, "scheduler", locks.SYNC_TTL) as lease:
+                if lease is None:  # "Sync now" or `logr sync` got there first: that's this run
+                    log.info("sync skipped: another sync is running")
+                    return
+                places = luma_scope(store.db)
+                reports = sync(store, None, options=SyncOptions(connector_opts={Source.LUMA: {"places": places}}))
+                try:
+                    pruned = retention.prune(store.db, now)
+                    if pruned.total:
+                        log.info("pruned %s", pruned)
+                except Exception:  # noqa: BLE001 — pruning must never fail the sync job
+                    log.exception("pruning old data failed")
         finally:
             store.close()
         for r in reports:
@@ -117,6 +146,9 @@ def default_notify_fn(db_path: str | Path) -> JobFn:
             rep = notify.run_pass(store, now, config, admins=admins)
         finally:
             store.close()
+        if rep.busy:
+            log.info("notify skipped: another pass is running")
+            return
         log.info("notify: %d user(s), %d sent, %d failed", rep.users, rep.sent, len(rep.failed))
         for f in rep.failed:
             log.warning("notify delivery failed: %s", f)
@@ -138,7 +170,7 @@ class SchedulerState:
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.db_path, timeout=30)
-        db.execute(STATE_SCHEMA)
+        migrations.migrate(db)
         return db
 
     def last_run(self, job: str) -> datetime | None:
@@ -150,14 +182,14 @@ class SchedulerState:
         if not row:
             return None
         dt = datetime.fromisoformat(row[0])
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
     def set_last_run(self, job: str, at: datetime) -> None:
         db = self._connect()
         try:
             with db:
                 db.execute("INSERT OR REPLACE INTO scheduler_state (job, last_run_at) VALUES (?, ?)",
-                           (job, at.astimezone(timezone.utc).isoformat()))
+                           (job, at.astimezone(UTC).isoformat()))
         finally:
             db.close()
 

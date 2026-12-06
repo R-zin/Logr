@@ -98,7 +98,7 @@ export function CalendarFeed({ className }: { className?: string }) {
         {!feed ? (
           <div className="flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
             <p className="max-w-xl text-sm text-muted">
-              Your calendar link is private, like a password: anyone who has it can see your tracked hackathons. It's created the first time
+              Your calendar link is private, like a password: anyone who has it can see your tracked hackathons. It&apos;s created the first time
               you show it.
             </p>
             <button type="button" className="btn-primary shrink-0 self-start sm:self-auto" onClick={show} disabled={busy === "load"}>
