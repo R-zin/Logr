@@ -77,10 +77,13 @@ def start_session(db: sqlite3.Connection, user_id: str, user_agent: str | None =
     return token
 
 
-def session_user(db: sqlite3.Connection, token: str) -> tuple[int, sqlite3.Row] | None:
+def session_user(db: sqlite3.Connection, token: str, *, migrate: bool = True) -> tuple[int, sqlite3.Row] | None:
     """(session id, user row) for a live session token, else None. An expired
-    session, or one whose user is disabled, is deleted on the way."""
-    migrations.migrate(db)
+    session, or one whose user is disabled, is deleted on the way.
+    ``migrate=False``: the caller knows the schema is current (the web server
+    migrated it when it started), which saves a statement on every request."""
+    if migrate:
+        migrations.migrate(db)
     cur = db.cursor()
     cur.row_factory = sqlite3.Row
     row = cur.execute(

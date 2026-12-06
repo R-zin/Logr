@@ -180,17 +180,21 @@ class View:
         return self.store.is_enabled(h.source) or self.tracked_of([h]) is not None
 
     @cached_property
+    def _hand_added(self) -> tuple[list[tuple[Hackathon, str]], list[Hackathon]]:
+        """The listings added by hand this user may see: their own (with when)
+        and those a workspace of theirs shares (Phase 9.2), in one query, when needed."""
+        return self.store.hand_added(self.user.id) if self.user is not None else ([], [])
+
+    @cached_property
     def shared_listings(self) -> dict[str, Hackathon]:
         """Listings someone else added by hand that a workspace of this user
-        tracks, by uid (Phase 9.2; one query, only when asked)."""
-        return {h.uid: h for h in self.store.shared_listings(self.user.id)} if self.user is not None else {}
+        tracks, by uid (Phase 9.2)."""
+        return {h.uid: h for h in self._hand_added[1]}
 
     @cached_property
     def _own_rows(self) -> list[tuple[Hackathon, str]]:
-        """The listings this user added by hand, with when (one query, when needed)."""
-        if self.user is None:
-            return []
-        return self.store.owned_with_first_seen(owner_key(self.user.id), include_delisted=True)
+        """The listings this user added by hand, with when."""
+        return self._hand_added[0]
 
     @cached_property
     def own_listings(self) -> dict[str, Hackathon]:

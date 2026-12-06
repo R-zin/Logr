@@ -31,7 +31,8 @@ Reminder rules
   Only the **smallest** due offset produces a message; larger due offsets for
   the same deadline are marked sent without sending (no 3-message burst when a
   hackathon is tracked 2 hours before its deadline).
-- Dedupe key: ``f"rem:{uid}:{d.label}:{d.at.isoformat()}:{int(o.total_seconds())}"``.
+- Dedupe key: ``f"rem:{uid}:{d.label}:{d.at.isoformat()}:{int(o.total_seconds())}"``
+  (a to-do's label there is ``todo#<id>``, so editing its text doesn't send it again).
   If the deadline moves, ``d.at`` changes, so the reminder schedule restarts.
   Except: an offset already sent (or suppressed) for the same uid and label at a
   time up to ``REFINE_WINDOW`` *earlier* isn't sent again. That's the most a
@@ -483,7 +484,15 @@ def quiet_until(prefs: Mapping[str, str], now: datetime) -> datetime | None:
         inside, day = True, day + timedelta(days=1)
     else:
         inside = t < end
-    return datetime.combine(day, end, tzinfo=tz).astimezone(UTC) if inside else None
+    if not inside:
+        return None
+    # Phase 9 review: the night the clocks go back, the end's wall time comes twice; in the
+    # repeated hour the first one may be past already, so it's the next one still ahead. The
+    # night they go forward it may not exist: the later reading, so they never end early.
+    first, second = (datetime.combine(day, end, tzinfo=tz).replace(fold=f).astimezone(UTC) for f in (0, 1))
+    if first > second:  # skipped by the clocks
+        return first
+    return next((at for at in (first, second) if at > now), None)
 
 
 def _held(msg: Message, quiet_end: datetime) -> bool:
@@ -1218,20 +1227,43 @@ def _reminder(h: Hackathon | None, uid: str, d: Deadline, now: datetime, tz) -> 
                    text="\n".join(lines), url=h.url if h else None, uid=uid, deadline=d.at)
 
 
-def _rem_key(uid: str, d: Deadline, offset_seconds: int) -> str:
-    return f"rem:{uid}:{d.label}:{d.at.isoformat()}:{offset_seconds}"
+def _rem_key(uid: str, d: Deadline, offset_seconds: int, label: str | None = None) -> str:
+    return f"rem:{uid}:{label or d.label}:{d.at.isoformat()}:{offset_seconds}"
 
 
-def _stages_done_before(outbox: Outbox, user_id: str, uid: str, d: Deadline) -> set[int]:
+def _todo_ids(t: Tracked) -> dict[tuple[str, datetime], list[int]]:
+    """(deadline label, due) -> ids of the to-dos ``upcoming`` turns into that deadline."""
+    out: dict[tuple[str, datetime], list[int]] = {}
+    for i in t.checklist:
+        if not i.done and i.due_at is not None:
+            out.setdefault((f"todo: {i.text}", i.due_at), []).append(i.id)
+    return out
+
+
+def _key_label(d: Deadline, todo_ids: dict[tuple[str, datetime], list[int]]) -> str:
+    """The label in a reminder's key: a to-do's id (Phase 9 review: its text
+    can be edited, and fixing a typo mustn't send its reminders again); a
+    listing deadline's label."""
+    ids = todo_ids.get((d.label, d.at))
+    return f"todo#{ids.pop(0)}" if ids else d.label
+
+
+def _stages_done_before(outbox: Outbox, user_id: str, uid: str, d: Deadline, label: str | None = None) -> set[int]:
     """Offsets (seconds) already sent or suppressed, on any channel, for this
-    deadline when it was up to ``REFINE_WINDOW`` earlier (see the module doc)."""
-    prefix = f"rem:{uid}:{d.label}:"
+    deadline when it was up to ``REFINE_WINDOW`` earlier (see the module doc).
+    For a to-do keyed by id, also what was sent under its text before
+    reminders were keyed that way (``_key_label``), at this due time too."""
     out: set[int] = set()
-    for key in outbox.keys_with_prefix(user_id, prefix):
-        at_s, _, off = key[len(prefix):].rpartition(":")
-        at = _parse_dt_opt(at_s)
-        if at is not None and d.at - REFINE_WINDOW <= at < d.at and off.isdigit():
-            out.add(int(off))
+    keys = [(f"rem:{uid}:{label or d.label}:", False)]
+    if label is not None and label != d.label:
+        keys.append((f"rem:{uid}:{d.label}:", True))
+    for prefix, same_time_too in keys:
+        for key in outbox.keys_with_prefix(user_id, prefix):
+            at_s, _, off = key[len(prefix):].rpartition(":")
+            at = _parse_dt_opt(at_s)
+            if at is not None and d.at - REFINE_WINDOW <= at and (at < d.at or (same_time_too and at == d.at)) \
+                    and off.isdigit():
+                out.add(int(off))
     return out
 
 
@@ -1301,29 +1333,35 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     # Phase 9.3: what the user muted on one board stays quiet from that board only.
     # Phase 9.2: a to-do assigned to someone else on a workspace board isn't theirs.
     muted = mutes_of(store.db, user_id)
-    tracked = [_for_member(t, user_id)
+    tracked = [(scope.key, _for_member(t, user_id))
                for scope in scopes_of(store.db, user_id) for t in Tracker(store.db, scope, migrate=False).all()
                if (scope.key, t.uid) not in muted]
-    for t in tracked:
+    joined = _joined_at(store.db, user_id) if any(key.startswith("w:") for key, _ in tracked) else {}
+    for board, t in tracked:
         h = best.get(t.uid) or store.get_for(t.uid, user_id)
+        todo_ids = _todo_ids(t)
         for d in upcoming(h, t, now):
+            label = _key_label(d, todo_ids)
             due = [o for o in offsets if d.at - o <= now < d.at]
             if due:
-                done = _stages_done_before(outbox, user_id, t.uid, d)
+                done = _stages_done_before(outbox, user_id, t.uid, d, label)
                 due = [o for o in due if int(o.total_seconds()) not in done]
             if not due:
                 continue
             smallest = min(due)
             msg = _reminder(h, t.uid, d, now, tz)
-            msg.key = _rem_key(t.uid, d, int(smallest.total_seconds()))
+            msg.key = _rem_key(t.uid, d, int(smallest.total_seconds()), label)
             items.append((d.at, 0, msg.key, msg))
-            suppressed.extend(_rem_key(t.uid, d, int(o.total_seconds())) for o in due if o != smallest)
+            suppressed.extend(_rem_key(t.uid, d, int(o.total_seconds()), label) for o in due if o != smallest)
         if not moved or t.status in TERMINAL:
             continue
         if h is None and store.get(t.uid) is not None:
             continue  # someone else's listing added by hand: not even that it moved (Phase 8.4)
-        # changes since the previous pass, but never from before the user tracked it
+        # changes since the previous pass, but never from before the user tracked it, or before
+        # they joined the workspace whose board it is on (Phase 9 review: old news to a new member)
         after = max(since, t.added_at) if since is not None else t.added_at
+        if board in joined:
+            after = max(after, joined[board])
         own = store.get_for(t.uid, user_id) or h
         # Your record's history, plus that of the merged group's best record: its
         # dates are the ones you're shown and reminded of. Twins often report the
@@ -1350,6 +1388,12 @@ def _collect_user(store: Store, user_id: str, now: datetime, since: datetime | N
     for *_, m in items:
         messages.setdefault(m.key, m)  # the same key from two boards is one message
     return list(messages.values()), list(dict.fromkeys(suppressed))
+
+
+def _joined_at(db: sqlite3.Connection, user_id: str) -> dict[str, datetime]:
+    """scope key -> when the user joined that workspace."""
+    return {Scope.workspace(int(w)).key: _parse_dt(at) for w, at in db.execute(
+        "SELECT workspace_id, joined_at FROM workspace_members WHERE user_id = ?", (user_id,))}
 
 
 def _on_boards(store: Store, user_id: str) -> set[str]:
@@ -1721,7 +1765,7 @@ def _outcome_items(store: Store, user_id: str, now: datetime, best: dict[str, Ha
             if t.payout_status == "pending" and t.results_at is not None and now - t.results_at >= PAYOUT_AFTER:
                 msg = _payout_message(h, t, now, tz)
                 out.append((now, 2, msg.key, msg))
-            if t.results_at is None and _results_flip(store, t, h, now) is not None:
+            if t.results_at is None and _results_flip(store, t, _group_uids(best, t.uid), now) is not None:
                 msg = _results_message(h, t)
                 out.append((now, 2, msg.key, msg))
     return out
@@ -1741,11 +1785,28 @@ def _payout_message(h: Hackathon | None, t: Tracked, now: datetime, tz) -> Messa
                    text="\n".join(lines), url=h.url if h else None, uid=t.uid)
 
 
-def _results_flip(store: Store, t: Tracked, h: Hackathon | None, now: datetime) -> datetime | None:
+_GROUPS: tuple[Mapping[str, Hackathon], dict[str, list[str]]] | None = None  # the last best map's groups
+
+
+def _group_uids(best: Mapping[str, Hackathon], uid: str) -> list[str]:
+    """Every uid in ``uid``'s merged group (``best`` maps each to the group's
+    primary), worked out once per best map: a pass asks for many."""
+    global _GROUPS
+    cached = _GROUPS
+    if cached is None or cached[0] is not best:
+        groups: dict[str, list[str]] = {}
+        for u, p in best.items():
+            groups.setdefault(p.uid, []).append(u)
+        cached = _GROUPS = (best, groups)
+    h = best.get(uid)
+    return [uid] if h is None else sorted({uid, h.uid, *cached[1].get(h.uid, ())})
+
+
+def _results_flip(store: Store, t: Tracked, uids: list[str], now: datetime) -> datetime | None:
     """When the winners were announced, if that's news for this tracked row
-    (see ``_outcome_items``); else None. Reads the row's own listing and the
-    merged group's best record, as moved alerts do."""
-    uids = [t.uid] if h is None or h.uid == t.uid else [t.uid, h.uid]
+    (see ``_outcome_items``); else None. Reads every listing of the merged
+    group (``uids``): only Devpost says it, and the merged listing shows it
+    whichever copy is tracked (Phase 9 review)."""
     rows = store.db.execute(
         f"SELECT new_value, changed_at FROM date_changes WHERE uid IN ({','.join('?' * len(uids))})"
         " AND field = 'winners_announced' ORDER BY id", uids).fetchall()

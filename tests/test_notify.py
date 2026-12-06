@@ -411,9 +411,10 @@ def test_terminal_status_gets_no_moved_alerts(store, monkeypatch):
 def test_todos_remind(store):
     tr = user(store, "devpost:gone")  # listing not in the store: todos still count
     due = NOW + timedelta(minutes=90)
-    tr.add_todo("devpost:gone", "record demo video", due_at=due)
+    item = tr.add_todo("devpost:gone", "record demo video", due_at=due)
     [m] = collect(store, "local", NOW, since=None)
-    assert m.key == rem_key("devpost:gone", "todo: record demo video", due, timedelta(hours=3))
+    # keyed by the to-do's id, not its text (Phase 9 review: editing the text mustn't send it again)
+    assert m.key == rem_key("devpost:gone", f"todo#{item.id}", due, timedelta(hours=3))
     # 90 minutes left: never round a countdown up ("2 hours" overstated it)
     assert m.subject == "⏰ devpost:gone — to-do due in 1 hour 30 minutes: record demo video"
     assert m.url is None

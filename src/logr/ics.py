@@ -183,38 +183,39 @@ def tracked_events(store: Store, user_id: str, now: datetime,
       instant "event starts" milestone from ``upcoming`` is left out (same moment).
     Deadlines get alarms at the user's reminder times (pref ``remind_offsets``,
     Phase 9.3), or 1 day and 3 hours before when they haven't set any; a
-    hackathon they muted (``notify.set_muted``) gets none. Descriptions include
-    status and source URL. Terminal statuses contribute nothing.
+    hackathon they muted (``notify.set_muted``) gets none from that board.
+    Descriptions include status and source URL. Terminal statuses contribute
+    nothing.
+
+    Every board the user sees contributes (their own first, then each
+    workspace), as reminders do: a to-do on a workspace's board only if it is
+    for them (``notify._for_member``: theirs or unassigned), and a row that is
+    finished on one board leaves the others' events alone. The same event from
+    two boards (same id) is shown once, with alarms if either board gives them.
 
     ``best`` (uid -> best record) saves merging the catalog again when the
     caller has it already (the web server's listings cache)."""
     since = now - LOOKBACK
-    # Their own board, then each workspace they're in (Phase 9); a hackathon on
-    # two of them is shown once, as their own board has it.
+    # Their own board, then each workspace they're in (Phase 9).
     migrations.migrate(store.db)
-    mine: dict[str, Tracked] = {}
-    board: dict[str, str] = {}  # uid -> the scope its events come from
     scopes = scopes_of(store.db, user_id)
     if len(scopes) > 1 and not feed_includes_workspaces(store.db, user_id):  # Phase 9.2: they turned it off
         scopes = scopes[:1]
-    for scope in scopes:
-        for t in Tracker(store.db, scope, migrate=False).all():
-            if t.uid not in mine:
-                mine[t.uid], board[t.uid] = t, scope.key
-    tracked = [t for t in mine.values() if t.status not in TERMINAL]
+    from logr.notify import _for_member, mutes_of  # notify imports much more; only the feed needs these
+
+    tracked = [(scope.key, _for_member(t, user_id)) for scope in scopes
+               for t in Tracker(store.db, scope, migrate=False).all() if t.status not in TERMINAL]
     if not tracked:
         return []
     if best is None:
         best = best_records(store.all(include_delisted=True))
-    from logr.notify import mutes_of  # notify imports much more; only the feed needs this
-
     alarms = _alarms(Preferences(store.db, user_id, migrate=False).get("remind_offsets"))
     muted = mutes_of(store.db, user_id)
     events: list[IcsEvent] = []
-    used: set[str] = set()
-    for t in tracked:
+    for board, t in tracked:
+        used: set[str] = set()  # per board: the same deadline from two boards has the same id
         h = best.get(t.uid) or store.get_for(t.uid, user_id)
-        alarm_before = None if (board[t.uid], t.uid) in muted else list(alarms)
+        alarm_before = None if (board, t.uid) in muted else list(alarms)
         title = h.title if h else t.uid
         url = h.url if h else None
         base = _uid_part(t.uid)
@@ -262,8 +263,14 @@ def tracked_events(store: Store, user_id: str, now: datetime,
                     url=url,
                     alarm_before=alarm_before if t.status in ATTENDING else None,
                 ))
-    events.sort(key=lambda e: (e.start, e.uid))
-    return events
+    merged: dict[str, IcsEvent] = {}
+    for e in events:
+        have = merged.get(e.uid)
+        if have is None:
+            merged[e.uid] = e
+        elif have.alarm_before is None and e.alarm_before is not None:
+            merged[e.uid] = dataclasses.replace(have, alarm_before=e.alarm_before)
+    return sorted(merged.values(), key=lambda e: (e.start, e.uid))
 
 
 def _alarms(offsets: str | None) -> list[int]:

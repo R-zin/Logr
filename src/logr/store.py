@@ -394,6 +394,22 @@ class Store:
         return [Hackathon.model_validate_json(r[0]) for r in self.db.execute(
             f"SELECT DISTINCT h.data, h.uid {self._SHARED} ORDER BY h.uid", (user_id, owner_key(user_id)))]
 
+    def hand_added(self, user_id: str) -> tuple[list[tuple[Hackathon, str]], list[Hackathon]]:
+        """(``owned_with_first_seen`` of the user's own, delisted included;
+        ``shared_listings``) in ONE statement: a workspace's board with a
+        listing added by hand needs both, and has a statement budget (PLAN §6)."""
+        key = owner_key(user_id)
+        if not workspaces_enabled():
+            return self.owned_with_first_seen(key, include_delisted=True), []
+        rows = self.db.execute(f"SELECT data, first_seen_at, 1 AS mine, uid FROM hackathons WHERE owner = ?"
+                               f" UNION SELECT h.data, h.first_seen_at, 0, h.uid {self._SHARED}",
+                               (key, user_id, key)).fetchall()
+        own = sorted(((r[3], r[0], r[1]) for r in rows if r[2]), key=lambda x: x[0])  # by uid, then newest first:
+        own.sort(key=lambda x: x[2], reverse=True)  # owned_with_first_seen's order
+        shared = sorted(((r[3], r[0]) for r in rows if not r[2]), key=lambda x: x[0])
+        return ([(Hackathon.model_validate_json(data), seen) for _, data, seen in own],
+                [Hackathon.model_validate_json(data) for _, data in shared])
+
     def get(self, uid: str) -> Hackathon | None:
         """Any listing by uid, private ones included: code that shows it to a
         user calls ``get_for`` (or checks ``owner`` and ``is_enabled`` itself)."""
