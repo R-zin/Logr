@@ -412,9 +412,9 @@ to the provider you choose: name it on the privacy page (the sentence marked
 | `LOGR_LLM_FALLBACK_MODEL` | Optional: a second model tried when the first fails or answers badly. |
 | `LOGR_LLM_JSON_MODE` | How the answer's format is asked for: `auto` (default: tried in order and remembered per model), `json_schema`, `guided_json` (vLLM, NIM), `json_object` or `prompt`. |
 | `LOGR_LLM_EXTRA_BODY` | Optional JSON object merged into every request (e.g. `{"reasoning": {"effort": "low"}}`), over the preset's. It can't set the model, messages, tools or output format. |
-| `LOGR_LLM_PRICE_IN_PER_M` / `LOGR_LLM_PRICE_OUT_PER_M` | US dollars per million input / output tokens, to count the budget. Required except with OpenRouter, which reports the cost (0 for a model you host). |
+| `LOGR_LLM_PRICE_IN_PER_M` / `LOGR_LLM_PRICE_OUT_PER_M` | US dollars per million input / output tokens, to count the budget. Required except with OpenRouter, which reports the cost (0 for a model you host). An answer that reports no usage at all is counted as an estimate (characters / 3 tokens) at these prices, or at 0.005 USD a request when none are set, so the budget always grows. |
 | `LOGR_LLM_BUDGET_USD` | The most spent in a calendar month, over all users (default `10`). When it is reached, extraction pauses until the next month. |
-| `LOGR_LLM_USER_DAILY` | Extractions one user may start in a day (default `10`). |
+| `LOGR_LLM_USER_DAILY` | Extractions one user may start in a day (default `10`). It and the budget are checked in the same database transaction that records the request, so simultaneous requests can't pass together; a request that never finished (the process died) stops counting after 10 minutes and is marked `error` in `llm_usage`. |
 | `LOGR_LLM_MAX_INPUT_TOKENS` | The most text sent per request, in tokens (default `24000`). Longer pages are shortened, keeping the beginning and the parts with dates, and the user is told. |
 | `LOGR_LLM_MAX_OUTPUT_TOKENS` | The longest answer, in tokens (default `2000`; raise it for reasoning models). |
 

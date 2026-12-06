@@ -4,12 +4,15 @@ sends become a *draft*, and a draft becomes a listing only when its user
 confirms it.
 
 ``create`` asks the extractor (``logr.extract``) for a draft and keeps it in
-``ingest_drafts`` with a fingerprint of the input (``input_sha256``), never
-the input itself: what is kept of the text is the quotes the draft shows as
-evidence. Only users with a confirmed email address may (the local user of
-local mode is exempt). A pending draft of the same user with the same
-fingerprint is returned instead of asking again, so pressing the button twice
-costs one extraction. A user keeps at most ``limits.INGEST_DRAFTS_MAX`` drafts
+``ingest_drafts`` with a fingerprint of the input (``input_sha256``: the text
+and where it came from, nothing else), never the input itself: what is kept
+of the text is the quotes the draft shows as evidence. Only users with a
+confirmed email address may (the local user of local mode is exempt). A
+pending draft of the same user with the same fingerprint, read in the same
+timezone (``Draft.read_tz``: the same words mean another instant in another
+zone) and by the same extractor prompt (``Draft.prompt_version``), is returned
+instead of asking again, so pressing the button twice costs one extraction.
+A user keeps at most ``limits.INGEST_DRAFTS_MAX`` drafts
 (the oldest go first); retention deletes them after ``INGEST_DRAFT_DAYS``.
 
 ``save`` is the confirmation: the draft's values with the user's edits on top
@@ -43,8 +46,9 @@ SOURCE_KINDS = ("text", "url", "email", "extension")
 PENDING, SAVED, DISCARDED = "pending", "saved", "discarded"
 STATUSES = (PENDING, SAVED, DISCARDED)
 PURPOSE = "ingest"  # what the extractor records the request as (llm_usage.purpose)
-SHORTENED = ("The text was shortened to fit: Logr kept the beginning and every part that mentions dates. "
-             "Check for anything missing.")  # to_draft's own sentence, so it's never said twice
+SHORTENED = ("The text was shortened to fit: Logr kept the beginning and the parts with dates first. "
+             "Check for anything missing.")  # to_draft's sentence (it may add a count), so it's never said twice
+SHORTENED_START = "The text was shortened to fit"
 _COLS = "id, user_id, created_at, source_kind, source_url, status, saved_uid, draft"
 
 
@@ -126,7 +130,8 @@ def shorten(text: str, limit: int) -> tuple[str, bool]:
 
 
 def _said_shortened(draft: Draft) -> Draft:
-    warnings = draft.warnings if SHORTENED in draft.warnings else [*draft.warnings, SHORTENED]
+    said = any(w.startswith(SHORTENED_START) for w in draft.warnings)
+    warnings = draft.warnings if said else [*draft.warnings, SHORTENED]
     return draft.model_copy(update={"truncated": True, "warnings": warnings})
 
 
@@ -149,12 +154,15 @@ def create(db: sqlite3.Connection, user_id: str, text: str, *, source_kind: str,
     now = now or utcnow()
     text, cut = shorten(text, limits.INGEST_TEXT_CHARS)
     sha = input_sha256(text, source_url)
-    row = db.execute(f"SELECT {_COLS} FROM ingest_drafts WHERE user_id = ? AND input_sha256 = ? AND status = ?"
-                     " ORDER BY id DESC LIMIT 1", (user_id, sha, PENDING)).fetchone()
-    if row is not None:
-        return DraftRecord.from_row(tuple(row)), False
+    prompt = getattr(extractor, "prompt_version", None)
+    for row in db.execute(f"SELECT {_COLS} FROM ingest_drafts WHERE user_id = ? AND input_sha256 = ? AND status = ?"
+                          " ORDER BY id DESC", (user_id, sha, PENDING)).fetchall():
+        rec = DraftRecord.from_row(tuple(row))
+        if rec.draft.read_tz == user_tz and (prompt is None or rec.draft.prompt_version == prompt):
+            return rec, False
     draft = extractor.extract(text, source_url=source_url, user_tz=user_tz, now=now, purpose=PURPOSE,
                               user_id=user_id)
+    draft = draft.model_copy(update={"read_tz": user_tz, "prompt_version": prompt})
     if cut:
         draft = _said_shortened(draft)
     blob = draft.model_dump_json()

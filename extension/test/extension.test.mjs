@@ -71,6 +71,14 @@ test("elsewhere: the selection if there is one, else the page's address without 
   assert.equal(chooseInput("https://x.example", "y".repeat(60_000)).text.length, 50_000);
 });
 
+test("a user name or password in a tab's address never leaves the browser", () => {
+  const tab = "https://alice:hunter2@intranet.example.org/hack?x=1#frag";
+  assert.deepEqual(chooseInput(tab, ""), { url: "https://intranet.example.org/hack?x=1" });
+  assert.deepEqual(chooseInput(tab, "picked"), { text: "picked", sourceUrl: "https://intranet.example.org/hack?x=1" });
+  const body = buildRequest("https://logr.example.org", TOKEN, chooseInput(tab, "picked")).init.body;
+  assert.doesNotMatch(body, /hunter2|alice/);
+});
+
 test("selected text goes as an extension draft with the page it came from, never LinkedIn's", () => {
   const sent = (u, sel) => JSON.parse(buildRequest("https://logr.example.org", TOKEN, chooseInput(u, sel)).init.body);
   assert.deepEqual(sent("https://devpost.com/h#x", "picked"),

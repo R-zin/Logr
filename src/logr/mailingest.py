@@ -18,8 +18,11 @@ Delivered-To or X-Original-To):
 - its Message-ID (or, without one, the SHA-256 of the message) is read once
   per user (``ingest_messages``);
 - the body becomes text: the plain-text part if there is one, else the HTML
-  through ``pagetext.html_to_text``; attachments are ignored; the subject
-  leads. A message over ``limits.INGEST_EMAIL_BYTES`` is dropped unread;
+  through ``pagetext.html_to_text``; the subject leads. Attachments are
+  ignored, except a message attached to this one (a forward "as attachment":
+  ``message/rfc822``), whose text follows, up to ``ATTACHED_DEPTH`` levels
+  deep, ``ATTACHED_MAX`` of them and ``limits.INGEST_TEXT_CHARS`` characters. A message over
+  ``limits.INGEST_EMAIL_BYTES`` is dropped unread;
 - ``ingest.create`` makes a draft (``source_kind`` email), storing
   only the text's SHA-256 and the draft, never the message;
 - the user is told a draft is waiting (or that the email couldn't be read) on
@@ -28,7 +31,10 @@ Delivered-To or X-Original-To):
 A message is then deleted from the mailbox (or moved to
 ``LOGR_INGEST_IMAP_DONE_FOLDER``), so the mailbox doesn't keep what Logr
 doesn't. One that raises an error is marked read and left there for the
-operator, and the poll goes on: one bad message never stops it.
+operator, and the poll goes on: one bad message never stops it. A message
+whose draft was made is never counted as failed because the mailbox wouldn't
+move or delete it (a server without MOVE: COPY and delete; without that: just
+marked read): its Message-ID is recorded, so it is never read twice.
 """
 
 from __future__ import annotations
@@ -248,16 +254,32 @@ def _part_text(part: Message) -> str:
     return content if isinstance(content, str) else ""
 
 
-def body_text(msg: EmailMessage) -> str:
-    """The subject, then the plain-text body, else the HTML body as text.
-    Attachments (forwarded messages attached as files too) are never read."""
+ATTACHED_DEPTH = 2  # messages attached to messages attached to the forward
+ATTACHED_MAX = 5  # attached messages read from one email
+
+
+def body_text(msg: EmailMessage, _depth: int = 0) -> str:
+    """The subject, then the plain-text body, else the HTML body as text; then
+    the same of each message attached to it (``message/rfc822``: a forward "as
+    attachment"), within the limits in the module docstring. Other
+    attachments are never read."""
     subject = str(msg.get("Subject") or "").strip()
     part = msg.get_body(preferencelist=("plain",))
     text = _part_text(part) if part is not None else ""
     if not text.strip():
         html = msg.get_body(preferencelist=("html",))
         text = pagetext.html_to_text(_part_text(html)) if html is not None else ""
-    return (f"Subject: {subject}\n\n" if subject else "") + text.strip()
+    out = (f"Subject: {subject}\n\n" if subject else "") + text.strip()
+    if _depth < ATTACHED_DEPTH:
+        attached = [p for p in msg.iter_attachments() if p.get_content_type() == "message/rfc822"]
+        for part in attached[:ATTACHED_MAX]:
+            if len(out) >= limits.INGEST_TEXT_CHARS:
+                break
+            inner = part.get_payload()
+            if isinstance(inner, list) and inner and isinstance(inner[0], EmailMessage):
+                more = body_text(inner[0], _depth + 1)
+                out = f"{out}\n\n{more}".strip() if more.strip() else out
+    return out
 
 
 def _message_id(msg: Message, raw: bytes) -> str:
@@ -299,12 +321,14 @@ def _handle_for(db: sqlite3.Connection, user_id: str, raw: bytes, msg: EmailMess
         rec, is_new = ingest.create(db, user_id, text, source_kind="email", extractor=extractor, user_tz=tz,
                                     now=now)
         draft_id, draft = rec.id, rec.draft
-    except (extract.ExtractorUnavailable, extract.ExtractorError, ingest.NeedsVerifiedEmail) as exc:
+    except (extract.ExtractorUnavailable, extract.ExtractorError, ingest.NeedsVerifiedEmail, ValueError) as exc:
         draft_id = None
         rep.unreadable += 1
+        # ValueError: ingest.create found no text at all (an image or a file only)
+        why = "it has no text Logr can read." if type(exc) is ValueError else str(exc)
         _tell(db, user_id, _notice("ingest-failed", hashlib.sha256(mid.encode()).hexdigest()[:24],
                                    "Logr couldn't read an email you forwarded",
-                                   f"Logr couldn't read a hackathon from an email you forwarded: {exc} "
+                                   f"Logr couldn't read a hackathon from an email you forwarded: {why} "
                                    "You can paste its text on the Add page instead.",
                                    f"{base}/add/" if base else None), notifier, now)
     else:
@@ -387,15 +411,31 @@ def _raw(imap: Imap, uid: bytes) -> bytes:
     raise imaplib.IMAP4.error("FETCH message: no message in the answer")
 
 
+def _try(imap: Imap, *args: Any) -> bool:
+    """One UID command; whether the server said OK. ``imaplib`` raises
+    ``IMAP4.error`` for a BAD or NO answer (a server without MOVE): that is
+    "no" here. ``IMAP4.abort`` (the connection is gone) goes on up."""
+    try:
+        typ, _ = imap.uid(*args)
+    except imaplib.IMAP4.abort:
+        raise
+    except imaplib.IMAP4.error:
+        return False
+    return typ == "OK"
+
+
 def _done(imap: Imap, uid: bytes, config: MailConfig) -> None:
-    """Marked read, then moved to the done folder, or deleted."""
-    imap.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+    """Marked read, then moved to the done folder (MOVE, else COPY and delete),
+    or deleted. A server that can't copy it leaves it, marked read, where it
+    is: it is never deleted unless it was copied first."""
+    _try(imap, "STORE", uid, "+FLAGS", "(\\Seen)")
     if config.done_folder:
-        typ, _ = imap.uid("MOVE", uid, config.done_folder)
-        if typ == "OK":
+        if _try(imap, "MOVE", uid, config.done_folder):
             return
-        _ok(imap.uid("COPY", uid, config.done_folder), "COPY")
-    imap.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
+        if not _try(imap, "COPY", uid, config.done_folder):
+            log.warning("the mailbox can't move a read message to %r: it stays, marked read", config.done_folder)
+            return
+    _try(imap, "STORE", uid, "+FLAGS", "(\\Deleted)")
 
 
 def poll(db: sqlite3.Connection, config: MailConfig, extractor: extract.Extractor, notifier: notify.NotifierConfig,
@@ -436,7 +476,6 @@ def _one(db: sqlite3.Connection, imap: Imap, uid: bytes, config: MailConfig, ext
             rep.too_big += 1
         else:
             handle(db, _raw(imap, uid), config, extractor, notifier, now, rep, local=local)
-        _done(imap, uid, config)
     except imaplib.IMAP4.abort:
         raise  # the connection is gone: the rest waits for the next poll
     except Exception as exc:  # noqa: BLE001 - one bad message never stops the poll
@@ -447,6 +486,15 @@ def _one(db: sqlite3.Connection, imap: Imap, uid: bytes, config: MailConfig, ext
         if db.in_transaction:
             db.rollback()
         try:
-            imap.uid("STORE", uid, "+FLAGS", "(\\Seen)")
+            _try(imap, "STORE", uid, "+FLAGS", "(\\Seen)")
+        except imaplib.IMAP4.abort:
+            raise
         except Exception:  # noqa: BLE001
             pass
+        return
+    try:  # the message was read (its Message-ID is recorded): the mailbox failing to tidy it is not a failure
+        _done(imap, uid, config)
+    except imaplib.IMAP4.abort:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        log.warning("a read message couldn't be moved or deleted (%s); it stays in the mailbox", type(exc).__name__)

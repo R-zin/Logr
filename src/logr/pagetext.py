@@ -22,6 +22,7 @@ import codecs
 import json
 import math
 import re
+from collections import Counter
 from html.parser import HTMLParser
 from typing import NamedTuple
 from urllib.parse import urljoin, urlsplit
@@ -39,6 +40,11 @@ _BLOCK = frozenset({"address", "article", "aside", "blockquote", "br", "dd", "de
                     "ul", "body", "caption", "legend", "option"})
 _VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
                    "track", "wbr"})
+# Work caps: a page is parsed up to this many characters (the fetch cap is 2 MB, a mail 1 MB), one JSON block up to
+# this many, and no more JSON-LD blocks than a page could sensibly hold.
+MAX_HTML_CHARS = 3_000_000
+MAX_JSON_CHARS = 400_000
+MAX_LD_BLOCKS = 20
 _INVISIBLE = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"), None)
 
 
@@ -51,6 +57,7 @@ class _Text(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.base_url = base_url
         self.open: list[tuple[str, str | None]] = []  # (tag, a <time>'s datetime) not yet closed
+        self.open_count: Counter[str] = Counter()  # how many of each tag are in ``open``: a stray end tag is O(1)
         self.skip_from: int | None = None  # depth of the element being skipped
         self.lines: list[str] = []
         self.line: list[str] = []
@@ -84,6 +91,7 @@ class _Text(HTMLParser):
                 self._flush()
             return
         self.open.append((tag, _clean(a["datetime"]) if tag == "time" and a.get("datetime") else None))
+        self.open_count[tag] += 1
         if self.skip_from is None and (tag in _SKIP or "hidden" in a or a.get("aria-hidden", "").lower() == "true"):
             self.skip_from = len(self.open)
         if self.skip_from is not None:
@@ -104,12 +112,14 @@ class _Text(HTMLParser):
         if tag == "title":
             self.in_title = False
         if tag == "script" and self.ld_buf is not None:
-            self.ld.append("".join(self.ld_buf))
+            if len(self.ld) < MAX_LD_BLOCKS:
+                self.ld.append("".join(self.ld_buf))
             self.ld_buf = None
-        if all(name != tag for name, _ in self.open):
-            return  # a stray end tag
+        if self.open_count[tag] <= 0:
+            return  # a stray end tag (a counter, not a scan of the stack: linear in the page)
         while self.open:  # close everything opened inside it too (<li> without </li>)
             name, when = self.open.pop()
+            self.open_count[name] -= 1
             if self.skip_from is not None:
                 if len(self.open) < self.skip_from:
                     self.skip_from = None
@@ -159,18 +169,31 @@ class _Text(HTMLParser):
         if desc := self.meta.get("description") or self.meta.get("og:description"):
             head.append(f"Description: {desc}")
         for block in self.ld:
-            try:
-                compact = json.dumps(json.loads(block), ensure_ascii=False, separators=(",", ":"))
-            except ValueError:
-                compact = _clean(block)
+            compact = compact_json(block)
+            if compact is None:
+                compact = _clean(block)[:MAX_JSON_CHARS]
             if compact:
                 head.append(f"Structured data: {compact}")
         return "\n".join(head + self.lines)
 
 
+def compact_json(text: str) -> str | None:
+    """``text`` as compact JSON, or None when it isn't JSON, is bigger than
+    ``MAX_JSON_CHARS`` or nests deeper than Python will parse (a page's content
+    must never crash the request: ``RecursionError`` is not a ``ValueError``)."""
+    if len(text) > MAX_JSON_CHARS:
+        return None
+    try:
+        return json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
+    except (ValueError, RecursionError):
+        return None
+
+
 def html_to_text(html: str, base_url: str | None = None) -> str:
-    """The text of an HTML page (see the module docstring)."""
+    """The text of an HTML page (see the module docstring). Only the first
+    ``MAX_HTML_CHARS`` characters are read."""
     parser = _Text(base_url)
+    html = html[:MAX_HTML_CHARS]
     parser.feed(html)
     parser.close()
     return parser.text()
@@ -222,10 +245,7 @@ def page_text(body: bytes, content_type: str | None, base_url: str | None = None
     if kind in _HTML_TYPES:
         return html_to_text(text, base_url)
     if kind == "application/json" or kind.endswith("+json"):
-        try:
-            return json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
-        except ValueError:
-            return text.strip()
+        return compact_json(text) or text.strip()[:MAX_JSON_CHARS]
     return "\n".join(line for line in map(_clean, text.splitlines()) if line)
 
 
@@ -243,12 +263,16 @@ def estimate_tokens(text: str) -> int:
 _MONTHS = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?"
            r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
 _HINDI = "जनवरी|फ़रवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|सितम्बर|अक्टूबर|अक्तूबर|नवंबर|नवम्बर|दिसंबर|दिसम्बर|तिथि|तारीख"
-_DATEISH = re.compile(
+# A line with an actual date or time in it ...
+_DATED = re.compile(
     rf"\b(?:{_MONTHS})\b|{_HINDI}"
     r"|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b|\b\d{4}-\d{2}-\d{2}"
     r"|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b"
-    r"|\b(?:deadline|last date|closes?|opens?|registrations?|submissions?|timeline|schedule|rounds?|results?)\b"
     r"|\b(?:IST|UTC|GMT)\b|\[datetime=|^Structured data: ",
+    re.IGNORECASE)
+# ... and one that only talks about deadlines: kept after the first kind (a page may repeat "register now" 400 times).
+_KEYWORD = re.compile(
+    r"\b(?:deadline|last date|closes?|opens?|registrations?|submissions?|timeline|schedule|rounds?|results?)\b",
     re.IGNORECASE)
 _PIECE = 1_000  # characters: longer lines are cut into pieces first
 
@@ -273,14 +297,21 @@ def _pieces(text: str) -> list[str]:
 
 
 def cap_input(text: str, max_tokens: int) -> Capped:
-    """``text`` within ``max_tokens`` (by ``estimate_tokens``), in its own
-    order: the beginning, then every line that looks like a date (and the line
-    either side of it), then whatever else fits. ``truncated`` says whether
-    anything was left out; each gap is a ``CUT`` line."""
+    """``cap_input_counted`` without the count."""
+    return cap_input_counted(text, max_tokens)[0]
+
+
+def cap_input_counted(text: str, max_tokens: int) -> tuple[Capped, int]:
+    """``(cap_input, dropped)``: ``text`` within ``max_tokens`` (by ``estimate_tokens``), in its own
+    order: the beginning, then every line with an actual date or time (and the
+    line either side of it), then lines that only mention deadlines or
+    registration, then whatever else fits. ``truncated`` says whether anything
+    was left out, ``dropped`` how many lines with a date were; each gap is a
+    ``CUT`` line."""
     if max_tokens < MIN_TOKENS:
         raise ValueError(f"max_tokens must be at least {MIN_TOKENS}")
     if estimate_tokens(text) <= max_tokens:
-        return Capped(text, False)
+        return Capped(text, False), 0
     lines = _pieces(text)
     marker = estimate_tokens(CUT) + 1
     # each kept line costs itself, its line break and possibly a CUT before it; one more CUT may end the text
@@ -303,13 +334,16 @@ def cap_input(text: str, max_tokens: int) -> Capped:
     for i in range(len(lines)):
         if spent + cost[i] > head or not take(i):
             break
-    dated = [i for i, line in enumerate(lines) if _DATEISH.search(line)]
+    dated = [i for i, line in enumerate(lines) if _DATED.search(line)]
     for i in dated:
         if not take(i):
             break
     for i in dated:
         take(i - 1)
         take(i + 1)
+    for i in range(len(lines)):
+        if _KEYWORD.search(lines[i]):
+            take(i)
     for i in range(len(lines)):
         take(i)
     out: list[str] = []
@@ -318,4 +352,4 @@ def cap_input(text: str, max_tokens: int) -> Capped:
             out.append(lines[i])
         elif not out or out[-1] != CUT:
             out.append(CUT)
-    return Capped("\n".join(out), True)
+    return Capped("\n".join(out), True), sum(1 for i in dated if i not in keep)

@@ -44,6 +44,18 @@ NO_SUCH_DRAFT = "no such draft"
 _UNAVAILABLE_STATUS = {"user_cap": 429, "budget": 503, "not_configured": 503}
 
 
+def _without_secrets(v: str, name: str) -> str:
+    """``v`` without its fragment (never sent to a server, and may hold a token), refused when it carries a user
+    name or password: those would be stored, shown back and sent to the AI provider in the prompt."""
+    try:
+        p = urlsplit(v)
+    except ValueError:
+        return v  # the caller's own checks say what is wrong with it
+    if p.username is not None or p.password is not None or "@" in p.netloc:
+        raise ValueError(f"{name} must not contain a user name or password")
+    return v.split("#", 1)[0]
+
+
 class IngestIn(BaseModel):
     """What to read: ``text`` or ``url``, exactly one."""
 
@@ -69,7 +81,12 @@ class IngestIn(BaseModel):
             raise ValueError("source_url must be an http(s) address") from None
         if p.scheme.lower() not in ("http", "https") or not p.hostname or any(c.isspace() for c in v):
             raise ValueError("source_url must be an http(s) address")
-        return v
+        return _without_secrets(v, "source_url")
+
+    @field_validator("url")
+    @classmethod
+    def _no_userinfo(cls, v: str | None) -> str | None:
+        return None if v is None else _without_secrets(v.strip(), "url")
 
     @model_validator(mode="after")
     def _one(self) -> IngestIn:

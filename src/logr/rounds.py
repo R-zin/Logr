@@ -41,6 +41,7 @@ Rules:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -145,27 +146,53 @@ def _key(name: str) -> str:
     return " ".join(normalize(name).replace(":", " ").split())
 
 
+_GENERIC = frozenset({"round", "rounds", "stage", "phase", "final", "finals", "deadline", "submission",
+                      "submissions", "the", "of", "and", "for", "to", "a", "an", "last", "date"})
+
+
+def _tokens(name: str) -> set[str]:
+    """The words of a round's name that say which round it is."""
+    return {t for t in re.findall(r"\w+", normalize(name)) if t not in _GENERIC and not t.isdigit()}
+
+
+def _distance(a: Round, b: Round) -> float:
+    x, y = a.ends_at or a.starts_at, b.ends_at or b.starts_at
+    return abs((x - y).total_seconds()) if x and y else float("inf")
+
+
 def merge(old: list[Round], new: list[Round]) -> list[Round]:
     """The listing's rounds after a reading: each round read, under its old
     name when the name matches (case and spacing aside) or, failing that, when
-    one old round has exactly its dates; plus the old rounds this reading
-    didn't find. In date order."""
-    by_key = {_key(r.name): r for r in old}
-    used: set[str] = set()
-    out: list[Round] = []
+    one old round has exactly its dates (a rename), or when it is the same round
+    reworded and moved: it shares a telling word with an old round (the closest
+    in date if several), or it is the only round on each side that didn't
+    match, so a moved round doesn't leave its old date beside the new one (and
+    "deadline moved" fires once); plus the old rounds this reading didn't find.
+    In date order."""
+    reads: list[Round] = []
     for r in new:
-        k = _key(r.name)
-        if k in used:
-            continue  # the same round twice in one reading
-        if k not in by_key:
-            same = [o for o in old if _key(o.name) not in used and _key(o.name) not in {_key(x.name) for x in new}
-                    and (o.starts_at, o.ends_at) == (r.starts_at, r.ends_at)]
-            if len(same) == 1:
-                k = _key(same[0].name)
-        used.add(k)
-        name = by_key[k].name if k in by_key else r.name
-        out.append(Round(name=name, starts_at=r.starts_at, ends_at=r.ends_at, approximate=r.approximate))
-    out += [o for o in old if _key(o.name) not in used]
+        if _key(r.name) not in {_key(x.name) for x in reads}:  # the same round twice in one reading
+            reads.append(r)
+    by_key = {_key(o.name): o for o in old}
+    read_keys = {_key(r.name) for r in reads}
+    kept_name: dict[int, str] = {i: by_key[_key(r.name)].name for i, r in enumerate(reads) if _key(r.name) in by_key}
+    free_old = [o for o in old if _key(o.name) not in read_keys]
+    for i, r in enumerate(reads):  # a rename: the dates are exactly one old round's
+        same = [o for o in free_old if (o.starts_at, o.ends_at) == (r.starts_at, r.ends_at)]
+        if i not in kept_name and len(same) == 1:
+            kept_name[i] = same[0].name
+            free_old.remove(same[0])
+    for i, r in enumerate(reads):  # reworded and moved: a telling word in common, the nearest date
+        near = sorted((o for o in free_old if _tokens(o.name) & _tokens(r.name)), key=lambda o: _distance(o, r))
+        if i not in kept_name and near:
+            kept_name[i] = near[0].name
+            free_old.remove(near[0])
+    left = [i for i in range(len(reads)) if i not in kept_name]
+    if len(left) == 1 and len(free_old) == 1:  # one unexplained round each side: the same one
+        kept_name[left[0]] = free_old.pop().name
+    out = [Round(name=kept_name.get(i, r.name), starts_at=r.starts_at, ends_at=r.ends_at, approximate=r.approximate)
+           for i, r in enumerate(reads)]
+    out += free_old
     far = datetime.max.replace(tzinfo=UTC)
     return sorted(out, key=lambda r: r.starts_at or r.ends_at or far)
 

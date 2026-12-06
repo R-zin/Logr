@@ -39,6 +39,7 @@ import logging
 import re
 import sqlite3
 import time
+import urllib.parse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -79,6 +80,8 @@ MAX_REPLY_BYTES = 2 * 1024 * 1024
 REPAIR_CHARS = 8_000  # of the invalid answer sent back with the repair request
 ERROR_CHARS = 300  # of a provider's error message kept for the log
 _PROBLEMS = 12  # validation errors listed in the repair request
+CHARS_PER_TOKEN = 3  # a request's tokens are estimated as its characters / 3 (erring high) when the provider says none
+UNKNOWN_COST_USD = 0.005  # what a request is charged when it reports no usage and no prices are set
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -164,10 +167,14 @@ def strip_reasoning(content: str) -> str:
 
 def parse_json(content: str) -> Any:
     """The JSON value of an answer, reasoning removed: the whole text, else
-    its first JSON object (inside a code fence or chatter). ``ValueError`` if none."""
+    its first JSON object (inside a code fence or chatter). ``ValueError`` if
+    none, or if it nests deeper than Python parses (a model's answer must never
+    crash the request: ``RecursionError`` is not a ``ValueError``)."""
     text = strip_reasoning(content)
     try:
         return json.loads(text)
+    except RecursionError:
+        raise ValueError("the answer is nested too deeply") from None
     except ValueError:
         pass
     decoder = json.JSONDecoder()
@@ -175,6 +182,8 @@ def parse_json(content: str) -> Any:
     while at >= 0:
         try:
             value, _ = decoder.raw_decode(text, at)
+        except RecursionError:
+            raise ValueError("the answer is nested too deeply") from None
         except ValueError:
             at = text.find("{", at + 1)
             continue
@@ -267,7 +276,7 @@ class Client:
                     continue
                 raise self._failed(model, status, detail, answered)
             answered = True
-            on_spent(fmt, self._spent(data))
+            on_spent(fmt, self._spent(data, messages))
             if recorded_format(self.db, self.config.base_url, model) != fmt:
                 record_format(self.db, self.config.base_url, model, fmt, now)
             reply = _content(data)
@@ -283,7 +292,7 @@ class Client:
             status, data, detail = self._post(self._body(fmt, model, messages, schema))
             if status // 100 != 2:
                 raise self._failed(model, status, detail, answered)
-            on_spent(fmt, self._spent(data))
+            on_spent(fmt, self._spent(data, messages))
             try:
                 return Result(self._validate(_content(data), validator), fmt, True)
             except ValueError as exc:
@@ -339,7 +348,7 @@ class Client:
                 continue
             try:
                 data = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):
                 data = None
             return status, data, self.scrub(_error_message(data, raw))
         raise AssertionError("unreachable")  # pragma: no cover
@@ -364,9 +373,21 @@ class Client:
         log.warning("LLM %s (%s) failed: %s: %s", self.host, model, what, detail)
         return LLMError("invalid" if answered else "unreachable", f"{self.host} ({model}): {what}: {detail}")
 
-    def _spent(self, data: Any) -> Spent:
+    def _spent(self, data: Any, messages: list[dict[str, str]]) -> Spent:
+        """What an answered request took: the provider's usage, else (it gave
+        none) an estimate of ``CHARS_PER_TOKEN`` characters a token over what
+        was sent and answered, priced by the configured prices, else at
+        ``UNKNOWN_COST_USD``, so the monthly budget always grows."""
         usage = data.get("usage") if isinstance(data, dict) else None
-        usage = usage if isinstance(usage, dict) else {}
+        if not isinstance(usage, dict):
+            tokens_in = -(-sum(len(m["content"]) for m in messages) // CHARS_PER_TOKEN)
+            tokens_out = -(-len(_content(data) or "") // CHARS_PER_TOKEN)
+            cost = self.config.cost(tokens_in, tokens_out)
+            if cost is None:
+                cost = UNKNOWN_COST_USD
+            log.warning("LLM %s gave no usage: counted as an estimate (%d in, %d out tokens)", self.host,
+                        tokens_in, tokens_out)
+            return Spent(tokens_in, tokens_out, cost)
         tokens_in = int(_number(usage.get("prompt_tokens")) or 0)
         tokens_out = int(_number(usage.get("completion_tokens")) or 0)
         cost = _number(usage.get("cost"))
@@ -380,13 +401,22 @@ class Client:
     def _validate(content: str | None, validator: type[M]) -> M:
         if content is None or not content.strip():
             raise ValueError("the answer was empty")
-        return validator.model_validate(parse_json(content))
+        try:
+            return validator.model_validate(parse_json(content))
+        except RecursionError:
+            raise ValueError("the answer is nested too deeply") from None
 
     def scrub(self, text: str) -> str:
-        """``text`` cut short, without the API key."""
-        text = " ".join(text.split())[:ERROR_CHARS]
+        """``text`` without the API key (nor its first 8 characters, nor its
+        URL-encoded form), then cut short: the key goes first, so the cut can't
+        leave half of it."""
+        text = " ".join(text.split())
         key = self.config.api_key
-        return text.replace(key, "[key]") if key else text
+        if key:
+            forms = {key, urllib.parse.quote(key, safe=""), key[:8] if len(key) >= 16 else key}
+            for form in sorted(forms, key=len, reverse=True):
+                text = text.replace(form, "[key]")
+        return text[:ERROR_CHARS]
 
 
 class _TooLarge(Exception):
@@ -403,15 +433,15 @@ def _error_message(data: Any, raw: bytes) -> str:
             meta = err.get("metadata")
             if isinstance(meta, dict) and meta.get("raw"):
                 parts.append(str(meta["raw"]))
-            return " ".join(p for p in parts if p) or json.dumps(err)[:ERROR_CHARS]
+            return " ".join(p for p in parts if p) or json.dumps(err)[:ERROR_CHARS * 4]
         if isinstance(err, str):
             return err
         for key in ("detail", "message"):
             if data.get(key):
                 value = data[key]
-                return value if isinstance(value, str) else json.dumps(value)[:ERROR_CHARS * 2]
+                return value if isinstance(value, str) else json.dumps(value)[:ERROR_CHARS * 4]
         return ""
-    return raw[:ERROR_CHARS].decode("utf-8", "replace")
+    return raw[:ERROR_CHARS * 4].decode("utf-8", "replace")  # cut again by Client.scrub, after the key is out
 
 
 def _first_line(text: str) -> str:

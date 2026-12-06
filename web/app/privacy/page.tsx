@@ -153,7 +153,9 @@ export default function PrivacyPage() {
             hackathon from text you paste, from a page whose address you give, from an email you forward or from the
             browser extension. Each time, Logr keeps a draft for you to check: the details it read, the words of the
             text each came from, where the text came from (and the page&apos;s address), a fingerprint (hash) of the
-            text, and whether you saved or discarded it. The text you send is not kept, only those quoted words.
+            text, the timezone it was read in, and whether you saved or discarded it. The text you send is not kept, only
+            those quoted words. An address with a user name or password in it is refused, and the part after a # is
+            dropped, so neither is kept or sent to the AI provider.
             Nothing becomes a hackathon until you confirm it, and what you confirm is kept like a hackathon you add by
             hand (above). Drafts are deleted after <Period k="draft_days" />, are in your data download, and are
             deleted with your account.

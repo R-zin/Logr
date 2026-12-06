@@ -8,7 +8,9 @@ guard); this module adds the manners:
 - **robots.txt is honoured** for Logr's user agent (product token ``Logr``)
   on every hop, by RFC 9309: Logr's own group if the file has one, else ``*``;
   the most specific rule wins and ``Allow`` wins a tie; ``*`` and ``$`` are
-  wildcards. It is fetched through the same guard and kept in memory for
+  wildcards, matched in linear time. Only the first 500 KiB (and at most
+  ``ROBOTS_MAX_LINES`` lines of ``ROBOTS_MAX_LINE`` characters) are parsed, the
+  rest is ignored, as RFC 9309 allows. It is fetched through the same guard and kept in memory for
   ``ROBOTS_TTL``. A missing file (404 or 410, or an HTML page standing in for
   it) allows everything. One Logr can't read (an error, a refusal, a timeout)
   refuses: Logr doesn't read a site whose rules it couldn't check. That isn't
@@ -40,6 +42,9 @@ AGENT = "logr"  # the product token robots.txt groups are matched against (logr.
 ROBOTS_TTL = 24 * 3600.0  # seconds a robots.txt is kept
 ROBOTS_TIMEOUT = 5.0
 ROBOTS_MAX_BYTES = 500 * 1024  # RFC 9309 asks crawlers to read at least 500 KiB
+ROBOTS_MAX_LINES = 10_000  # lines parsed: the rest is ignored (a file of nothing but rules is no use to anyone)
+ROBOTS_MAX_LINE = 2_000  # characters: a longer line is ignored
+_PATH_MAX = 8_192  # characters of a path matched against the rules
 _ROBOTS_KEPT = 1_000  # sites whose robots.txt is kept at once
 
 _monotonic = time.monotonic  # replaced in tests
@@ -88,7 +93,9 @@ def _rules(text: str) -> list[_Rule]:
     else the ``*`` groups merged, else none (everything allowed)."""
     groups: list[tuple[set[str], list[_Rule]]] = []
     naming = False  # the last line was a user-agent line: another one joins the same group
-    for raw in text.splitlines():
+    for raw in text.splitlines()[:ROBOTS_MAX_LINES]:
+        if len(raw) > ROBOTS_MAX_LINE:
+            continue
         line = raw.split("#", 1)[0].strip()
         key, sep, value = line.partition(":")
         if not sep:
@@ -113,13 +120,29 @@ def _rules(text: str) -> list[_Rule]:
 def _matches(pattern: str, path: str) -> bool:
     anchored = pattern.endswith("$")
     body = pattern[:-1] if anchored else pattern
-    regex = ".*".join(re.escape(part) for part in body.split("*"))
-    return re.match(regex + ("\\Z" if anchored else ""), path) is not None
+    parts = body.split("*")
+    if len(parts) == 1:
+        return path == body if anchored else path.startswith(body)
+    # Linear time, with no backtracking: the first part is a prefix, each middle part is found leftmost after the
+    # one before (the leftmost match leaves the most room), the last is a suffix when anchored, else found too.
+    if not path.startswith(parts[0]):
+        return False
+    pos = len(parts[0])
+    for part in parts[1:-1]:
+        i = path.find(part, pos)
+        if i < 0:
+            return False
+        pos = i + len(part)
+    last = parts[-1]
+    if anchored:
+        return path.endswith(last) and len(path) - len(last) >= pos
+    return path.find(last, pos) >= 0
 
 
 def _allowed(rules: list[_Rule], path: str) -> bool:
     if path == "/robots.txt":
         return True
+    path = path[:_PATH_MAX]
     best: _Rule | None = None
     for rule in rules:
         if not rule.pattern or not _matches(rule.pattern, path):
@@ -157,13 +180,16 @@ def _site_rules(t: netguard.Target, transport: httpx.BaseTransport | None, resol
     try:
         page = netguard.fetch(f"{key}/robots.txt", max_bytes=ROBOTS_MAX_BYTES, timeout=ROBOTS_TIMEOUT,
                               accept=("text/plain", "text/html"), check=_refuse_never_fetched,
-                              transport=transport, resolver=resolver)
+                              transport=transport, resolver=resolver, truncate=True)
     except (netguard.Refused, netguard.NetError):
         raise unreadable from None
     if page.status_code in (404, 410) or (page.ok and page.media_type != "text/plain"):
         rules: list[_Rule] = []  # no robots.txt: everything is allowed
     elif page.ok:
-        rules = _rules(pagetext.decode(page.body, page.content_type))
+        body = page.body
+        if len(body) >= ROBOTS_MAX_BYTES:  # cut at the limit: the half line at the end is ignored
+            body = body[: body.rfind(b"\n") + 1]
+        rules = _rules(pagetext.decode(body, page.content_type))
     else:
         raise unreadable
     with _cache_lock:

@@ -269,10 +269,13 @@ class _Scorer:
 
 def _reasons(parts: list[tuple[float, str | None]]) -> list[str]:
     """Up to three: what raised it most, then what lowered it most; a part
-    too small to matter says nothing."""
+    too small to matter says nothing. What lowered it is a warning (you may not
+    be eligible): it keeps a place however many things raised it, so two
+    reasons for and the strongest against are shown, not three for."""
     up = [r for c, r in sorted(parts, key=lambda p: -p[0]) if c >= SHOWN and r]
     down = [r for c, r in sorted(parts, key=lambda p: p[0]) if c <= -SHOWN and r]
-    out = (up + down)[:3]
+    shown_up = up[:2] if down else up[:3]
+    out = shown_up + down[: 3 - len(shown_up)]
     return out or ["no clear match with what you like yet"]
 
 

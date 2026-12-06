@@ -35,8 +35,13 @@ never answered); ``fallback`` (the fallback model was asked after this one
 and answered: the extraction counts once, on the fallback's row); ``budget``
 (stopped by the budget before a request); ``paused`` (no request: the
 month's budget was reached; one row a month, no user, for the admins);
-``started`` (still running, or the process died). The user's daily number
-counts the rows that got an answer or are still running (``used_today``).
+``started`` (still running; one older than ``STALE_AFTER`` is swept to
+``error``: the process died), ``error`` (something unexpected stopped it).
+The user's daily number counts the rows that got an answer or are still
+running (``used_today``), and the budget check counts a running request at its
+estimated cost: both are checked in the same ``BEGIN IMMEDIATE`` transaction
+that inserts the request's row (``_reserve``), so concurrent requests can't
+all pass a check that only the first should.
 """
 
 from __future__ import annotations
@@ -63,7 +68,8 @@ log = logging.getLogger(__name__)
 
 OPEN, CLOSE = "<untrusted_content>", "</untrusted_content>"
 _DELIMITER = re.compile(r"<\s*/?\s*untrusted_content\s*/?\s*>", re.IGNORECASE)
-UNKNOWN_COST_USD = 0.005  # a request's cost, for the budget check, when no price is set and nothing was spent yet
+UNKNOWN_COST_USD = llm.UNKNOWN_COST_USD  # a request's cost, for the budget check, when no price is set
+STALE_AFTER = timedelta(minutes=10)  # a "started" row older than this is a request that died: it stops counting
 TYPICAL_TOKENS = 4_000  # a LinkedIn post and the prompt, for the admin page's "paused"
 PURPOSE_TEST = "test"
 PURPOSE_PAUSED = "budget"
@@ -201,8 +207,15 @@ def used_today(db: sqlite3.Connection, user_id: str, now: datetime) -> int:
     set) or are still running. Not cache hits, not failures that never
     reached the model, and once only when the fallback model was asked too."""
     return db.execute("SELECT COUNT(*) FROM llm_usage WHERE user_id=? AND cached=0 AND at > ?"
-                      " AND outcome NOT IN ('fallback', 'paused') AND (json_mode IS NOT NULL OR outcome='started')",
-                      (user_id, iso(now - timedelta(days=1)))).fetchone()[0]
+                      " AND outcome NOT IN ('fallback', 'paused') AND (json_mode IS NOT NULL OR"
+                      " (outcome='started' AND at > ?))",
+                      (user_id, iso(now - timedelta(days=1)), iso(now - STALE_AFTER))).fetchone()[0]
+
+
+def running(db: sqlite3.Connection, now: datetime, *, except_row: int | None = None) -> int:
+    """Requests still running: their cost isn't recorded yet."""
+    return db.execute("SELECT COUNT(*) FROM llm_usage WHERE outcome='started' AND cached=0 AND at > ? AND id <> ?",
+                      (iso(now - STALE_AFTER), except_row or 0)).fetchone()[0]
 
 
 def is_paused(db: sqlite3.Connection, now: datetime) -> bool:
@@ -223,12 +236,17 @@ def request_estimate(db: sqlite3.Connection, config: LLMConfig, now: datetime, i
     return max(float(row[0] or 0), UNKNOWN_COST_USD)
 
 
-def over_budget(db: sqlite3.Connection, config: LLMConfig, now: datetime, input_tokens: int) -> bool:
+def over_budget(db: sqlite3.Connection, config: LLMConfig, now: datetime, input_tokens: int, *,
+                except_row: int | None = None) -> bool:
     """A request of about ``input_tokens`` could take this month past
-    ``LOGR_LLM_BUDGET_USD`` (or the budget is spent already)."""
+    ``LOGR_LLM_BUDGET_USD`` (or the budget is spent already). Each request
+    still running counts at the same estimate, ``except_row`` (the caller's
+    own, already in the table) not."""
     spent = month_spent(db, now)
     budget = config.budget_usd
-    return spent + request_estimate(db, config, now, input_tokens) > budget or (spent >= budget and spent > 0)
+    estimate = request_estimate(db, config, now, input_tokens)
+    in_flight = running(db, now, except_row=except_row) * estimate
+    return spent + in_flight + estimate > budget or (spent >= budget and spent > 0)
 
 
 @dataclass
@@ -249,6 +267,7 @@ class LLMExtractor:
         self.db = db
         self.config = config
         self.client = llm.Client(config, db, transport=transport, sleep=sleep)
+        self.prompt_version = PROMPT_VERSION  # ingest.create reads again a draft made with another prompt
         self.schema = extract.strict_schema()
 
     def close(self) -> None:
@@ -264,24 +283,21 @@ class LLMExtractor:
         local_zone = extract.zone(user_tz)
         if local_zone is None:
             raise ValueError(f"unknown timezone {user_tz!r}")
-        capped = pagetext.cap_input(text, self.config.max_input_tokens)
+        capped, dropped = pagetext.cap_input_counted(text, self.config.max_input_tokens)
         content = fence(capped.text)
         message = user_message(content, source_url=source_url, user_tz=user_tz,
                                today=now.astimezone(local_zone).date())
         key = extract.cache_key(self.config.model, f"{PROMPT_VERSION}\n{message}")
 
         def draft(e: Extraction) -> Draft:
-            return to_draft(e, content, user_tz, now, source_url=source_url, truncated=capped.truncated)
+            return to_draft(e, content, user_tz, now, source_url=source_url, truncated=capped.truncated,
+                           dropped_dated=dropped)
 
         hit = self._cached(key, now) if cache else None
         if hit is not None:
             self._start(user_id, purpose, self.config.model, now, cached=True, outcome="ok")
             return draft(hit)
-        if user_id is not None and used_today(self.db, user_id, now) >= self.config.user_daily:
-            raise ExtractorUnavailable("user_cap")
-        self._check_budget(now, pagetext.estimate_tokens(SYSTEM_PROMPT) + pagetext.estimate_tokens(message))
-
-        run = self._ask(self.config.model, message, user_id, purpose, now)
+        run = self._ask(self.config.model, message, user_id, purpose, now, reserve=True)
         result = draft(run.extraction) if run.extraction is not None else None
         fallback = self.config.fallback_model
         if fallback and (result is None or _all_dates_low(result)):
@@ -305,13 +321,18 @@ class LLMExtractor:
         return result
 
     # -- one model ----------------------------------------------------------------------------------------
-    def _ask(self, model: str, message: str, user_id: str | None, purpose: str, now: datetime) -> _Run:
+    def _ask(self, model: str, message: str, user_id: str | None, purpose: str, now: datetime, *,
+             reserve: bool = False) -> _Run:
         """Ask ``model``; its run holds the validated Extraction, or None when
-        its answers never validated (the outcome is recorded either way).
-        Raises ExtractorUnavailable (the budget, checked before every request)
-        or ExtractorError (the provider never answered)."""
-        run = _Run(self._start(user_id, purpose, model, now), model)
+        its answers never validated (the outcome is recorded either way, and
+        the row never stays ``started``). ``reserve``: check the user's daily
+        number and the budget and insert the row as one step (``_reserve``).
+        Raises ExtractorUnavailable (the daily number, or the budget, checked
+        before every request) or ExtractorError (the provider never answered)."""
         tokens = pagetext.estimate_tokens(SYSTEM_PROMPT) + pagetext.estimate_tokens(message)
+        row = self._reserve(user_id, purpose, model, now, tokens) if reserve else self._start(
+            user_id, purpose, model, now)
+        run = _Run(row, model)
 
         def spent(json_mode: str, s: llm.Spent) -> None:
             run.answered = True
@@ -323,7 +344,7 @@ class LLMExtractor:
         try:
             res = self.client.structured(model=model, system=SYSTEM_PROMPT, user=message, schema=self.schema,
                                          validator=Extraction, now=now, on_spent=spent,
-                                         before_request=lambda: self._check_budget(now, tokens))
+                                         before_request=lambda: self._check_budget(now, tokens, run.row))
         except ExtractorUnavailable:
             self._finish(run, "budget")
             raise
@@ -334,14 +355,41 @@ class LLMExtractor:
             self._finish(run, "unreachable")
             raise ExtractorError("Logr couldn't reach the AI provider that reads text. Try again in a few "
                                  "minutes, or add the hackathon by hand.") from None
+        except BaseException:  # nothing may leave the row "started": it would count against the cap
+            self._finish(run, "error")
+            raise
         self._finish(run, "ok")
         run.extraction = res.value
         return run
 
     # -- the money ----------------------------------------------------------------------------------------
-    def _check_budget(self, now: datetime, input_tokens: int) -> None:
+    def _reserve(self, user_id: str | None, purpose: str, model: str, now: datetime, tokens: int) -> int:
+        """Check the user's daily number and the budget, and insert the request's
+        row, in one ``BEGIN IMMEDIATE`` transaction: SQLite lets one writer in
+        at a time, so a second request waits and then sees the first's row.
+        Stale ``started`` rows are swept first. Raises ExtractorUnavailable
+        (``user_cap``, ``budget``)."""
+        if not self.db.in_transaction:
+            self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("UPDATE llm_usage SET outcome='error' WHERE outcome='started' AND at <= ?",
+                            (iso(now - STALE_AFTER),))
+            if user_id is not None and used_today(self.db, user_id, now) >= self.config.user_daily:
+                raise ExtractorUnavailable("user_cap")
+            self._check_budget(now, tokens)
+            cur = self.db.execute(
+                "INSERT INTO llm_usage (user_id, at, purpose, base_url, model, json_mode, cached, outcome)"
+                " VALUES (?,?,?,?,?,NULL,0,'started')",
+                (user_id, iso(now), purpose, self.config.base_url, model))
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return int(cur.lastrowid or 0)
+
+    def _check_budget(self, now: datetime, input_tokens: int, own_row: int | None = None) -> None:
         """Refuse a request that could take the month past the budget."""
-        if over_budget(self.db, self.config, now, input_tokens):
+        if over_budget(self.db, self.config, now, input_tokens, except_row=own_row):
             self._pause(now)
             raise ExtractorUnavailable("budget")
 
@@ -423,7 +471,7 @@ def summary(db: sqlite3.Connection, config: LLMConfig | None, now: datetime, *, 
     per_day = [{"day": r[0], "requests": r[1], "cached": r[2], "failed": r[3], "input_tokens": r[4],
                 "output_tokens": r[5], "cost_usd": round(r[6], 6)} for r in db.execute(
         "SELECT substr(at, 1, 10) AS day, SUM(outcome <> 'paused'), SUM(cached),"
-        " SUM(outcome IN ('invalid', 'unreachable')), SUM(input_tokens), SUM(output_tokens), SUM(cost_usd)"
+        " SUM(outcome IN ('invalid', 'unreachable', 'error')), SUM(input_tokens), SUM(output_tokens), SUM(cost_usd)"
         " FROM llm_usage WHERE substr(at, 1, 10) >= ? GROUP BY day ORDER BY day DESC", (since,))]
     per_model = [{"model": r[0], "requests": r[1], "cost_usd": round(r[2], 6)} for r in db.execute(
         "SELECT model, COUNT(*), SUM(cost_usd) FROM llm_usage WHERE at >= ? AND cached=0 AND outcome <> 'paused'"

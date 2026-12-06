@@ -37,7 +37,7 @@ from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from typing import Any, Generic, Literal, Protocol, TypeVar, runtime_checkable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from logr import llmconfig, manual, pagetext
 from logr.manual import ListingFields
@@ -78,6 +78,8 @@ class Value(BaseModel, Generic[T]):
         return _lower(v)
 
 
+_LOCAL_OFFSET = re.compile(r"(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)\s*(?:(Z)|([+-])(\d{2}):?(\d{2})?)",
+                          re.IGNORECASE)
 _LOCAL = re.compile(r"(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?")
 
 
@@ -103,6 +105,22 @@ class DateValue(BaseModel):
                                                                  "or unknown")
     evidence: str | None = Field(default=None, description="the words of the text that state it, copied exactly")
     confidence: Confidence = "medium"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _offset_in_local(cls, data: Any) -> Any:
+        """A model may write ``2026-12-20T18:30Z`` or ``...+05:30`` despite the schema's words: that is
+        the zone the time was given in (``Z`` is UTC), taken as stated unless a zone is already."""
+        if not isinstance(data, dict) or not isinstance(data.get("local"), str):
+            return data
+        m = _LOCAL_OFFSET.fullmatch(data["local"].strip())
+        if not m:
+            return data
+        data = {**data, "local": m[1]}
+        if zone(data.get("tz")) is None or data.get("tz_source") in ("unknown", None):
+            data["tz"] = "UTC" if m[2] else f"UTC{m[3]}{m[4]}:{m[5] or '00'}"
+            data["tz_source"] = "stated"
+        return data
 
     @field_validator("local")
     @classmethod
@@ -285,6 +303,8 @@ class Draft(BaseModel):
     source_url: str | None = None
     truncated: bool = False
     rounds: list[DraftRound] = Field(default_factory=list)  # Phase 10.3; a listing added by hand has none
+    read_tz: str | None = None  # the timezone the dates were read in (the user's): part of what a draft answers
+    prompt_version: str | None = None  # the extractor's prompt when it was read (None: not an LLM)
 
     def listing_fields(self, **changes: Any) -> ListingFields:
         """The listing to save: the draft's values with the user's ``changes``
@@ -322,19 +342,24 @@ def normalize(text: str) -> str:
 
 
 QUOTE_PART_CHARS = 8  # each part of a quote shortened with "..." (normalized)
+# a quote in one piece: "2026", "25 Sep", "free" and "online" are evidence; "2" or "a" occur anywhere
+QUOTE_MIN_CHARS = 4
 
 
 def quote_found(quote: str | None, normalized_text: str) -> bool:
     """``quote`` occurs in the text (``normalized_text`` = ``normalize(text)``).
     A quote shortened with "..." matches when its parts occur in that order
     and each has at least ``QUOTE_PART_CHARS`` characters: fragments such as
-    "2 ... 5" occur in almost any text, so they prove nothing. Quotation marks
-    around it don't count."""
+    "2 ... 5" occur in almost any text, so they prove nothing; nor does a whole
+    quote of fewer than ``QUOTE_MIN_CHARS`` characters, unless it is the whole
+    text. Quotation marks around it don't count."""
     if quote is None:
         return False
     parts = [p.strip(" \"'") for p in normalize(quote).split("...")]
     parts = [p for p in parts if p]
     if not parts or (len(parts) > 1 and any(len(p) < QUOTE_PART_CHARS for p in parts)):
+        return False
+    if len(parts) == 1 and len(parts[0]) < QUOTE_MIN_CHARS and parts[0] != normalized_text:
         return False
     at = 0
     for part in parts:
@@ -581,13 +606,15 @@ class _Builder:
 
 
 def to_draft(extraction: Extraction, input_text: str, user_tz: str, now: datetime, *,
-             source_url: str | None = None, truncated: bool = False) -> Draft:
+             source_url: str | None = None, truncated: bool = False,
+             dropped_dated: int = 0) -> Draft:
     """The draft Logr proposes from ``extraction`` (see the module docstring).
     ``input_text`` is exactly what the model read (after ``cap_input``):
     quotes are checked against it. ``user_tz`` (IANA) is used for a date whose
     zone the text doesn't state; ``now`` for dates far from today or passed.
     ``source_url`` is the page it came from, if any: the link when the text
-    names none. ``truncated``: the text was shortened (``cap_input``)."""
+    names none. ``truncated``: the text was shortened (``cap_input``);
+    ``dropped_dated``: how many lines with a date it had to leave out."""
     b = _Builder(input_text, user_tz, now, source_url)
     e = extraction
     b.values["title"] = b.text("title", e.title)
@@ -611,8 +638,9 @@ def to_draft(extraction: Extraction, input_text: str, user_tz: str, now: datetim
     if not e.is_hackathon:
         b.warn(f"This doesn't look like a hackathon: {reason or 'no reason given'}.")
     if truncated:
-        b.warn("The text was shortened to fit: Logr kept the beginning and every part that mentions dates. "
-               "Check for anything missing.")
+        b.warn("The text was shortened to fit: Logr kept the beginning and the parts with dates first. "
+               + (f"{dropped_dated} line{'s' if dropped_dated != 1 else ''} with a date did not fit. "
+                  if dropped_dated else "") + "Check for anything missing.")
     rounds = [r for r in (b.round_(x) for x in (e.rounds or [])[:ROUNDS_MAX]) if r is not None]
     if len(e.rounds or []) > ROUNDS_MAX:
         b.warn(f"Only the first {ROUNDS_MAX} rounds were kept.")
@@ -684,11 +712,11 @@ class FakeExtractor:
         self.calls.append({"purpose": purpose, "user_id": user_id, "source_url": source_url, "chars": len(text)})
         if self.unavailable is not None:
             raise ExtractorUnavailable(self.unavailable)
-        capped = pagetext.cap_input(text, self.max_input_tokens)
+        capped, dropped = pagetext.cap_input_counted(text, self.max_input_tokens)
         for key, extraction in self.canned.items():
             if key in capped.text:
                 return to_draft(extraction, capped.text, user_tz, now, source_url=source_url,
-                                truncated=capped.truncated)
+                                truncated=capped.truncated, dropped_dated=dropped)
         raise ExtractorError("Logr couldn't read a hackathon from that text.")
 
 

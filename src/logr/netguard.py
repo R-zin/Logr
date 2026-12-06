@@ -385,7 +385,8 @@ _HTML_ALIASES = {"text/html": ("application/xhtml+xml",)}
 
 def fetch(url: str, *, max_bytes: int = FETCH_MAX_BYTES, timeout: float = FETCH_TIMEOUT,
           accept: tuple[str, ...] = FETCH_ACCEPT, check: Callable[[str], None] | None = None,
-          transport: httpx.BaseTransport | None = None, resolver: Resolver | None = None) -> Page:
+          transport: httpx.BaseTransport | None = None, resolver: Resolver | None = None,
+          truncate: bool = False) -> Page:
     """GET ``url`` for a user (the page of a hackathon), under the same rules as
     ``post``: an address checked before connecting, the connection made to the
     address checked, no proxy, no cookie, Logr's own User-Agent (never a
@@ -398,7 +399,9 @@ def fetch(url: str, *, max_bytes: int = FETCH_MAX_BYTES, timeout: float = FETCH_
     robots.txt there), then the addresses its name resolves to. A loop is
     refused. A successful answer must be one of the ``accept`` media types
     (``text/html`` takes ``application/xhtml+xml`` too) and at most
-    ``max_bytes`` once decompressed (gzip or deflate). Any other final status
+    ``max_bytes`` once decompressed (gzip or deflate), or, with ``truncate``,
+    cut at ``max_bytes`` instead of refused (robots.txt: RFC 9309 reads its
+    first 500 KiB and ignores the rest). Any other final status
     comes back as a ``Page`` for the caller to judge: an error page can be a
     bot wall it must give up at.
 
@@ -407,7 +410,7 @@ def fetch(url: str, *, max_bytes: int = FETCH_MAX_BYTES, timeout: float = FETCH_
     first = check_url(url, allow_http=True)
     transports = _Transports(transport)
     return _within(timeout, "netguard-fetch", transports,
-                   lambda: _fetch(first, url, max_bytes, timeout, accept, check, transports, resolver))
+                   lambda: _fetch(first, url, max_bytes, timeout, accept, check, transports, resolver, truncate))
 
 
 def _canonical(t: Target) -> str:
@@ -415,7 +418,8 @@ def _canonical(t: Target) -> str:
 
 
 def _fetch(t: Target, url: str, max_bytes: int, timeout: float, accept: tuple[str, ...],
-           check: Callable[[str], None] | None, transports: _Transports, resolver: Resolver | None) -> Page:
+           check: Callable[[str], None] | None, transports: _Transports, resolver: Resolver | None,
+           truncate: bool = False) -> Page:
     start = _monotonic()
     seen: set[str] = set()
     current = url.strip().split("#", 1)[0]
@@ -439,7 +443,7 @@ def _fetch(t: Target, url: str, max_bytes: int, timeout: float, accept: tuple[st
             ctype = response.headers.get("content-type", "")
             if 200 <= response.status_code < 300 and not _accepted(_media_type(ctype), accept):
                 raise Refused(f"the address isn't a web page Logr can read (it is {_media_type(ctype) or 'unknown'})")
-            body = _read(response, max_bytes, start, timeout)
+            body = _read(response, max_bytes, start, timeout, truncate)
             return Page(current, response.status_code, ctype, body,
                         {k.lower(): v for k, v in response.headers.items()}, hop)
         finally:
@@ -468,12 +472,12 @@ def _get(t: Target, accept: tuple[str, ...], timeout: float, tr: httpx.BaseTrans
         raise NetError(f"network error ({type(exc).__name__})") from None
 
 
-def _read(response: httpx.Response, max_bytes: int, start: float, timeout: float) -> bytes:
+def _read(response: httpx.Response, max_bytes: int, start: float, timeout: float, truncate: bool = False) -> bytes:
     """The body, decompressed, refused past ``max_bytes`` (a compression bomb
-    included: it is unpacked a piece at a time)."""
+    included: it is unpacked a piece at a time), or cut there if ``truncate``."""
     too_big = Refused(f"the page is larger than {max_bytes / 1_000_000:g} MB, more than Logr reads")
     declared = response.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > max_bytes:
+    if declared.isdigit() and int(declared) > max_bytes and not truncate:
         raise too_big
     encoding = response.headers.get("content-encoding", "").strip().lower()
     if encoding not in ("", "identity", "gzip", "x-gzip", "deflate"):
@@ -488,9 +492,11 @@ def _read(response: httpx.Response, max_bytes: int, start: float, timeout: float
                 body += chunk
             else:
                 body += unpack.decompress(chunk, max_bytes + 1 - len(body))
-                if unpack.unconsumed_tail:
+                if unpack.unconsumed_tail and not truncate:
                     raise too_big
-            if len(body) > max_bytes:
+            if len(body) > max_bytes or (truncate and len(body) == max_bytes):
+                if truncate:
+                    return bytes(body[:max_bytes])
                 raise too_big
         if unpack is not None:
             body += unpack.flush()

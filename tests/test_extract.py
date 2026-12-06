@@ -152,8 +152,8 @@ def test_a_local_time_that_a_clock_change_skips_or_repeats_is_approximate():
     assert any("doesn't exist" in w and "submission deadline" in w for w in d.warnings)
 
 
-@pytest.mark.parametrize("local", ["2026-12-27T12:30:00Z", "2026-12-27 18:00+05:30", "2026-12-27T18:00:00.000Z",
-                                   "27/12/2026", "2026-12-32", "2026-02-30 10:00", "2026-12-27 25:00", "soon"])
+@pytest.mark.parametrize("local", ["2026-12-27T18:00:00.000Z", "2026-12-27 18:00+5:30:00", "27/12/2026",
+                                   "2026-12-32", "2026-02-30 10:00", "2026-12-27 25:00", "soon"])
 def test_the_model_cannot_hand_logr_a_computed_utc_time_or_a_malformed_date(local):
     with pytest.raises(ValidationError):
         extraction(submission_deadline=when(local))

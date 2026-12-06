@@ -1677,11 +1677,30 @@ def _ask(question: str, *, from_tty: bool) -> str:
                        "or see it with `logr drafts`", 2) from None
 
 
+def _machine_zone() -> str | None:
+    """The IANA name of this machine's timezone, if it can be told."""
+    candidates = [os.environ.get("TZ", "").lstrip(":")]
+    try:
+        link = os.path.realpath("/etc/localtime")
+        if "zoneinfo/" in link:
+            candidates.append(link.split("zoneinfo/", 1)[1])
+    except OSError:
+        pass
+    for name in candidates:
+        if name and name != "UTC" and extract.zone(name) is not None and "/" in name:
+            return name
+    return None
+
+
 def _zone_for_dates(ctx: Ctx) -> str:
     """Dates the text gives without a timezone are read in the display
-    timezone (an IANA name), else at this machine's current UTC offset."""
+    timezone (an IANA name), else in this machine's own zone by name (``TZ``,
+    or what /etc/localtime points to: so a date in July is read with July's
+    offset), else at its current UTC offset."""
     if ctx.tz is not None and ctx.tz_name:
         return ctx.tz_name
+    if (name := _machine_zone()) is not None:
+        return name
     minutes = int((datetime.now().astimezone().utcoffset() or timedelta(0)).total_seconds() // 60)
     return f"UTC{'+' if minutes >= 0 else '-'}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
 

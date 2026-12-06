@@ -29,6 +29,8 @@ function pageAddress(tabUrl) {
     const url = new URL(tabUrl);
     if (url.protocol !== "https:" && url.protocol !== "http:") return null;
     url.hash = "";
+    url.username = "";
+    url.password = "";
     return url.href;
   } catch {
     return null;
@@ -60,6 +62,8 @@ export function chooseInput(tabUrl, selection) {
     return { error: "Logr can only read web pages. Select some text instead." };
   }
   url.hash = "";
+  url.username = ""; // https://user:password@host/ must never leave the browser
+  url.password = "";
   return { url: url.href };
 }
 
