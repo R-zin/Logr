@@ -544,12 +544,15 @@ expect(/My hackathons/.test(await main(ada)), "her dashboard falls back to her o
   await until(p9, /What goes where/);
   const shown = await main(p9);
   expect(!/e2e-secret/.test(shown) && /What goes where/.test(shown), "both saved, shown masked; the routing grid appears");
+  // Each control saves on its own: wait for the server to have each change before the next, so a slow
+  // machine can't turn this into a test of how fast two clicks can be made.
   await p9.getByLabel("Webhook format").selectOption("slack");
+  await p9.waitForFunction(() => fetch("/api/notify").then((r) => r.json()).then((n) => n.webhook_format === "slack"), null, { timeout: 20_000, polling: 250 });
   await p9.getByRole("checkbox", { name: "Saved-search digests by Webhook" }).uncheck();
-  await p9.waitForLoadState("networkidle");
-  await p9.waitForFunction(() => fetch("/api/notify").then((r) => r.json()).then((n) => !n.routes.digest.includes("webhook")), null, { timeout: 10_000 }).catch(() => {});
+  await p9.waitForFunction(() => fetch("/api/notify").then((r) => r.json()).then((n) => !n.routes.digest.includes("webhook")), null, { timeout: 20_000, polling: 250 });
   const n = await getJson(p9, "/api/notify");
-  expect(n.webhook_format === "slack" && !n.routes.digest.includes("webhook") && n.routes.digest.includes("ntfy"), "format and routing saved");
+  expect(n.webhook_format === "slack" && !n.routes.digest.includes("webhook") && n.routes.digest.includes("ntfy"),
+    `format and routing saved (saw format=${n.webhook_format}, digest=${JSON.stringify(n.routes?.digest)})`);
   for (const key of ["notify_webhook", "notify_ntfy"]) await send("DELETE", `/api/prefs/${key}`);
   // 9.3: mute a tracked hackathon from its page
   const uid = (await getJson(p9, "/api/hackathons?limit=1&no_prefs=1")).items[0].uid;
