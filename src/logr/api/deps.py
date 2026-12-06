@@ -40,7 +40,11 @@ CSRF_EXEMPT = frozenset({"/api/unsubscribe"})
 
 def csrf(request: Request) -> None:
     """App-wide dependency: every non-GET request needs ``X-Requested-With: logr``
-    (except the paths in ``CSRF_EXEMPT``)."""
+    (except the paths in ``CSRF_EXEMPT``). Phase 10.2: a request signed in with
+    an access token (``Authorization: Bearer``) needs none, but only reaches
+    the routes a token may call (``auth.check_token``: 401 or 403 otherwise)."""
+    if auth.check_token(request):
+        return
     if request.method not in SAFE_METHODS and request.url.path not in CSRF_EXEMPT:
         auth.require_csrf(request)
 

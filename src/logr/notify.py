@@ -1906,3 +1906,23 @@ class WebhookChannel:
                        "hackathon_uid": msg.uid}
         _guarded_post(self.name, self._url, payload, allow_http=self.allow_http, transport=self.transport,
                       resolver=self.resolver)
+
+
+# --- Phase 10.2 (c): one-off account notices ------------------------------------------------------
+
+
+def queue_notice(db: sqlite3.Connection, user_id: str, msg: Message, config: NotifierConfig,
+                 now: datetime) -> list[str]:
+    """Keep ``msg`` (an account notice, such as "a draft from your forwarded
+    email is waiting") for the next pass to deliver, on each of the user's
+    channels that gets its kind (``notify_routes``). The pass then applies
+    quiet hours, the daily cap and retries as for any queued message. Returns
+    those channels (none: nothing is kept)."""
+    prefs = emailconfirm.usable_prefs(db, user_id, Preferences(db, user_id).all())
+    routes = routes_of(prefs)
+    names = [ch.name for ch in channels_for(prefs, config) if _routed(msg.kind, ch.name, routes)]
+    if names:
+        with db:
+            for name in names:
+                _enqueue(db, user_id, msg, name, now)
+    return names

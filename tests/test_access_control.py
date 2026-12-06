@@ -26,6 +26,11 @@ with the same body as for a made-up id, and nothing changes; a member below
 the role it needs gets 403, and nothing changes; a member with it gets
 through; a removed member gets 404 at once; with workspaces off, 404.
 
+Phase 10.2, personal access tokens: with ``Authorization: Bearer`` and no
+cookie, every route answers 403 except the few in ``apitokens.TOKEN_ROUTES``
+(the docs and the dashboard's files read no credential at all), and changes
+nothing; a revoked token, or one of a disabled account, gets 401 everywhere.
+
 Each test runs on a copy of one database built once through the API.
 """
 from __future__ import annotations
@@ -43,7 +48,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import logr.sync
-from logr import accounts, notify, unsubscribe, userdata
+from logr import accounts, apitokens, auth, notify, unsubscribe, userdata
 from logr.api import create_app
 from logr.auth import SESSION_COOKIE, AuthConfig
 from logr.models import Hackathon, Source
@@ -90,6 +95,9 @@ class Owner:
     # Phase 9 together: on their workspace's board
     ws_note: int = 0  # Dave's note on ``uid`` (an editor may change his own note; the owner anyone's)
     ws_trashed: str = ""  # a hackathon untracked from it (in the workspace's trash)
+    # Phase 10.2
+    api_token: int = 0  # the id of their personal access token
+    token: str = ""  # the token itself
 
 
 @dataclass(frozen=True)
@@ -312,6 +320,16 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("PUT", "/api/tracked/{uid}/todos/{item_id}/assignee"): Route(OWNED, lambda o: [
         Call("PUT", f"/api/tracked/{o.uid}/todos/{o.todo}/assignee", {"assignee_id": None}),
         Call("PUT", f"/api/tracked/{SHARED}/todos/{o.shared_todo}/assignee", {"assignee_id": o.user_id})]),
+    # Phase 10.2 (c): personal access tokens and the forwarding address (a session's, never a token's)
+    ("GET", "/api/tokens"): Route(PER_USER, _one("GET", "/api/tokens")),
+    ("POST", "/api/tokens"): Route(PER_USER, lambda o: [
+        Call("POST", "/api/tokens", {"name": f"{o.name}'s other browser", "expires_days": 30})], ok=201),
+    ("DELETE", "/api/tokens/{token_id}"): Route(OWNED, lambda o: [Call("DELETE", f"/api/tokens/{o.api_token}")],
+                                                ok=204),
+    ("GET", "/api/mailbox"): Route(PER_USER, _one("GET", "/api/mailbox")),
+    ("POST", "/api/mailbox"): Route(PER_USER, _one("POST", "/api/mailbox")),
+    ("POST", "/api/mailbox/rotate"): Route(PER_USER, _one("POST", "/api/mailbox/rotate")),
+    ("DELETE", "/api/mailbox"): Route(PER_USER, _one("DELETE", "/api/mailbox"), ok=204),
 }
 
 
@@ -457,13 +475,15 @@ def _populate(c: TestClient, name: str, uid: str, n: int) -> dict[str, Any]:
     feed = _ok(c.get("/api/feed"))
     (session,) = _ok(c.get("/api/me/sessions"))["sessions"]
     own = _ok(c.post("/api/hackathons", headers=CSRF, json=_listing(f"{name}'s own hackathon")), 201)
+    token = _ok(c.post("/api/tokens", headers=CSRF, json={"name": f"{name}'s laptop"}), 201)  # Phase 10.2
+    _ok(c.post("/api/mailbox", headers=CSRF))
     suggestion = _ok(c.post("/api/suggestions", headers=CSRF, json={"listing": _listing(f"{name} suggests")}), 201)
     return {"manual_uid": own["uid"], "suggestion_id": suggestion["id"],
             "todo": next(i["id"] for i in todo["checklist"] if i["text"] == f"{name} todo"),
             "shared_todo": next(i["id"] for i in shared["checklist"] if i["text"] == f"{name} shared todo"),
             "session_id": session["id"], "feed_token": feed["url"].split("token=")[1],
             "note": note["note_entries"][-1]["id"], "shared_note": shared_note["note_entries"][-1]["id"],
-            "trashed": trashed}
+            "trashed": trashed, "api_token": token["api_token"]["id"], "token": token["token"]}
 
 
 def _populate_workspace(c: dict[str, TestClient], name: str, uid: str) -> dict[str, Any]:
@@ -491,6 +511,19 @@ def _populate_workspace(c: dict[str, TestClient], name: str, uid: str) -> dict[s
             "ws_token": invite["token"], "ws_todo": todo["checklist"][0]["id"], "ws_mate": f"{name}-ws-mate",
             "ws_note": next(n["id"] for n in dave["note_entries"] if n["author_id"] == "github:1004"),
             "ws_trashed": trashed}
+
+
+# Phase 10.2: this server reads forwarded email (the mailbox routes need it)
+MAIL_ENV = {"LOGR_INGEST_DOMAIN": "in.example.org", "LOGR_INGEST_IMAP_HOST": "imap.example.org",
+            "LOGR_INGEST_IMAP_USER": "logr@example.org", "LOGR_INGEST_IMAP_PASSWORD": "pw"}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _mail_on():
+    with pytest.MonkeyPatch.context() as mp:
+        for k, v in MAIL_ENV.items():
+            mp.setenv(k, v)
+        yield
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -568,6 +601,10 @@ class World:
                                      (user_id,)).fetchall()
             out["account"] = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchall()
             out["workspaces"] = self._workspaces_of(db, user_id)
+            # Phase 10.2: tokens (all of each row) and the forwarding address
+            out["api_token_rows"] = db.execute("SELECT * FROM api_tokens WHERE user_id = ? ORDER BY id",
+                                               (user_id,)).fetchall()
+            out["mailbox"] = db.execute("SELECT * FROM ingest_mailboxes WHERE user_id = ?", (user_id,)).fetchall()
             return out
         finally:
             db.close()
@@ -918,3 +955,86 @@ def test_a_note_on_a_workspace_board_is_changed_by_its_author_or_an_owner(world)
     assert not any(n["can_edit"] for n in board[0]["note_entries"])
     r = send(world.dave, Call("DELETE", f"{path}/notes/{daves['id']}", params=_ws(alice)))
     assert r.status_code == 403 and "viewer" in r.json()["detail"]
+
+
+# --- Phase 10.2: personal access tokens -----------------------------------------------------------
+
+# Routes in apitokens.TOKEN_ROUTES that Phase 10 (b) adds; the lead empties this once they're merged.
+PENDING_TOKEN_ROUTES = {("POST", "/api/ingest"), ("GET", "/api/ingest/drafts"),
+                        ("GET", "/api/ingest/drafts/{draft_id}")}
+NO_CREDENTIAL = (DOCS, STATIC)  # they read no cookie and no token: the same answer for everyone
+
+
+def send_token(client: TestClient, call: Call, token: str) -> httpx.Response:
+    """``call`` signed in with an access token alone: no cookie, no CSRF header."""
+    return client.request(call.method, call.path, json=call.json, params=call.params,
+                          headers={"Authorization": f"Bearer {token}"})
+
+
+def _without_token_use(state: dict[str, Any]) -> dict[str, Any]:
+    """A state with when tokens were last used left out (using one notes that, and nothing else)."""
+    out = {k: v for k, v in state.items()}
+    out["api_tokens"] = [{k: v for k, v in t.items() if k != "last_used_at"} for t in state["api_tokens"]]
+    out["api_token_rows"] = [tuple(r)[:6] + tuple(r)[7:] for r in state["api_token_rows"]]  # without last_used_at
+    return out
+
+
+def _same_but_token_use(before: dict[str, Any], after: dict[str, Any]) -> None:
+    for who in ("alice", "bob", "admin"):
+        assert _without_token_use(after[who]) == _without_token_use(before[who]), who
+    assert after["invites"] == before["invites"]
+
+
+def test_every_route_a_token_may_use_exists(world):
+    db_routes = app_routes(world.app)
+    assert apitokens.TOKEN_ROUTES - db_routes <= PENDING_TOKEN_ROUTES
+    # never a route that manages the account, sessions, tokens or the server
+    for method, path in apitokens.TOKEN_ROUTES:
+        assert not path.startswith(("/api/admin", "/api/tokens", "/api/me/", "/api/auth", "/api/mailbox")), path
+        assert (method, path) not in {("DELETE", "/api/me")}
+
+
+@pytest.mark.parametrize("key,route", [*ROUTES.items(), *(((m, p + " ?ws"), r) for (m, p), r in IN_WORKSPACE.items())],
+                         ids=lambda v: " ".join(v) if isinstance(v, tuple) else None)
+def test_a_token_works_only_on_the_routes_tokens_may_use(world, key, route):
+    before = world.state()
+    for call in route.calls(world.bob):
+        r = send_token(world.anon, call, world.bob.token)
+        if key in apitokens.TOKEN_ROUTES or route.kind in NO_CREDENTIAL:
+            assert r.status_code == route.ok, (call, r.status_code, r.text)
+            assert_nothing_of_alice(world, r)
+        else:
+            assert (r.status_code, r.json()) == (403, {"detail": auth.TOKEN_REFUSED}), (call, r.status_code, r.text)
+    _same_but_token_use(before, world.state())
+
+
+def test_a_token_is_bobs_alone_whoever_sends_it(world):
+    r = send_token(world.a, Call("GET", "/api/me"), world.bob.token)  # Alice's cookie, Bob's token
+    assert r.json()["user"]["id"] == world.bob.user_id
+    before = world.state()
+    for key in UNSAFE:
+        if key in apitokens.TOKEN_ROUTES:
+            continue
+        for call in ROUTES[key].calls(world.alice):  # Alice's ids, with her cookie, and Bob's token
+            r = world.a.request(call.method, call.path, json=call.json, params=call.params,
+                                headers={"Authorization": f"Bearer {world.bob.token}", **CSRF})
+            assert r.status_code == 403, (key, call, r.status_code, r.text)
+    _same_but_token_use(before, world.state())
+
+
+@pytest.mark.parametrize("how", ["revoked", "disabled"])
+def test_a_revoked_token_or_a_disabled_accounts_is_401_everywhere(world, how):
+    bob = world.bob
+    if how == "revoked":
+        assert world.b.delete(f"/api/tokens/{bob.api_token}", headers=CSRF).status_code == 204
+    else:
+        assert send(world.admin, Call("POST", f"/api/admin/users/{bob.user_id}/disable")).status_code == 200
+    before = world.state()
+    for key, route in ROUTES.items():
+        if route.kind in NO_CREDENTIAL:
+            continue
+        for call in route.calls(bob):
+            r = send_token(world.anon, call, bob.token)
+            assert r.status_code == 401, (key, call, r.status_code, r.text)
+            assert "bob" not in r.text.lower()
+    assert world.state() == before  # not even its last use is noted

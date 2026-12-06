@@ -18,7 +18,9 @@ Writes count twice: per address (``WRITE_ADDRESS``, generous, for everyone
 behind one campus or office address together) and per session (``WRITE``).
 The session is the cookie Starlette signs the request in with, and only when
 it names a session in the database: a made-up cookie counts as signed out,
-i.e. against the address.
+i.e. against the address. Phase 10.2: a request with an access token
+(``Authorization: Bearer``) counts per user instead, all of that user's tokens
+together, when the token is stored; a made-up one counts against the address.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from logr import accounts, auth
+from logr import accounts, apitokens, auth
 
 
 @dataclass(frozen=True)
@@ -162,8 +164,16 @@ class RateLimitMiddleware:
 
     async def _session_key(self, scope: Scope) -> str | None:
         """The session this request signs in with (Starlette's reading of the
-        Cookie header: the last ``logr_session`` wins), if it exists."""
-        token = HTTPConnection(scope).cookies.get(auth.SESSION_COOKIE)
+        Cookie header: the last ``logr_session`` wins), if it exists; for an
+        access token, its user (``auth`` reads only the token then, too)."""
+        conn = HTTPConnection(scope)
+        bearer = auth.bearer_of(conn.headers.get("authorization"))
+        if bearer is not None:
+            if self.db_path is None:
+                return None
+            user_id = await run_in_threadpool(_token_owner, self.db_path, bearer)
+            return f"u:{user_id}" if user_id else None
+        token = conn.cookies.get(auth.SESSION_COOKIE)
         if not token or self.db_path is None:
             return None
         if not await run_in_threadpool(_session_exists, self.db_path, token):
@@ -182,5 +192,19 @@ def _session_exists(db_path: str, token: str) -> bool:
         return accounts.has_session(db, token)
     except sqlite3.Error:
         return False
+    finally:
+        db.close()
+
+
+def _token_owner(db_path: str, token: str) -> str | None:
+    """Phase 10.2: whose access token this is (one indexed read, writes only)."""
+    try:
+        db = sqlite3.connect(db_path, timeout=5)
+    except sqlite3.Error:
+        return None
+    try:
+        return apitokens.owner(db, token)
+    except sqlite3.Error:
+        return None
     finally:
         db.close()

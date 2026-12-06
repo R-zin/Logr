@@ -23,10 +23,12 @@ from logr.store import enabled_sources
 from . import account, admin, feeds, hackathons, health, searches, security, site, sync, tracking
 from . import controls as controls_routes
 from . import discovery as discovery_routes
+from . import mailbox as mailbox_routes  # Phase 10.2 (c)
 from . import manual as manual_routes
 from . import portfolio as portfolio_routes
 from . import stats as stats_routes
 from . import suggestions as suggestion_routes
+from . import tokens as token_routes  # Phase 10.2 (c)
 from . import workspaces as workspace_routes
 from .bodylimit import BodyLimit
 from .deps import csrf
@@ -97,6 +99,9 @@ def create_app(
     app.include_router(portfolio_routes.router)  # Phase 9.5: GET /api/portfolio
     app.include_router(controls_routes.router)  # Phase 9.3: mutes, one-click unsubscribe
     workspace_routes.install(app)  # Phase 9.2: shared workspaces, invites, and their 404/403/409
+    # Phase 10.2 (c): personal access tokens and the forwarding address
+    app.include_router(token_routes.router)
+    app.include_router(mailbox_routes.router)
 
     if static_dir is not None and Path(static_dir).is_dir():
         app.router.routes.append(_StaticMount("/", app=security.DashboardFiles(directory=static_dir),
