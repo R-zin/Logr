@@ -328,8 +328,8 @@ def test_an_email_invite_needs_a_confirmed_address_and_is_rate_limited(world):
     body = em.get_body(("plain",)).get_content()  # Phase 9.3: with an HTML alternative
     assert em["To"] == "bob@example.com" and "Team" in em["Subject"] and made["url"] in body
     assert "alice-private@example.com" not in body + str(em)  # the inviter's address isn't shared
-    for _ in range(9):
-        ok(c["alice"].post(f"/api/workspaces/{wid}/invites", headers=H, json={"email": "x@example.com"}), 201)
+    for i in range(9):  # to different people: one address has a cap of its own (Phase 9 review)
+        ok(c["alice"].post(f"/api/workspaces/{wid}/invites", headers=H, json={"email": f"x{i}@example.com"}), 201)
     r = c["alice"].post(f"/api/workspaces/{wid}/invites", headers=H, json={"email": "x@example.com"})
     assert r.status_code == 429 and len(FakeSMTP.outbox) == 10
     ok(c["alice"].post(f"/api/workspaces/{wid}/invites", headers=H, json={}), 201)  # a link still works

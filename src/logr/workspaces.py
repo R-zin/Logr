@@ -15,7 +15,9 @@ without handing ownership to someone else first.
 
 Invites: a random token (shown once; only its SHA-256 is stored, like
 sessions), for an editor or a viewer, single- or multi-use, expiring after
-``INVITE_TTL``, revocable by the owner. One sent by email keeps the address
+``INVITE_TTL``, revocable by the owner. Someone the owner removed can't come
+back through an invite made before they were removed (a multi-use link still
+open): only through a new one (Phase 9 review). One sent by email keeps the address
 until it's used up or revoked (``logr prune`` clears it once it expires).
 Joining makes the new member's public profile (GitHub login, display name,
 avatar; never an email address) visible to the other members.
@@ -492,6 +494,13 @@ def forget_expired_emails(db: sqlite3.Connection, now: datetime) -> int:
                       (_iso(now),)).rowcount
 
 
+def _removed_since(db: sqlite3.Connection, workspace_id: int, user_id: str, since: datetime) -> bool:
+    """Did an owner remove ``user_id`` from the workspace at or after ``since``?"""
+    return any(_dt(at) >= since for (at,) in db.execute(
+        "SELECT at FROM workspace_events WHERE workspace_id = ? AND kind = 'removed' AND detail = ?",
+        (workspace_id, user_id)))
+
+
 def accept(db: sqlite3.Connection, user_id: str, token: str) -> Workspace:
     """Join with the invite's role. Already a member: nothing changes (and the
     invite isn't used up). Refused when the workspace is full or the user is in
@@ -501,6 +510,8 @@ def accept(db: sqlite3.Connection, user_id: str, token: str) -> Workspace:
         inv = _usable(db, token)
         wid = inv.workspace_id
         if role_of(db, user_id, wid) is None:
+            if _removed_since(db, wid, user_id, inv.created_at):
+                raise InvalidInvite("this invite link is unknown, used up, expired or revoked")
             n = int(db.execute("SELECT COUNT(*) FROM workspace_members WHERE workspace_id = ?", (wid,)).fetchone()[0])
             limits.check_count(n, limits.workspace_members(), "members in this workspace")
             limits.check_count(_memberships(db, user_id), limits.workspaces_per_user(),

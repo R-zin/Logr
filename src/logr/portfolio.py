@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from logr.models import Hackathon
+from logr.models import Hackathon, defang
 from logr.tracking import PARTICIPATED, Status, Tracked, Tracker, ended_at, finished
 
 LINKS = (("repo", "repo_url", "Repo"), ("demo", "demo_url", "Demo"), ("deck", "deck_url", "Deck"),
@@ -96,8 +96,10 @@ _ENTITIES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
 
 
 def md_text(text: str) -> str:
-    """Text as Markdown shows it literally, on one line."""
-    text = " ".join(str(text).split())
+    """Text as Markdown shows it literally, on one line. A bare address
+    (``https://…``, ``www.…``, ``evil.example``) is defanged too
+    (``models.defang``): GitHub would link it otherwise (Phase 9 review)."""
+    text = defang(" ".join(str(text).split()))
     text = _MD_SPECIAL.sub(r"\\\1", text)
     return re.sub(r"[&<>]", lambda m: _ENTITIES[m[0]], text)
 

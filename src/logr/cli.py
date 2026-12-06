@@ -1034,7 +1034,11 @@ def cmd_track(args: argparse.Namespace, ctx: Ctx) -> int:
 def cmd_untrack(args: argparse.Namespace, ctx: Ctx) -> int:
     label = _label(args.uid, ctx.listing(args.uid))
     if args.forever:
-        if not ctx.tracker.purge(args.uid):
+        try:
+            done = ctx.tracker.purge(args.uid)
+        except scopes.Forbidden as exc:
+            raise CliError(str(exc)) from None
+        if not done:
             raise CliError(f"not tracking {args.uid}")
         print(f"Deleted {label} with its notes, team and checklist")
         return 0

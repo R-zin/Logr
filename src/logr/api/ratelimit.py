@@ -61,6 +61,9 @@ EMAIL_CONFIRM = Limit("email-confirm", 3, 3600)
 INVITES = Limit("invites", 50, 3600)
 # Phase 9.2: workspace invitations sent by email, per inviter
 WORKSPACE_EMAIL = Limit("workspace-email", 10, 3600)
+# Phase 9 review: and per recipient address, from every inviter together (many
+# accounts can't take turns flooding one inbox)
+WORKSPACE_EMAIL_TO = Limit("workspace-email-to", 3, 86400)
 
 _MAX_KEYS = 50_000
 

@@ -34,7 +34,7 @@ from typing import Any
 from logr import limits, manual, migrations, scopes
 from logr.manual import check_url
 from logr.models import SHORT_TEXT, Deadline, Hackathon, RoundKind, to_utc, utcnow
-from logr.scopes import Forbidden, Scope
+from logr.scopes import Forbidden, Role, Scope
 
 LOCAL_USER = "local"
 TRASH_DAYS = 30  # an untracked hackathon stays in the trash this long (retention.prune empties it)
@@ -380,7 +380,16 @@ class Tracker:
 
     def purge(self, uid: str) -> bool:
         """Delete it now, in the trash or not, with everything attached. False
-        if there was nothing to delete."""
+        if there was nothing to delete. On a workspace's board only its owner
+        may (``Forbidden``): it skips the trash and takes every member's notes
+        with it, so an editor moves it to the trash instead (Phase 9 review)."""
+        if self.scope.is_workspace:
+            role = scopes.role_of(self.db, self._actor(), self.scope.workspace_id)
+            if role is None:
+                raise scopes.NotFound(f"no workspace {self.scope.workspace_id}")
+            if role is not Role.OWNER:
+                raise Forbidden(f"deleting for good needs the owner role in the workspace; you are "
+                                f"{'an' if role is Role.EDITOR else 'a'} {role.value}: move it to the trash instead")
         with self.db:
             n = delete_rows(self.db, self.scope_id, uid)
             if n:

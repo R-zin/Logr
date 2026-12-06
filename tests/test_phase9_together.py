@@ -115,12 +115,16 @@ def test_the_workspaces_trash_is_shared_and_only_editors_change_it(api):
     ok(c["bob"].patch(f"/api/tracked/{UID}", headers=H, params=ws, json={"archived": True}))
     ok(c["bob"].patch(f"/api/tracked/{UID}", headers=H, params=ws, json={"archived": False}))
     ok(c["bob"].delete(f"/api/tracked/{UID}", headers=H, params=ws), 204)
-    ok(c["bob"].delete(f"/api/tracked/{UID}", headers=H, params={**ws, "forever": "true"}), 204)
+    # deleting for good skips the trash and takes everyone's notes: the owner's call (Phase 9 review)
+    r = c["bob"].delete(f"/api/tracked/{UID}", headers=H, params={**ws, "forever": "true"})
+    assert r.status_code == 403 and "owner" in r.json()["detail"]
+    ok(c["alice"].delete(f"/api/tracked/{UID}", headers=H, params={**ws, "forever": "true"}), 204)
     assert ok(c["carol"].get("/api/tracked", params={**ws, "trash": "true"})) == []
     # the activity log says who did each
     kinds = [k for k, _, _ in _events(c, wid) if k != "joined"]
     assert kinds == ["tracked", "note", "untracked", "restored", "archived", "unarchived", "untracked", "deleted"]
-    assert {a for k, a, _ in _events(c, wid) if k in ("restored", "archived", "deleted")} == {BOB}
+    assert {a for k, a, _ in _events(c, wid) if k in ("restored", "archived")} == {BOB}
+    assert [a for k, a, _ in _events(c, wid) if k == "deleted"] == [ALICE]
 
 
 def test_archive_finished_on_a_workspace_board_is_logged_for_each(api):

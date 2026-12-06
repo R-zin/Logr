@@ -187,7 +187,12 @@ def create_invite(workspace_id: WorkspaceId, body: WsInviteIn, request: Request,
             raise bad_request("this server can't send email (no SMTP configured); send the link yourself")
         if not has_verified_email(store, user):
             raise bad_request("to invite by email, first confirm an email address of your own in Settings")
+        try:
+            address = workspaces.check_email(body.email)
+        except ValueError as exc:
+            raise bad_request(str(exc)) from None
         ratelimit.enforce(request, ratelimit.WORKSPACE_EMAIL, user.id)
+        ratelimit.enforce(request, ratelimit.WORKSPACE_EMAIL_TO, address)
     else:
         ratelimit.enforce(request, ratelimit.INVITES, f"ws:{user.id}")
     try:
@@ -209,9 +214,12 @@ def create_invite(workspace_id: WorkspaceId, body: WsInviteIn, request: Request,
 def _send_invite(store: StoreDep, user: User, workspace_id: int, inv: workspaces.Invite, url: str,
                  config: notify.NotifierConfig) -> None:
     """The invitation email: who invited them (a public name, never the
-    inviter's address), to which workspace, and the link."""
-    name = workspaces.get(store.db, user.id, workspace_id).name
-    who = (user.name if user.name and "@" not in user.name else None) or "A Logr user"
+    inviter's address), to which workspace, and the link. Both names are
+    chosen by the inviter and go to someone who never asked for this, so they
+    are plain text that can't become a link (``notify.defang``; the HTML part
+    escapes everything): the only link is the invitation's."""
+    name = notify.defang(workspaces.get(store.db, user.id, workspace_id).name)
+    who = notify.defang((user.name if user.name and "@" not in user.name else None) or "A Logr user")
     days = int(workspaces.INVITE_TTL.total_seconds() // 86400)
     assert inv.email is not None
     notify.EmailChannel(config, inv.email).send(notify.Message(

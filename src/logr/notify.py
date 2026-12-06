@@ -100,7 +100,7 @@ from logr import alerts, emailconfirm, limits, locks, migrations, netguard, unsu
 from logr.catalog import Listings, load_listings
 from logr.dedupe import best_records
 from logr.discovery import NotInterested
-from logr.models import Deadline, Hackathon, Source, in_zone
+from logr.models import Deadline, Hackathon, Source, defang, in_zone
 from logr.scopes import Scope, recipients, scopes_of
 from logr.searches import Preferences
 from logr.sources import CONNECTORS
@@ -867,6 +867,12 @@ def _digest(store: Store, user: str, now: datetime, prefs: Mapping[str, str], ch
             msg = Message(kind="digest", key=f"digest:{_iso(now)}", subject=built[0], text=built[1])
     if dry_run:
         return msg
+    if msg is not None and not channels:
+        # Phase 9 review: nowhere to send it yet (say, the email address isn't confirmed): the
+        # matches stay in their windows for the first pass that can deliver them
+        ready, msg = [], None
+        if not unstarted:
+            return None
     db = store.db
     if db.in_transaction:
         db.commit()
@@ -1582,8 +1588,8 @@ class SmtpSession:
 
 
 _LINK_RE = re.compile(r"https?://\S+")
-
-
+# A link or a host name in text someone chose: a scheme (https:, javascript:, ...), www., or
+# dotted names ending in a top-level domain.
 def _html_line(line: str) -> str:
     """One line of text as HTML: everything escaped; http(s) addresses become links."""
     out, pos = [], 0

@@ -98,6 +98,7 @@ class Call:
     path: str
     json: Any = None
     params: dict[str, str] | None = None
+    need: str | None = None  # WORKSPACE: this call needs more than its route (Phase 9 review: delete for good)
 
 
 PUBLIC = "public"  # anyone; a per-user part of the answer is the caller's own
@@ -337,7 +338,8 @@ IN_WORKSPACE: dict[tuple[str, str], Route] = {
         need=EDITOR),
     ("DELETE", "/api/tracked/{uid}"): Route(WORKSPACE, lambda o: [
         Call("DELETE", f"/api/tracked/{o.uid}", params=_ws(o)),  # into the workspace's trash (Phase 9.4)
-        Call("DELETE", f"/api/tracked/{o.ws_trashed}", params=_ws(o, forever="true"))], ok=204, need=EDITOR),
+        Call("DELETE", f"/api/tracked/{o.ws_trashed}", params=_ws(o, forever="true"), need=OWNER)], ok=204,
+        need=EDITOR),
     ("POST", "/api/tracked/{uid}/notes"): Route(WORKSPACE, lambda o: [
         Call("POST", f"/api/tracked/{o.uid}/notes", {"text": "mallory was here"}, _ws(o))], need=EDITOR),
     ("POST", "/api/tracked/{uid}/team"): Route(WORKSPACE, lambda o: [
@@ -829,9 +831,11 @@ def test_a_non_member_gets_the_same_404_as_for_a_workspace_that_doesnt_exist(wor
 @pytest.mark.parametrize("who,role", [("carol", VIEWER), ("dave", EDITOR)])
 def test_a_member_needs_the_role_the_route_needs(world, key, route, who, role):
     caller = getattr(world, who)
-    allowed = RANK[role] >= RANK[route.need or OWNER]
     before = world.state_of(world.alice.user_id)
+    changed = False
     for call in route.calls(world.alice):
+        allowed = RANK[role] >= RANK[call.need or route.need or OWNER]
+        changed = changed or allowed
         r = send(caller, call)
         if allowed:  # through the check: whatever the action itself answers, never 401/403 or "no such workspace"
             assert r.status_code not in (401, 403) and (r.status_code, _body(r)) != (
@@ -841,7 +845,7 @@ def test_a_member_needs_the_role_the_route_needs(world, key, route, who, role):
             if call.json is not None:  # refused before the body is read
                 bad = send(caller, Call(call.method, call.path, {"unexpected": ["x"]}, call.params))
                 assert bad.status_code == 403, (who, call, bad.status_code, bad.text)
-    if not allowed:
+    if not changed:
         assert world.state_of(world.alice.user_id) == before
 
 

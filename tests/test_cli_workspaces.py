@@ -216,8 +216,14 @@ def test_ws_on_phase_9_4s_commands_trash_archive_outcome_portfolio_stats_and_mut
         assert kinds[-4:] == ["archived", "unarchived", "untracked", "restored"]
     finally:
         s.close()
-    assert run(db, "untrack", UID, "--forever", *ws) == 0
-    assert run(db, "trash", *ws) == 0 and "The trash is empty" in capsys.readouterr().out
+    # an editor can't delete it for good (Phase 9 review: that takes everyone's notes); it stays on the board
+    capsys.readouterr()
+    assert run(db, "untrack", UID, "--forever", *ws) == 1 and "owner role" in capsys.readouterr().err
+    s = Store(db)
+    try:
+        assert Tracker(s.db, Scope.workspace(wid)).get(UID) is not None
+    finally:
+        s.close()
 
 
 def test_a_viewer_reads_the_workspaces_trash_portfolio_and_stats_and_mutes_but_changes_nothing(db, capsys):
