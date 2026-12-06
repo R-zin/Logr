@@ -41,6 +41,33 @@ Two modes, chosen by `LOGR_AUTH`:
 
 `User` = `{"id": str, "provider": "local"|"github"|"google", "login": str, "name": str, "avatar_url": str|null}`
 
+### Personal access tokens (Phase 10.2)
+For the "Save to Logr" browser extension (`extension/`) and scripts. Send `Authorization: Bearer logr_pat_...`.
+- A token is checked in the database on every request: revoked, expired, unknown, or its account disabled (or, in local mode, any user but `local`) → **401** with `WWW-Authenticate: Bearer`. A request with a Bearer header never falls back to the session cookie.
+- **It works only on these routes** (`logr.apitokens.TOKEN_ROUTES`): `GET /api/me`, `POST /api/ingest`, `GET /api/ingest/drafts`, `GET /api/ingest/drafts/{draft_id}`. Every other route answers **403** ("an access token can't be used for this: ..."), so a token can't read tracking, change settings, make more tokens or delete anything.
+- Bearer requests need no `X-Requested-With` header (CSRF can't forge an Authorization header); the cookie still needs it.
+- Writes are rate-limited per token user, like a session. `last_used_at` is updated at most once a minute.
+- The server keeps the token's SHA-256 and its first 13 characters (`prefix`), never the token. Tokens are blanked in logs. At most 10 working tokens per user; expiry 1 to 366 days or none. Deleted with the account; revoked or expired ones are pruned 30 days later.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/tokens` | — | `{"tokens": [ApiToken]}`, newest first; revoked ones aren't listed |
+| `POST /api/tokens` | `{"name": str (1-60 chars, one line), "expires_days": int 1-366 \| null}` | 201 `{"token": "logr_pat_...", "api_token": ApiToken}`; the token is shown only here. 400 for an empty or multi-line name, a bad expiry, or past 10 working tokens. |
+| `DELETE /api/tokens/{id}` | — | 204: revoked at once. Another user's or an unknown id → 404. |
+
+`ApiToken` = `{"id", "name", "prefix", "created_at", "last_used_at": str|null, "expires_at": str|null, "expired": bool}`.
+CLI: `logr tokens create NAME [--days N] [--user ID]`, `logr tokens ls`, `logr tokens revoke ID`.
+
+### Forwarded email (Phase 10.2)
+When the operator sets `LOGR_INGEST_*` (docs/DEPLOY.md), each user may turn on a private address `ingest+<20 hex>@<LOGR_INGEST_DOMAIN>`. `logr ingest-mail` (and the scheduler every 5 minutes, when the LLM is also set up) reads the mailbox over IMAP with TLS. An email is read only if: it was sent to a user's address (To, Cc, Delivered-To or X-Original-To); its `From` is exactly one address and it is one of that user's confirmed, not bounced, email addresses (in local mode also `notify_email`); the receiving server's topmost `Authentication-Results` doesn't say `dmarc=fail`; it is at most 1 MB; and its `Message-ID` hasn't been read for that user. Plain text is preferred, else the HTML as text; attachments are ignored. It becomes a draft (`source_kind` `email`) and the user gets an account notice on their routed channels; if it can't be read, a notice says so. Only the message id and the draft are kept, never the email. Each message is then marked read and deleted (or moved to `LOGR_INGEST_IMAP_DONE_FOLDER`); one bad message never stops the poll.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/mailbox` | — | `{"available": bool, "address": str \| null, "created_at": str \| null, "senders": [str]}`; `available` false when the server doesn't read email; `senders` are the addresses mail must come from |
+| `POST /api/mailbox` | — | Turns it on (idempotent): `Mailbox`. 409 when the server doesn't read email. |
+| `POST /api/mailbox/rotate` | — | A new address; the old one stops working at once. 404 when off. |
+| `DELETE /api/mailbox` | — | 204: off. Message ids already read stay until pruned. |
+
 ## Hackathons (public)
 `ListingOut` is one hackathon as shown in a list, after cross-source merging:
 ```json

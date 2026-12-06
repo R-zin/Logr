@@ -243,7 +243,7 @@ def test_a_forwarded_email_becomes_a_draft_and_its_body_is_not_kept(db, config, 
     db.commit()
     for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
         for r in db.execute(f"SELECT * FROM {table}").fetchall():
-            assert "PRIVATE-BODY-LINE-7731" not in repr(r), table
+            assert "PRIVATE-BODY-LINE-7731" not in repr(tuple(r)), table
     assert imap.messages == {} and "\\Seen" in imap.flags[5] and "\\Deleted" in imap.flags[5]
     assert imap.calls[0] == "login ingest@in.example.org" and imap.calls[-1] == "logout"
 

@@ -334,7 +334,7 @@ def handle(db: sqlite3.Connection, raw: bytes, config: MailConfig, extractor: ex
     if not allowed:
         rep.wrong_sender += 1
         return
-    text = body_text(msg)[:limits.INGEST_TEXT_CHARS]
+    text = body_text(msg)  # draft_from_text cuts it to INGEST_TEXT_CHARS
     for user_id in allowed:
         _handle_for(db, user_id, raw, msg, text, extractor, notifier, now, rep)
 

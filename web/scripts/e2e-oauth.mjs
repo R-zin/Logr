@@ -690,6 +690,39 @@ expect(/My hackathons/.test(await main(ada)), "her dashboard falls back to her o
   await boss.context().close();
 }
 
+
+// --- Phase 10.2 (c): an access token made and revoked in Settings ---------------
+// (a fresh admin session: Ada's account was disabled above)
+{
+  const ada = await as("admin", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
+  await ada.goto(B + "/?no_prefs=1");
+  await signIn(ada);
+  const myId = (await getJson(ada, "/api/me")).user?.id;
+  await ada.goto(B + "/settings/");
+  await until(ada, /Access tokens/);
+  await ada.getByLabel("Token name").fill("E2E laptop");
+  await ada.getByRole("button", { name: "Create token" }).click();
+  const tokenBox = ada.getByLabel(/Your new token/);
+  await tokenBox.waitFor({ timeout: 10_000 });
+  const token = await tokenBox.inputValue();
+  expect(/^logr_pat_[\w-]{20,}$/.test(token), "tokens: Settings shows the new token once");
+  expect(/E2E laptop/.test(await main(ada)) && /never used/.test(await main(ada)), "tokens: it is listed, never used");
+  const bearer = (path, init = {}) =>
+    fetch(B + path, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init.headers || {}) } });
+  const who = await bearer("/api/me");
+  expect(who.status === 200 && (await who.json()).user?.id === myId && !!myId, "tokens: GET /api/me with the token is its owner");
+  expect((await bearer("/api/tracked")).status === 403, "tokens: the token can't read the tracked list (403)");
+  expect((await bearer("/api/prefs/tz", { method: "PUT", body: JSON.stringify({ value: "UTC" }) })).status === 403,
+    "tokens: nor change a setting, with no CSRF header needed to be refused");
+  await ada.getByRole("button", { name: "Done" }).click();
+  await ada.getByRole("button", { name: "Revoke" }).first().click();
+  await until(ada, /No tokens yet/);
+  expect(!/E2E laptop/.test(await main(ada)), "tokens: revoked in Settings, it is no longer listed");
+  expect((await bearer("/api/me")).status === 401, "tokens: the revoked token gets 401");
+  expect(!/Forward emails to Logr/.test(await main(ada)), "tokens: no forwarding section on a server that doesn't read email");
+  await ada.context().close();
+}
+
 await browser.close();
 if (problems.length) { console.log("problems:\n  " + [...new Set(problems)].join("\n  ")); process.exitCode = 1; }
 console.log(process.exitCode ? "FAILED" : "all good");

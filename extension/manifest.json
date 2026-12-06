@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Save to Logr",
+  "version": "0.1.0",
+  "description": "Send the page you're on, or the text you selected, to your Logr server as a hackathon draft to check.",
+  "action": { "default_title": "Save to Logr" },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "permissions": ["activeTab", "storage", "scripting"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  },
+  "minimum_chrome_version": "116"
+}

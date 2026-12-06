@@ -988,3 +988,43 @@ export const workspacesApi = {
   myBoard: () => request<TrackedOut[]>("GET", "/tracked", { query: noScope }),
 };
 
+
+// --- personal access tokens and the forwarding address (Phase 10.2) -----------
+
+export interface ApiToken {
+  id: number;
+  name: string;
+  /** Its first characters, to tell your tokens apart. */
+  prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  expired: boolean;
+}
+
+export interface ApiTokenCreated {
+  /** Shown once: the server keeps only its hash. */
+  token: string;
+  api_token: ApiToken;
+}
+
+export interface Mailbox {
+  /** This server reads forwarded email. */
+  available: boolean;
+  /** null: turned off */
+  address: string | null;
+  created_at: string | null;
+  /** Mail to the address must come from one of these (your confirmed addresses). */
+  senders: string[];
+}
+
+export const inputsApi = {
+  tokens: () => request<{ tokens: ApiToken[] }>("GET", "/tokens"),
+  createToken: (name: string, expires_days: number | null) =>
+    request<ApiTokenCreated>("POST", "/tokens", { body: { name, expires_days } }),
+  revokeToken: (id: number) => request<void>("DELETE", `/tokens/${id}`),
+  mailbox: () => request<Mailbox>("GET", "/mailbox"),
+  mailboxOn: () => request<Mailbox>("POST", "/mailbox"),
+  mailboxRotate: () => request<Mailbox>("POST", "/mailbox/rotate"),
+  mailboxOff: () => request<void>("DELETE", "/mailbox"),
+};

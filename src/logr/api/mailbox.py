@@ -39,10 +39,11 @@ def _config() -> mailingest.MailConfig | None:
 
 def _out(store: StoreDep, user_id: str, config: mailingest.MailConfig | None) -> MailboxOut:
     box = mailingest.mailbox_of(store.db, user_id)
-    on = box is not None and config is not None
-    return MailboxOut(available=config is not None, address=config.address(box.address_token) if on else None,
-                      created_at=datetime.fromisoformat(box.created_at.replace("Z", "+00:00")) if on else None,
-                      senders=mailingest.senders(store.db, user_id))
+    senders = mailingest.senders(store.db, user_id)
+    if box is None or config is None:
+        return MailboxOut(available=config is not None, address=None, created_at=None, senders=senders)
+    return MailboxOut(available=True, address=config.address(box.address_token),
+                      created_at=datetime.fromisoformat(box.created_at.replace("Z", "+00:00")), senders=senders)
 
 
 def _required() -> mailingest.MailConfig:
