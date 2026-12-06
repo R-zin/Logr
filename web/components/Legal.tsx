@@ -144,3 +144,25 @@ export function ExtractionState() {
   if (value === false) return <span className="text-muted"> (not used on this server)</span>;
   return null;
 }
+
+/** Phase 10.1: who the text goes to, from the server's LOGR_LLM_* settings (never the model or key). */
+export function ExtractionProvider() {
+  const { value, failed } = useField((s) => s.extraction_provider);
+  if (value === undefined) return failed ? <span>the AI provider this server is set to use</span> : <Loading />;
+  if (value === null) return <span>no provider at the moment (reading text is off on this server)</span>;
+  if (value.host === null)
+    return <span>a model server that the operator runs on their own network, so the text doesn&apos;t leave it</span>;
+  if (value.preset === "openrouter")
+    return (
+      <span>
+        OpenRouter (<span className="font-medium">{value.host}</span>), which passes it to one of the companies that
+        host the model; Logr asks OpenRouter to use only hosts that don&apos;t keep or train on what they are sent
+      </span>
+    );
+  return (
+    <span>
+      the provider at <span className="font-medium">{value.host}</span>
+      {value.preset === "nim" ? " (NVIDIA NIM)" : ""}
+    </span>
+  );
+}

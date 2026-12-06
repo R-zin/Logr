@@ -246,6 +246,7 @@ ROUTES: dict[tuple[str, str], Route] = {
     ("POST", "/api/admin/users/{user_id}/enable"): Route(ADMIN, lambda o: [
         Call("POST", f"/api/admin/users/{o.user_id}/enable")]),
     ("GET", "/api/admin/invites"): Route(ADMIN, _one("GET", "/api/admin/invites")),
+    ("GET", "/api/admin/llm"): Route(ADMIN, _one("GET", "/api/admin/llm")),  # Phase 10.1
     ("POST", "/api/admin/invites"): Route(ADMIN, _one("POST", "/api/admin/invites", {"note": "for carol"}), ok=201),
     ("DELETE", "/api/admin/invites/{invite_id}"): Route(ADMIN, lambda o: [
         Call("DELETE", f"/api/admin/invites/{o.invite_id}")], ok=204),

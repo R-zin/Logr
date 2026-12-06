@@ -988,3 +988,42 @@ export const workspacesApi = {
   myBoard: () => request<TrackedOut[]>("GET", "/tracked", { query: noScope }),
 };
 
+
+// --- Phase 10.1 (a): the AI provider that reads hackathons from text (admins) ---
+
+export interface LLMStatus {
+  configured: boolean;
+  /** Never the API key: api_key is "set" or "not set". */
+  settings: {
+    provider: "openrouter" | "nim" | "custom";
+    base_url: string;
+    host: string | null;
+    model: string;
+    fallback_model: string | null;
+    json_mode: string;
+    api_key: string;
+    budget_usd: number;
+    user_daily: number;
+    max_input_tokens: number;
+    max_output_tokens: number;
+    price_in_per_m: number | null;
+    price_out_per_m: number | null;
+    cost_from_response: boolean;
+  } | null;
+  month: { start: string; spent_usd: number; budget_usd: number | null; paused: boolean; stopped_this_month: boolean };
+  days: {
+    day: string;
+    requests: number;
+    cached: number;
+    failed: number;
+    input_tokens: number;
+    output_tokens: number;
+    cost_usd: number;
+  }[];
+  models: { model: string; requests: number; cost_usd: number }[];
+  formats: { base_url: string; model: string; json_mode: string; recorded_at: string }[];
+}
+
+export const llmAdminApi = {
+  status: () => request<LLMStatus>("GET", "/admin/llm"),
+};

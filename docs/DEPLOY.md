@@ -417,6 +417,32 @@ to the provider you choose: name it on the privacy page (the sentence marked
 | `LOGR_LLM_MAX_INPUT_TOKENS` | The most text sent per request, in tokens (default `24000`). Longer pages are shortened, keeping the beginning and the parts with dates, and the user is told. |
 | `LOGR_LLM_MAX_OUTPUT_TOKENS` | The longest answer, in tokens (default `2000`; raise it for reasoning models). |
 
+`LOGR_LLM_EXTRA_BODY` can also remove one of Logr's defaults by setting it to
+`null` (e.g. `{"temperature": null}` for a model that refuses a temperature).
+Requests use temperature 0, a 60-second timeout, and are retried after a 429
+or 5xx (honouring `Retry-After`); a timeout is not retried. The provider's
+address is trusted (it is not checked like the pages users ask Logr to read)
+and is sent no user id or email. Only users with a confirmed email address may
+extract. Answers are cached for `llm_cache_days` by the text, the source and
+the day in the user's timezone, so the same text the same day costs nothing.
+When the monthly budget or a user's daily cap would be passed, the request is
+refused before it is sent; on the budget, the admins are told once, in the
+health messages. `GET /api/site` names the provider's preset and host
+(`extraction_provider`, never the model or key; no host for a local or private
+address) for the privacy page.
+
+```sh
+logr llm status            # settings (never the key), this month's cost, usage per day, JSON formats found
+logr llm status --json
+logr llm test              # one tiny canned extraction (costs one request; exit 2 when off, 1 on failure)
+```
+
+To choose a model, run `scripts/eval_extractor.py` with `LOGR_LLM_*` set for
+each candidate: it sends the 32 invented samples in `tests/fixtures/eval/`
+and reports dates right to the minute and timezone, absent dates left null,
+title and link exact, cost and time per sample (targets 95%, 98%, 95%, 95%).
+It costs money and is never run in CI.
+
 ### Logs and error reporting
 
 | Variable | What it does |

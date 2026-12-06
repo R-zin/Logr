@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from logr import accounts, emailconfirm, extract, limits, notify, retention
+from logr import accounts, emailconfirm, extract, limits, llmconfig, notify, retention
 from logr.auth import AuthConfig
 from logr.notify import NotifierConfig
 from logr.sources import CONNECTORS
@@ -99,6 +99,13 @@ class RetentionOut(BaseModel):
     api_token_gone_days: int
 
 
+class ExtractionProviderOut(BaseModel):
+    """Phase 10.1: who reads text for this server, for the privacy page."""
+
+    preset: str  # openrouter, nim or custom (LOGR_LLM_PROVIDER)
+    host: str | None  # the provider's host; None for a server on a private network (not named)
+
+
 class SiteOut(BaseModel):
     operator: OperatorOut
     sources: list[str]
@@ -106,6 +113,7 @@ class SiteOut(BaseModel):
     channels: ChannelsOut
     retention: RetentionOut
     extraction: bool  # Phase 10: whether reading hackathons from text (the LLM extractor) is set up here
+    extraction_provider: ExtractionProviderOut | None = None  # never the model or the key
 
 
 def retention_periods() -> RetentionOut:
@@ -134,5 +142,12 @@ def site_info(request: Request, store: StoreDep) -> SiteOut:
         sign_in=sorted(auth.providers),  # none in local mode
         channels=ChannelsOut(email=notifier.email_enabled, telegram=notifier.telegram_enabled, discord=True),
         retention=retention_periods(),
-        extraction=extract.available(request.app.state.llm),  # never the provider, model or key
+        extraction=extract.available(request.app.state.llm),  # never the model or key
+        extraction_provider=_provider(request.app.state.llm),
     )
+
+
+def _provider(config: llmconfig.LLMConfig | None) -> ExtractionProviderOut | None:
+    if config is None:
+        return None
+    return ExtractionProviderOut(preset=config.provider, host=config.public_host())

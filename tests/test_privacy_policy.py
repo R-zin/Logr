@@ -290,7 +290,22 @@ def test_reading_hackathons_from_text_is_described(privacy, tmp_path):
                   "Nothing else that identifies you is sent (not your name, email address or account)",
                   "Logr reads no LinkedIn pages and none whose site asks automated programs to stay away"):
         assert words in privacy, words
-    # whether it is on comes from the server; naming the provider is left to fill in, and marked
-    assert "<ExtractionState />" in privacy and "extraction: boolean" in (WEB / "lib" / "site.ts").read_text()
+    # whether it is on, and who it goes to, come from the server (GET /api/site: extraction, extraction_provider)
+    site_ts = (WEB / "lib" / "site.ts").read_text()
+    assert "<ExtractionState />" in privacy and "extraction: boolean" in site_ts
     section = privacy.split("<strong>An AI (LLM) provider</strong>", 1)[1].split("</li>", 1)[0]
-    assert "PHASE 10 (a): name the provider" in section and "<ForOperator> name your AI provider" in section
+    assert "PHASE 10" not in section  # Phase 10.1 (a) filled it in
+    assert "This server sends it to <ExtractionProvider />." in section and "extraction_provider" in site_ts
+    assert "Logr itself keeps only a fingerprint (hash) of the text and the draft read from it, never the text." \
+        in section
+    assert "<ForOperator> name the company behind that address" in section  # the country and their terms
+    legal = text("components/Legal.tsx")
+    for words in ("OpenRouter (",
+                  "Logr asks OpenRouter to use only hosts that don't keep or train on what they are sent",
+                  "a model server that the operator runs on their own network, so the text doesn't leave it",
+                  "reading text is off on this server"):
+        assert words in legal, words
+    # and what OpenRouter is promised there is what Logr asks it for
+    from logr.llmconfig import load
+    assert load({"LOGR_LLM_PROVIDER": "openrouter", "LOGR_LLM_API_KEY": "k", "LOGR_LLM_MODEL": "m"}
+                ).extra_body["provider"]["data_collection"] == "deny"

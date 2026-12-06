@@ -23,6 +23,8 @@ export interface SiteInfo {
   channels: { email: boolean; telegram: boolean; discord: boolean };
   /** Phase 10: whether reading hackathons from text (the LLM extractor, LOGR_LLM_*) is set up. */
   extraction: boolean;
+  /** Phase 10.1: who reads the text (null when extraction is off); host null for a server on a private network. */
+  extraction_provider: { preset: "openrouter" | "nim" | "custom"; host: string | null } | null;
   /** Retention periods the code uses. */
   retention: {
     session_idle_days: number;

@@ -20,7 +20,7 @@ from logr.logging_config import server_log_config as log_config
 from logr.notify import NotifierConfig
 from logr.store import enabled_sources
 
-from . import account, admin, feeds, hackathons, health, searches, security, site, sync, tracking
+from . import account, admin, feeds, hackathons, health, llm_admin, searches, security, site, sync, tracking
 from . import controls as controls_routes
 from . import discovery as discovery_routes
 from . import manual as manual_routes
@@ -96,6 +96,7 @@ def create_app(
     app.include_router(stats_routes.router)  # Phase 9.5: the Stats page
     app.include_router(portfolio_routes.router)  # Phase 9.5: GET /api/portfolio
     app.include_router(controls_routes.router)  # Phase 9.3: mutes, one-click unsubscribe
+    app.include_router(llm_admin.router)  # Phase 10.1: GET /api/admin/llm
     workspace_routes.install(app)  # Phase 9.2: shared workspaces, invites, and their 404/403/409
 
     if static_dir is not None and Path(static_dir).is_dir():
