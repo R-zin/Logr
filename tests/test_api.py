@@ -156,7 +156,8 @@ def test_list_default_merges_and_sorts_by_deadline(client):
         # model v3 (Phase 8.1)
         "kind", "eligibility", "entry_fee", "is_free", "place", "event_tz", "prizes", "application_required",
         "links", "winners_announced", "eligibility_warnings", "owned", "suggested_by",
-        "new", "hidden"}  # Phase 8.3
+        "new", "hidden",  # Phase 8.3
+        "reasons"}  # Phase 10.4 (empty unless sort=for_you)
 
 
 def test_list_no_merge_and_include_closed(client):
@@ -237,7 +238,7 @@ def test_detail(client, db):
     body = r.json()
     assert [x["name"] for x in body["rounds"]] == ["Idea Submission", "Prototype Submission"]
     assert body["rounds"][0] == {"name": "Idea Submission", "kind": "submission",
-                                 "starts_at": iso(d(1)), "ends_at": iso(d(7))}
+                                 "starts_at": iso(d(1)), "ends_at": iso(d(7)), "approximate": False}
     assert body["also_listed"][0]["uid"] == "luma:evt-alpha"
 
     client.post("/api/tracked", json={"uid": "luma:evt-alpha"}, headers=H)

@@ -119,11 +119,11 @@ def public_name(db: sqlite3.Connection, user_id: str) -> str | None:
     return row[1] if row is not None and row[0] == "github" and row[1] else None
 
 
-def suggest(db: sqlite3.Connection, user_id: str, listing: ListingFields, *, credit: bool = False,
-            now: datetime | None = None) -> Suggestion:
-    """Queue a suggestion for review, within the user's limits. ``credit``
-    needs a public user name (``NoPublicName``)."""
-    now = now or utcnow()
+def check_can_suggest(db: sqlite3.Connection, user_id: str, *, credit: bool, now: datetime) -> None:
+    """What ``suggest`` checks before it queues one: ``NoPublicName`` for credit
+    without a public user name, ``LimitReached`` past the user's limits.
+    Phase 10.1 asks first, so a confirmed draft isn't saved when its
+    suggestion would be refused."""
     if credit and public_name(db, user_id) is None:
         raise NoPublicName(NO_PUBLIC_NAME)
     pending = db.execute("SELECT COUNT(*) FROM suggestions WHERE user_id = ? AND status = ?",
@@ -132,6 +132,14 @@ def suggest(db: sqlite3.Connection, user_id: str, listing: ListingFields, *, cre
     today = db.execute("SELECT COUNT(*) FROM suggestions WHERE user_id = ? AND created_at > ?",
                        (user_id, _iso(now - timedelta(days=1)))).fetchone()[0]
     check_count(today, SUGGESTIONS_DAY_MAX, "suggestions a day")
+
+
+def suggest(db: sqlite3.Connection, user_id: str, listing: ListingFields, *, credit: bool = False,
+            now: datetime | None = None) -> Suggestion:
+    """Queue a suggestion for review, within the user's limits. ``credit``
+    needs a public user name (``NoPublicName``)."""
+    now = now or utcnow()
+    check_can_suggest(db, user_id, credit=credit, now=now)
     with db:
         cur = db.execute("INSERT INTO suggestions (user_id, data, status, created_at) VALUES (?, ?, ?, ?)",
                          (user_id, _data(listing, credit), PENDING, _iso(now)))

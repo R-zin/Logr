@@ -693,6 +693,125 @@ expect(/My hackathons/.test(await main(ada)), "her dashboard falls back to her o
   await boss.context().close();
 }
 
+// ===== Phase 10.1-10.2 (p10b): "From text or a link" on the Add page, with the server's fake extractor =====
+// Ada (her email is confirmed in 4b) pastes an announcement, sees each field with its confidence and quoted
+// words, corrects the name and saves; nothing existed before she did. The admin, with no confirmed email,
+// is refused; a LinkedIn link asks for the text.
+{
+  const p10 = await as("ada", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
+  await p10.goto(B + "/?no_prefs=1");
+  await signIn(p10);
+  const closes = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+  const announcement = `Pasted Hack 2027 is open! Register by ${closes} 18:00 IST at https://pasted.example.org/ - a thousand dollars in prizes.`;
+  await p10.goto(B + "/add/");
+  await p10.getByRole("heading", { name: "From text or a link" }).waitFor()
+    .then(() => ok("10.1: the Add page offers “From text or a link”"), () => fail("10.1: the Add page offers “From text or a link”"));
+  expect(/sent to this server's AI provider/.test(await main(p10)) && /LinkedIn posts: paste the text/.test(await main(p10)),
+    "10.1: it says the text goes to the AI provider, and that LinkedIn must be pasted");
+  const owned = async () => (await getJson(p10, "/api/hackathons?source=manual&include_closed=true&no_prefs=1")).items.filter((h) => h.title.startsWith("Pasted Hack"));
+  await p10.getByLabel("Paste the announcement").fill(announcement);
+  await p10.getByRole("button", { name: "Read it" }).click();
+  await p10.getByRole("heading", { name: "Check what Logr read" }).waitFor()
+    .then(() => ok("10.1: the draft is shown for review"), () => fail("10.1: the draft is shown for review"));
+  const review = await p10.getByTestId("draft-review").innerText();
+  expect(/Pasted Hack/.test(review) && /Sure/.test(review) && /Not sure: check it/.test(review) && /“Pasted Hack 2027”/.test(review),
+    "10.1: each field shows its confidence and the words it was read from");
+  expect((await owned()).length === 0, "10.1: nothing is saved before she confirms");
+  await p10.getByTestId("draft-review").getByLabel("Name", { exact: true }).fill("Pasted Hack 2027");
+  await p10.getByTestId("draft-review").getByRole("button", { name: "Save for me" }).click();
+  await p10.getByText("You added this hackathon").waitFor()
+    .then(() => ok("10.1: saved, and her hackathon's page opens"), () => fail("10.1: saved, and her hackathon's page opens"));
+  const saved = await owned();
+  expect(saved.length === 1 && saved[0].title === "Pasted Hack 2027" && saved[0].url === "https://pasted.example.org/",
+    "10.1: saved with her correction, as a hackathon only she sees");
+  const drafts = (await getJson(p10, "/api/ingest/drafts")).drafts;
+  expect(drafts.length === 1 && drafts[0].status === "saved" && drafts[0].saved_uid === saved[0].uid, "10.1: the draft is marked saved");
+  const linked = await wsFetch(p10, "POST", "/api/ingest", { url: "https://www.linkedin.com/posts/club_pasted-hack" });
+  expect(linked.status === 400 && linked.body?.paste_instead === true && /LinkedIn/.test(linked.body?.detail || ""),
+    "10.2: a LinkedIn link asks for the text instead");
+  // 10.2: what the browser extension does: a token, a POST with Bearer and no cookie, then the review link it opens
+  const made = await wsFetch(p10, "POST", "/api/tokens", { name: "e2e extension" });
+  expect(made.status === 201 && /^logr_pat_/.test(made.body?.token || ""), "10.2: Ada makes an access token");
+  const sent = await fetch(B + "/api/ingest", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${made.body.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Pasted Hack 2027 (from the extension), a thousand dollars in prizes.", source_kind: "extension", source_url: "https://pasted.example.org/news" }),
+  });
+  const extDraft = await sent.json();
+  expect(sent.status === 201 && extDraft.source_kind === "extension" && extDraft.id > 0, "10.2: the extension's request makes an extension draft");
+  await p10.goto(B + `/add/?draft=${extDraft.id}`);
+  await p10.getByRole("heading", { name: "Check what Logr read" }).waitFor()
+    .then(() => ok("10.2: the review link /add/?draft=ID opens that draft"), () => fail("10.2: the review link /add/?draft=ID opens that draft"));
+  await p10.getByTestId("draft-review").getByRole("button", { name: "Save for me" }).waitFor()
+    .then(() => ok("10.2: and it can be saved from there"), () => fail("10.2: and it can be saved from there"));
+  await p10.goto(B + "/add/?draft=999999");
+  await until(p10, /no such draft of yours/);
+  ok("10.2: a link to a draft that isn't there says so");
+  // the browser logs that expected 404 as a console error: take that one out of the list of problems
+  for (let i = problems.length - 1; i >= 0; i--) if (/^ada: console: .*404 \(Not Found\)/.test(problems[i])) problems.splice(i, 1);
+  // (the admin's first browser, still signed in: one more sign-in would meet the sign-in rate limit)
+  const refused = await wsFetch(admin, "POST", "/api/ingest", { text: announcement });
+  expect(refused.status === 403 && /confirm an email address/.test(refused.body?.detail || ""), "10.1: without a confirmed email, extraction is refused");
+  await p10.context().close();
+}
+// ===== end of Phase 10.1-10.2 (p10b) =====
+
+// --- Phase 10.4 (agent p10d): "For you" ---------------------------------------------------------
+{
+  const fy = await as("ada", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
+  await fy.goto(B + "/?no_prefs=1");
+  await signIn(fy);
+  const put = await fy.evaluate(() => fetch("/api/prefs/skills", { method: "PUT", headers: { "X-Requested-With": "logr", "Content-Type": "application/json" }, body: JSON.stringify({ value: "python, ai, web3" }) }).then((r) => r.status));
+  expect(put === 200, "for you: Ada saves her skills");
+  const list = await getJson(fy, "/api/hackathons?sort=for_you&no_prefs=1");
+  expect(list.items.length > 0 && list.sort_note == null && list.items.every((i) => i.reasons.length >= 1 && i.reasons.length <= 3),
+    "for you: every listing comes with one to three reasons");
+  await fy.goto(B + "/?no_prefs=1");
+  await fy.waitForLoadState("networkidle");
+  await fy.getByLabel("Sort by").selectOption("for_you");
+  await fy.waitForURL(/sort=for_you/);
+  await fy.getByTestId("for-you-reasons").first().waitFor().then(() => ok("for you: the sort menu shows the reasons on each row"), () => fail("for you: the sort menu shows the reasons on each row"));
+  const anon = await (await browser.newContext()).newPage();
+  await anon.route((url) => !url.href.startsWith(B), (route) => route.abort());
+  await anon.goto(B + "/?sort=for_you");
+  await until(anon, /sign in/i);
+  expect(/Sorted by deadline: sign in/.test(await main(anon)), "for you: signed out, the deadline order with a note");
+  await anon.context().close();
+  await fy.context().close();
+}
+
+// --- Phase 10.2 (c): an access token made and revoked in Settings ---------------
+// (a fresh admin session: Ada's account was disabled above)
+{
+  const ada = await as("admin", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36");
+  await ada.goto(B + "/?no_prefs=1");
+  await signIn(ada);
+  const myId = (await getJson(ada, "/api/me")).user?.id;
+  await ada.goto(B + "/settings/");
+  await until(ada, /Access tokens/);
+  await ada.getByLabel("Token name").fill("E2E laptop");
+  await ada.getByRole("button", { name: "Create token" }).click();
+  const tokenBox = ada.getByLabel(/Your new token/);
+  await tokenBox.waitFor({ timeout: 10_000 });
+  const token = await tokenBox.inputValue();
+  expect(/^logr_pat_[\w-]{20,}$/.test(token), "tokens: Settings shows the new token once");
+  expect(/E2E laptop/.test(await main(ada)) && /never used/.test(await main(ada)), "tokens: it is listed, never used");
+  const bearer = (path, init = {}) =>
+    fetch(B + path, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init.headers || {}) } });
+  const who = await bearer("/api/me");
+  expect(who.status === 200 && (await who.json()).user?.id === myId && !!myId, "tokens: GET /api/me with the token is its owner");
+  expect((await bearer("/api/tracked")).status === 403, "tokens: the token can't read the tracked list (403)");
+  expect((await bearer("/api/prefs/tz", { method: "PUT", body: JSON.stringify({ value: "UTC" }) })).status === 403,
+    "tokens: nor change a setting, with no CSRF header needed to be refused");
+  await ada.getByRole("button", { name: "Done" }).click();
+  await ada.getByRole("button", { name: "Revoke" }).first().click();
+  await until(ada, /No tokens yet/);
+  expect(!/E2E laptop/.test(await main(ada)), "tokens: revoked in Settings, it is no longer listed");
+  expect((await bearer("/api/me")).status === 401, "tokens: the revoked token gets 401");
+  expect(!/Forward emails to Logr/.test(await main(ada)), "tokens: no forwarding section on a server that doesn't read email");
+  await ada.context().close();
+}
+
 await browser.close();
 if (problems.length) { console.log("problems:\n  " + [...new Set(problems)].join("\n  ")); process.exitCode = 1; }
 console.log(process.exitCode ? "FAILED" : "all good");

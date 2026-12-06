@@ -78,6 +78,7 @@ jobs:
       - run: npm run lint -- --max-warnings 0
       - run: npm run typecheck
       - run: npm run test:sw  # Phase 9.5: the service worker (node:test, no browser)
+      - run: node --test ../extension/test/extension.test.mjs  # Phase 10.2: the browser extension (node:test, no browser)
       - run: npm run build
       - name: Dependency audit
         run: npm audit --audit-level=high

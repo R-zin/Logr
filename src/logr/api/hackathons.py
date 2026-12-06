@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
-from logr import discovery
+from logr import discovery, recommend
 from logr.cli import select_listings
 from logr.dedupe import Listing
 from logr.models import Hackathon, Kind, Mode, Source, to_utc
@@ -122,7 +122,13 @@ def list_hackathons(
     # 8.4: your own listings count too (a copy of the shared map only for a user who has some)
     own_seen = view.own_first_seen
     first_seen = {**merged.first_seen, **own_seen} if own_seen else merged.first_seen
-    rows = discovery.sort_listings(rows, sort, view.now, first_seen)
+    reasons: dict[str, list[str]] = {}
+    sort_note = None
+    if sort == "for_you":  # Phase 10.4: per user, computed here and never cached
+        ranked = recommend.rank(rows, _taste(view), view.now)
+        rows, reasons, sort_note = ranked.rows, ranked.reasons, ranked.note
+    else:
+        rows = discovery.sort_listings(rows, sort, view.now, first_seen)
     if since is None:
         since = discovery.last_visit(view.pref_values)
     new = {id(lst) for lst in rows if discovery.is_new(lst, first_seen, since)}
@@ -131,16 +137,35 @@ def list_hackathons(
     page = rows[offset: offset + limit]
     out = HackathonList(
         items=[view.listing_out(lst.primary, lst.others).model_copy(update={
-            "new": id(lst) in new, "hidden": any(h.uid in hidden for h in lst.all)}) for lst in page],
+            "new": id(lst) in new, "hidden": any(h.uid in hidden for h in lst.all),
+            "reasons": reasons.get(lst.primary.uid, [])}) for lst in page],
         total=len(rows),
         filter=f.to_dict(),
         saved=saved_name,
         now=view.now,
         new_since=since,
         new_count=len(new),
+        sort_note=sort_note,
     )
     # ``now`` differs on every request; the rest says whether anything changed
     return etag.model_response(request, out, private=view.user is not None, volatile={"now"})
+
+
+def _taste(view: ViewDep) -> recommend.Taste | None:
+    """The user's taste from what this request has read already: the tracked
+    board, hidden listings and preferences, and listings from the cached set
+    (delisted ones too: a past hackathon still says what you like). No query
+    of its own once the cache is warm."""
+    if view.user is None:
+        return None
+    by_uid = view.listings(include_delisted=True).by_uid
+    own = {**view.shared_listings, **view.own_listings}
+
+    def record_of(uid: str) -> Hackathon | None:
+        lst = by_uid.get(uid)
+        return next((h for h in lst.all if h.uid == uid), None) if lst is not None else own.get(uid)
+
+    return recommend.taste_of(view.tracked_map.values(), record_of, view.hidden, view.pref_values)
 
 
 @router.get("/hackathons/{uid}", response_model=HackathonDetail, dependencies=[TrackingScope])
@@ -158,7 +183,8 @@ def get_hackathon(uid: str, request: Request, view: ViewDep) -> Response:
         tracking = view.tracked_out(t) if t else None
     out = HackathonDetail(
         **dict(base),
-        rounds=[RoundOut(name=r.name, kind=r.kind.value, starts_at=r.starts_at, ends_at=r.ends_at) for r in h.rounds],
+        rounds=[RoundOut(name=r.name, kind=r.kind.value, starts_at=r.starts_at, ends_at=r.ends_at,
+                         approximate=r.approximate) for r in h.rounds],
         date_changes=[DateChangeOut(field=r["field"], old_value=r["old_value"], new_value=r["new_value"],
                                     changed_at=dt(r["changed_at"])) for r in view.store.history(uid)],
         first_seen_at=dt_or_none(meta.first_seen_at) if meta else None,

@@ -96,7 +96,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from logr import alerts, emailconfirm, limits, locks, migrations, netguard, unsubscribe
+from logr import alerts, emailconfirm, limits, llmextract, locks, migrations, netguard, unsubscribe
 from logr.catalog import Listings, load_listings
 from logr.dedupe import best_records
 from logr.discovery import NotInterested
@@ -779,6 +779,10 @@ def health_messages(store: Store, now: datetime) -> list[Message]:
                     text=f"The latest {source} sync{when} found far fewer listings with:\n{lines}\n\n"
                          "The source has probably changed its pages or API, and Logr is losing these "
                          "fields. Listings are still synced, but deadlines may be missing."))
+    # Phase 10.1: the month's LLM budget stopped extraction (the key holds the month: told once)
+    paused = llmextract.paused_notice(store.db, now)
+    if paused is not None:
+        out.append(Message(kind="health", key=paused[0], subject=paused[1], text=paused[2]))
     ok_times = [  # sources turned off (LOGR_SOURCES) aren't synced, so they don't count
         _parse_dt(row[0]) for row in store.db.execute(
             "SELECT r.finished_at, r.source FROM sync_runs r JOIN (SELECT MAX(id) id FROM sync_runs"
@@ -1906,3 +1910,23 @@ class WebhookChannel:
                        "hackathon_uid": msg.uid}
         _guarded_post(self.name, self._url, payload, allow_http=self.allow_http, transport=self.transport,
                       resolver=self.resolver)
+
+
+# --- Phase 10.2 (c): one-off account notices ------------------------------------------------------
+
+
+def queue_notice(db: sqlite3.Connection, user_id: str, msg: Message, config: NotifierConfig,
+                 now: datetime) -> list[str]:
+    """Keep ``msg`` (an account notice, such as "a draft from your forwarded
+    email is waiting") for the next pass to deliver, on each of the user's
+    channels that gets its kind (``notify_routes``). The pass then applies
+    quiet hours, the daily cap and retries as for any queued message. Returns
+    those channels (none: nothing is kept)."""
+    prefs = emailconfirm.usable_prefs(db, user_id, Preferences(db, user_id).all())
+    routes = routes_of(prefs)
+    names = [ch.name for ch in channels_for(prefs, config) if _routed(msg.kind, ch.name, routes)]
+    if names:
+        with db:
+            for name in names:
+                _enqueue(db, user_id, msg, name, now)
+    return names

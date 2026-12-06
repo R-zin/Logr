@@ -26,7 +26,7 @@ from fastapi.responses import RedirectResponse
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pydantic import BaseModel
 
-from logr import accounts, migrations
+from logr import accounts, apitokens, migrations
 
 SESSION_COOKIE = "logr_session"
 STATE_COOKIE = "logr_oauth_state"
@@ -155,7 +155,9 @@ def ensure_users_table(db_path: str) -> None:
 def current_user(request: Request) -> User | None:
     """FastAPI dependency. ``LOCAL_USER`` in local mode; in oauth mode the user
     from a valid session cookie (looked up in the users table), else None.
-    A tampered/expired cookie counts as no session."""
+    A tampered/expired cookie counts as no session. Phase 10.2: a request with
+    ``Authorization: Bearer`` is the token's user alone, in either mode, and
+    cookies aren't read; a token that doesn't work is 401, never a fallback."""
     cached = getattr(request.state, "logr_user", _MISSING)
     if cached is not _MISSING:
         return cast("User | None", cached)
@@ -235,6 +237,9 @@ def _serializer(config: AuthConfig, salt: str) -> URLSafeTimedSerializer:
 
 def _resolve_user(request: Request) -> User | None:
     config: AuthConfig = request.app.state.auth
+    token = bearer_token(request)
+    if token is not None:
+        return _token_user(request, token)
     if config.mode == "local":
         return LOCAL_USER
     raw = request.cookies.get(SESSION_COOKIE)
@@ -248,6 +253,61 @@ def _resolve_user(request: Request) -> User | None:
     request.state.logr_session_id = sid
     return User(id=row["id"], provider=row["provider"], login=row["login"], name=row["name"],
                 avatar_url=row["avatar_url"])
+
+
+# --- Phase 10.2: personal access tokens (logr.apitokens) ---------------------------------
+
+TOKEN_REFUSED = "an access token can't be used for this: sign in to Logr in your browser instead"
+
+
+def bearer_of(authorization: str | None) -> str | None:
+    """The token of an ``Authorization: Bearer <token>`` header value ("" for
+    a Bearer header without one), else None. Another scheme (say a reverse
+    proxy's Basic auth, which browsers send with every request) isn't Logr's."""
+    if authorization is None:
+        return None
+    scheme, _, rest = authorization.strip().partition(" ")
+    return rest.strip() if scheme.lower() == "bearer" else None
+
+
+def bearer_token(request: Request) -> str | None:
+    return bearer_of(request.headers.get("authorization"))
+
+
+def via_token(request: Request) -> bool:
+    """Whether this request signs in with an access token (the browser
+    extension, or a script) rather than a session."""
+    return bearer_token(request) is not None
+
+
+def _token_user(request: Request, token: str) -> User:
+    config: AuthConfig = request.app.state.auth
+    with _connect(request.app.state.db_path) as db:
+        row = apitokens.user_of(db, token, local_mode=config.mode == "local")
+    if row is None:  # unknown, revoked, expired, or its account is disabled: never a fallback to a cookie
+        raise HTTPException(401, "this access token doesn't work: it was revoked or has expired, or isn't one",
+                            headers={"WWW-Authenticate": "Bearer"})
+    if config.mode == "local":
+        return LOCAL_USER
+    return User(id=row["id"], provider=row["provider"], login=row["login"], name=row["name"],
+                avatar_url=row["avatar_url"])
+
+
+def check_token(request: Request) -> bool:
+    """App-wide, with the CSRF check (``logr.api.deps.csrf``): False when the
+    request has no ``Authorization: Bearer``. Else the token must work (401)
+    and the route must be one a token may call, ``apitokens.TOKEN_ROUTES``
+    (403); then True, and the request needs no CSRF header: it carries its
+    credential in a header no other site can make a browser send, and no
+    cookie is read."""
+    if not via_token(request):
+        return False
+    current_user(request)  # 401 for a token that doesn't work
+    route = request.scope.get("route")
+    method = "GET" if request.method == "HEAD" else request.method
+    if (method, getattr(route, "path", None)) not in apitokens.TOKEN_ROUTES:
+        raise HTTPException(403, TOKEN_REFUSED)
+    return True
 
 
 def current_session_id(request: Request) -> int | None:

@@ -97,6 +97,7 @@ export const SORT_LABEL: Record<Sort, string> = {
   newest: "Newest",
   starts: "Starts soonest",
   participants: "Most participants",
+  for_you: "For you",
 };
 
 const LEVEL_LABEL: Record<Level, string> = {

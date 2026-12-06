@@ -118,6 +118,7 @@ function Timeline({ rounds, tz, now }: { rounds: Round[]; tz: string; now: Date 
               <p className="mt-0.5 text-xs tabular-nums text-muted">
                 {r.starts_at ? formatShort(r.starts_at, tz, now) : "—"}
                 {r.ends_at && r.ends_at !== r.starts_at && <> → {formatShort(r.ends_at, tz, now)}</>}
+                {r.approximate && <Approx />}
                 {!past && (end || start) && (
                   <span className="ml-2 text-faint">
                     {current && end ? `ends ${relative(r.ends_at, now)}` : start && start > now ? `starts ${relative(r.starts_at, now)}` : ""}

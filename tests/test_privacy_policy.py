@@ -56,6 +56,12 @@ TABLES = {
     "tracked_notes": "your notes",
     "workspace_members": "your membership and role",
     "tracked_mutes": "which of its hackathons you muted",
+    # Phase 10: reading hackathons from text, forwarding email, access tokens, the AI provider's use
+    "ingest_drafts": "Logr keeps a draft for you to check",
+    "ingest_mailboxes": "a private address to forward announcements to and keeps its secret part",
+    "ingest_messages": "it keeps the email's message id and when it came, so that no email is read twice",
+    "api_tokens": "a fingerprint (hash) of the token, never the token itself",
+    "llm_usage": "Each time Logr asks the AI provider (below) to read a text for you",
 }
 
 # Phase 9.2: what other members see, and what a workspace keeps
@@ -118,7 +124,7 @@ def test_sign_in_providers_and_the_permissions_asked_for(privacy):
 def test_every_outside_service_is_named(privacy):
     section = privacy.split('<Section id="third-parties"', 1)[1].split("<Section ", 1)[0]
     for service in ("GitHub or Google", "The operator's email provider", "Telegram", "Discord", "ntfy", "Your webhook",
-                    "Hosting and backups:", "An AI (LLM) provider: not used today."):
+                    "Hosting and backups:", "An AI (LLM) provider", "Pages you ask Logr to read:"):
         assert f"<strong>{service}</strong>" in section, service
 
 
@@ -255,4 +261,76 @@ def test_the_four_parts_of_phase_9_together_are_described(privacy):
                   "your data download lists your workspaces and what you muted on each",
                   "and of each workspace board you open on it (with what its members added)",
                   "the copy of a workspace's board goes once you are no longer in that workspace"):
+        assert words in privacy, words
+
+
+def test_reading_hackathons_from_text_is_described(privacy, tmp_path):
+    # Phase 10: what an extraction keeps, what the provider gets, and what an account deletion leaves
+    from logr import ingest_policy, userdata
+    from logr.store import Store
+
+    db = Store(tmp_path / "p.db").db
+    columns = {t: {r[1] for r in db.execute(f"PRAGMA table_info({t})")} for t in ("ingest_drafts", "llm_cache")}
+    assert not {"text", "input", "input_text"} & columns["ingest_drafts"]  # only a fingerprint of the text
+    assert "user_id" not in columns["llm_cache"]  # the cache doesn't say who sent it
+    assert migrations.USER_FORGOTTEN == ("llm_usage",)
+    export = userdata.export_user(db, "nobody")
+    assert {"ingest_drafts", "api_tokens"} <= set(export) and "llm_usage" not in export
+    assert "linkedin.com" in ingest_policy.NEVER_FETCH
+    for words in ("The text you send is not kept, only those quoted words.",
+                  "Nothing becomes a hackathon until you confirm it",
+                  "they no longer say whose they were",
+                  "the provider's answer for a text (the details read and their quoted words, not the text and not who "
+                  "sent it)",
+                  "Token names are in your data download, never the fingerprints.",
+                  "drafts read from text and the names of your access tokens",
+                  "except that records of the AI provider's use stay, no longer saying whose they were",
+                  "Session tokens, access tokens, confirmation links and invite codes are stored only as fingerprints.",
+                  "with that address, today's date and your timezone",
+                  "Nothing else that identifies you is sent (not your name, email address or account)",
+                  "Logr reads no LinkedIn pages and none whose site asks automated programs to stay away"):
+        assert words in privacy, words
+    # whether it is on, and who it goes to, come from the server (GET /api/site: extraction, extraction_provider)
+    site_ts = (WEB / "lib" / "site.ts").read_text()
+    assert "<ExtractionState />" in privacy and "extraction: boolean" in site_ts
+    section = privacy.split("<strong>An AI (LLM) provider</strong>", 1)[1].split("</li>", 1)[0]
+    assert "PHASE 10" not in section  # Phase 10.1 (a) filled it in
+    assert "This server sends it to <ExtractionProvider />." in section and "extraction_provider" in site_ts
+    assert "Logr itself keeps only a fingerprint (hash) of the text and the draft read from it, never the text." \
+        in section
+    assert "<ForOperator> name the company behind that address" in section  # the country and their terms
+    legal = text("components/Legal.tsx")
+    for words in ("OpenRouter (",
+                  "Logr asks OpenRouter to use only hosts that don't keep or train on what they are sent",
+                  "a model server that the operator runs on their own network, so the text doesn't leave it",
+                  "reading text is off on this server"):
+        assert words in legal, words
+    # and what OpenRouter is promised there is what Logr asks it for
+    from logr.llmconfig import load
+    assert load({"LOGR_LLM_PROVIDER": "openrouter", "LOGR_LLM_API_KEY": "k", "LOGR_LLM_MODEL": "m"}
+                ).extra_body["provider"]["data_collection"] == "deny"
+
+
+def test_forwarded_email_tokens_and_the_extension_are_described(privacy):
+    # Phase 10.2 (c): what a token can do, whose mail is read, what the mailbox and
+    # the logs keep, and what the extension keeps in the browser
+    from logr import apitokens, logging_config, mailingest
+    assert apitokens.TOKEN_ROUTES == {("GET", "/api/me"), ("POST", "/api/ingest"), ("GET", "/api/ingest/drafts"),
+                                      ("GET", "/api/ingest/drafts/{draft_id}")}
+    assert "confirmed_at IS NOT NULL" in inspect.getsource(mailingest.senders)
+    assert "\\Deleted" in inspect.getsource(mailingest._done)
+    assert "logr_pat_" in logging_config.SECRET_WORDS.pattern
+    ext = Path(__file__).resolve().parents[1] / "extension"
+    assert "chrome.storage.local" in (ext / "options.js").read_text()
+    assert "localStorage" not in "".join(p.read_text() for p in ext.glob("*.js"))
+    for words in ("A token can only send text or a page to Logr, read the drafts that makes and see who it belongs to",
+                  "it can't read your tracked hackathons, change your settings or delete anything",
+                  "Logr reads only mail sent from one of your confirmed email addresses",
+                  "Attachments are never read, and each email is deleted from the server's mailbox once it has "
+                  "been read",
+                  "and so are access tokens and the secret part of your forwarding address",
+                  "<strong>The browser extension.</strong>",
+                  "<code>chrome.storage.local</code>), and nothing else",
+                  "on LinkedIn it sends only text you selected, never the page's address",
+                  "It has no analytics and sends nothing anywhere but your Logr server"):
         assert words in privacy, words

@@ -9,6 +9,7 @@ long-running process or a scheduler.
 |---|---|---|
 | Sync all sources | every 6 hours | the first sync waits 1 minute after start-up |
 | Notification pass | every 15 minutes | runs immediately at start-up |
+| Hack2skill rounds (Phase 10.3) | every hour | first run 5 minutes after start-up; does nothing until the LLM extractor is set up (`LOGR_LLM_*`). Reads at most 10 event pages a run (`limits.ROUND_CHECKS_PER_RUN`), each tracked Hack2skill event weekly; `logr rounds check [UID]` runs it by hand |
 
 Both jobs remember when they last succeeded (table `scheduler_state` in the
 database), so restarting the process does not re-sync if a sync ran recently.
@@ -389,6 +390,84 @@ start-up with a message.
 | `LOGR_CONTACT_EMAIL` | Where people send privacy requests, questions and takedown requests. Must be an email address. |
 | `LOGR_GRIEVANCE_NAME` / `LOGR_GRIEVANCE_EMAIL` | The grievance officer India's DPDP Act asks you to publish. Default: `LOGR_OPERATOR_NAME` and `LOGR_CONTACT_EMAIL`. |
 | `LOGR_SOURCES` | Comma-separated sources to use: `devpost,devfolio,unstop,hack2skill,luma,hackclub,mlh,hackquest,hackerearth`, or `none`. Default (unset or empty): `devpost,devfolio,unstop,hack2skill,luma`. `hackclub`, `mlh`, `hackquest` and `hackerearth` are off until named here, because their owners haven't agreed yet (MLH's terms allow only non-commercial use: ask first). A misspelled name stops start-up. A source left out is not synced (scheduler, `logr sync`), its listings disappear from every public list, search and calendar at once, and health checks ignore it. Hackathons users already track stay visible to them. Untracked listings of the source are deleted at the next prune (after every scheduled sync, or `logr prune`). See [SOURCES.md](SOURCES.md) for takedown requests. |
+
+### Reading hackathons from text: the LLM extractor (Phase 10)
+
+Off unless set. With it, users can paste a post, give a page's address or
+forward an email, and Logr proposes a listing for them to check and save. Any
+OpenAI-compatible Chat Completions API works. Setting any of the provider,
+base URL, model or key switches it on; then every value is checked when
+`logr serve` and `logr daemon` start, and a wrong one stops them with a message
+naming the variable (never showing the key). `GET /api/site` says only whether
+extraction is available (`extraction: true|false`). What users paste is sent
+to the provider you choose: name it on the privacy page (the sentence marked
+`[Operator: ...]`), and prefer one that doesn't keep or train on requests.
+
+| Variable | What it does |
+|---|---|
+| `LOGR_LLM_PROVIDER` | `openrouter`, `nim` (NVIDIA NIM) or `custom` (default when only a base URL is set). OpenRouter is asked to route only to endpoints that honour the JSON schema and don't collect data, and reports each request's cost. |
+| `LOGR_LLM_BASE_URL` | The API's address, up to `/v1` (e.g. `https://api.openai.com/v1`). Required with `custom`; defaults to the preset's otherwise (a self-hosted NIM: set it). https, or http only to this machine, a private address or a container name. |
+| `LOGR_LLM_API_KEY` | The provider's key. Secret: never logged or shown. Required for OpenRouter and NVIDIA's hosted NIM. |
+| `LOGR_LLM_MODEL` | The model id, e.g. `meta-llama/llama-3.3-70b-instruct`. Required. |
+| `LOGR_LLM_FALLBACK_MODEL` | Optional: a second model tried when the first fails or answers badly. |
+| `LOGR_LLM_JSON_MODE` | How the answer's format is asked for: `auto` (default: tried in order and remembered per model), `json_schema`, `guided_json` (vLLM, NIM), `json_object` or `prompt`. |
+| `LOGR_LLM_EXTRA_BODY` | Optional JSON object merged into every request (e.g. `{"reasoning": {"effort": "low"}}`), over the preset's. It can't set the model, messages, tools or output format. |
+| `LOGR_LLM_PRICE_IN_PER_M` / `LOGR_LLM_PRICE_OUT_PER_M` | US dollars per million input / output tokens, to count the budget. Required except with OpenRouter, which reports the cost (0 for a model you host). An answer that reports no usage at all is counted as an estimate (characters / 3 tokens) at these prices, or at 0.005 USD a request when none are set, so the budget always grows. |
+| `LOGR_LLM_BUDGET_USD` | The most spent in a calendar month, over all users (default `10`). When it is reached, extraction pauses until the next month. |
+| `LOGR_LLM_USER_DAILY` | Extractions one user may start in a day (default `10`). It and the budget are checked in the same database transaction that records the request, so simultaneous requests can't pass together; a request that never finished (the process died) stops counting after 10 minutes and is marked `error` in `llm_usage`. |
+| `LOGR_LLM_MAX_INPUT_TOKENS` | The most text sent per request, in tokens (default `24000`). Longer pages are shortened, keeping the beginning and the parts with dates, and the user is told. |
+| `LOGR_LLM_MAX_OUTPUT_TOKENS` | The longest answer, in tokens (default `2000`; raise it for reasoning models). |
+
+`LOGR_LLM_EXTRA_BODY` can also remove one of Logr's defaults by setting it to
+`null` (e.g. `{"temperature": null}` for a model that refuses a temperature).
+Requests use temperature 0, a 60-second timeout, and are retried after a 429
+or 5xx (honouring `Retry-After`); a timeout is not retried. The provider's
+address is trusted (it is not checked like the pages users ask Logr to read)
+and is sent no user id or email. Only users with a confirmed email address may
+extract. Answers are cached for `llm_cache_days` by the text, the source and
+the day in the user's timezone, so the same text the same day costs nothing.
+When the monthly budget or a user's daily cap would be passed, the request is
+refused before it is sent; on the budget, the admins are told once, in the
+health messages. `GET /api/site` names the provider's preset and host
+(`extraction_provider`, never the model or key; no host for a local or private
+address) for the privacy page.
+
+```sh
+logr llm status            # settings (never the key), this month's cost, usage per day, JSON formats found
+logr llm status --json
+logr llm test              # one tiny canned extraction (costs one request; exit 2 when off, 1 on failure)
+```
+
+To choose a model, run `scripts/eval_extractor.py` with `LOGR_LLM_*` set for
+each candidate: it sends the 32 invented samples in `tests/fixtures/eval/`
+and reports dates right to the minute and timezone, absent dates left null,
+title and link exact, cost and time per sample (targets 95%, 98%, 95%, 95%).
+It costs money and is never run in CI.
+
+### Forwarded email (Phase 10.2)
+
+Off unless set; it also needs the LLM extractor above. Users get a private
+address `ingest+<token>@LOGR_INGEST_DOMAIN` in Settings and forward
+announcements to it. Route all mail for that domain (or at least for
+`ingest+*`, i.e. plus-addressing / subaddressing) to **one mailbox used only by
+Logr**, reachable over IMAP with TLS (port 993; plain IMAP and STARTTLS aren't
+supported). `logr serve` and `logr daemon` poll it every 5 minutes; `logr
+ingest-mail` does one poll by hand. Set all four of the domain, host, user and
+password, or none: a partial or wrong value stops `logr serve` at start with a
+message naming the variable (the password is never shown).
+
+| Variable | What it does |
+|---|---|
+| `LOGR_INGEST_DOMAIN` | The domain of users' addresses, e.g. `in.logr.example.org`. Give it MX records pointing at your mail host, and make sure that host checks SPF/DKIM/DMARC and adds an `Authentication-Results` header: Logr drops mail whose topmost header says `dmarc=fail`. |
+| `LOGR_INGEST_LOCAL_PART` | The part before the `+` (default `ingest`). |
+| `LOGR_INGEST_IMAP_HOST` / `LOGR_INGEST_IMAP_PORT` | The IMAP server (port default `993`, TLS, certificate checked). |
+| `LOGR_INGEST_IMAP_USER` / `LOGR_INGEST_IMAP_PASSWORD` | The mailbox's login. Secret: never logged. Use an app password. |
+| `LOGR_INGEST_IMAP_FOLDER` | The folder read (default `INBOX`). Only unread mail is looked at. |
+| `LOGR_INGEST_IMAP_DONE_FOLDER` | Optional: move read mail here instead of deleting it. The privacy page says forwarded mail is deleted once read: if you set this, empty the folder regularly and change that sentence. |
+
+Logr reads a message only if it is from one of the addressee's confirmed email
+addresses, so users must confirm an address under Notifications first. Mail it
+won't read (unknown address, another sender, over 1 MB) is deleted unread.
 
 ### Logs and error reporting
 

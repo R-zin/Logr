@@ -1,0 +1,15 @@
+body { font: 14px/1.5 system-ui, sans-serif; margin: 0; color: #1c1917; background: #fafaf9; }
+main { max-width: 32rem; margin: 2rem auto; padding: 0 1rem; }
+label { display: block; margin-top: 1rem; font-weight: 600; }
+input { width: 100%; box-sizing: border-box; padding: .5rem; margin-top: .25rem; border: 1px solid #d6d3d1; border-radius: .375rem; font: inherit; }
+.row { display: flex; gap: .5rem; margin-top: 1rem; }
+button { padding: .4rem .9rem; border: 1px solid #a8a29e; border-radius: .375rem; background: #fff; font: inherit; cursor: pointer; }
+button[type="submit"] { background: #1c1917; color: #fff; border-color: #1c1917; }
+#status { min-height: 1.5em; }
+.note { color: #57534e; font-size: 12px; }
+@media (prefers-color-scheme: dark) {
+  body { color: #e7e5e4; background: #1c1917; }
+  input, button { background: #292524; color: inherit; border-color: #57534e; }
+  button[type="submit"] { background: #e7e5e4; color: #1c1917; }
+  .note { color: #a8a29e; }
+}

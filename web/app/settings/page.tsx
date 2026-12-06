@@ -7,6 +7,7 @@ import { NotifySettings } from "@/components/NotifySettings";
 import { ProfileSettings } from "@/components/ProfileSettings";
 import { SyncPanel } from "@/components/SyncPanel";
 import { FeedWorkspacesSetting } from "@/components/Workspaces";
+import { InputsSettings } from "@/components/Inputs";
 import { ErrorState, InlineError, PageHeader, PageSection, SavedNote, SignInButtons, Skeleton, useDocTitle } from "@/components/ui";
 import { api, ApiError, type PrefKey, type SavedSearch } from "@/lib/api";
 import { useSession } from "@/lib/session";
@@ -183,6 +184,7 @@ function Settings() {
           <NotifySettings className="mt-10" />
           <CalendarFeed className="mt-10" />
           <FeedWorkspacesSetting />
+          <InputsSettings className="mt-10" />
           <AccountSettings className="mt-10" />
         </>
       )}

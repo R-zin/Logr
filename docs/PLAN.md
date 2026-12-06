@@ -673,6 +673,79 @@ Evaluation: hold out your last 10 tracked hackathons and see how many land in th
 - Budget limits stop extraction when they are reached.
 - Recommendations beat the deadline sort.
 
+**Status of Phase 10:** built by a contract agent, then four agents in parallel (the AI-model client and extractor; the ingestion API, CLI and dashboard; tokens, forwarded email and the browser extension; Hack2skill rounds and "For you"), then a merge agent for the one clash between two of them. Two adversarial reviewers (security, correctness) found 15 problems, each proven by a failing test; a fixer fixed them, and every fix was checked by reverting it (the agents' 40+ reverts, and 4 more by the lead).
+- **10.1 extractor:**
+  - an OpenAI-compatible client (OpenRouter, NVIDIA NIM, any other) that finds the strictest JSON mode the server accepts and remembers it;
+  - Logr, not the model, converts every date to UTC;
+  - every quoted piece of evidence is checked against the text, and a missing one drops that field to low confidence;
+  - a monthly budget and a daily cap per user, checked and reserved in one transaction;
+  - `logr llm status|test`, an admin section, and the provider named on the privacy page.
+- **10.2 inputs:** pasted text or a link becomes a draft you review (each field shows its confidence and quote); nothing is saved without a confirming call. Forwarded email (a personal address, only from your confirmed addresses). Personal access tokens, allowed on four routes only. The "Save to Logr" extension (it never fetches LinkedIn; it sends only selected text).
+- **10.3 Hack2skill rounds:** read weekly from tracked events' pages through the extractor, with back-off; a moved round alerts, a first appearance doesn't.
+- **10.4 "For you":** no AI model; explainable (1 to 3 reasons per listing).
+- **Merging found:** the extension's review link opened nothing (now it opens its draft); two agents had each written their own draft step (now one).
+- **The review found (proved, then fixed):**
+  - a hostile page or robots.txt could freeze the server: quadratic HTML parsing, a robots.txt wildcard pattern that took minutes, deeply nested JSON that caused errors;
+  - two concurrent requests could both pass the daily cap;
+  - a one-character quote counted as evidence;
+  - part of an API key could reach the logs;
+  - page shortening could drop the real date line; an over-large robots.txt made Logr refuse a whole site;
+  - drafts ignored a changed timezone; email forwarded as an attachment gave no text; a mail server without MOVE failed the message;
+  - a link with a password in it was stored and sent to the provider;
+  - a provider answer without token counts cost nothing; a reworded and moved round was kept twice.
+- **Not verified:**
+  - any real AI provider (none was called; model quality against the targets in §6 needs the evaluation run on candidate models, which costs money);
+  - a real Hack2skill page (it may need JavaScript);
+  - a real IMAP server, and the extension in a real browser.
+- **Evaluation:** "For you" put the held-out hackathons in the top 10 for 47 of 80 on 8 made-up users, against 29 of 80 for the deadline order; the demo database has too little history to evaluate.
+- **Owner decisions:**
+  - which model to use (run `scripts/eval_extractor.py` on 2 or 3 candidates);
+  - Hack2skill's permission is still not asked, and its rounds default to Asia/Kolkata;
+  - a user at their daily cap can tell whether someone else submitted the same text (cache hits skip the cap);
+  - cached results keep a deleted user's quoted text up to 14 days;
+  - "For you" with a workspace selected may use the workspace's tracking;
+  - the email "move to folder" option keeps mail the privacy page says is deleted;
+  - local mode also accepts mail from your own notification address;
+  - 30 page fetches per user per hour;
+  - drafts kept 30 days, even if discarded;
+  - robots.txt answering 401 or 403 refuses the site (stricter than RFC 9309 on purpose).
+
+**Phase 10 contract** (the shared foundation; the four parts below build on it in parallel and add no migration step):
+- **Schema, migration step 8** (all of Phase 10's):
+  - `api_tokens(id, user_id, name, token_hash UNIQUE, prefix, created_at, last_used_at, expires_at, revoked_at)`;
+  - `llm_usage(id, user_id NULL, at, purpose, base_url, model, json_mode, input_tokens, output_tokens, cost_usd, cached 0|1, outcome)`;
+  - `llm_cache(key PK, result, created_at)`, keyed by `extract.cache_key`;
+  - `llm_formats(base_url, model, json_mode, recorded_at, PK(base_url, model))`;
+  - `ingest_drafts(id, user_id, created_at, source_kind text|url|email|extension, source_url, input_sha256, draft, status pending|saved|discarded, saved_uid)`;
+  - `ingest_mailboxes(user_id PK, address_token UNIQUE, created_at)`;
+  - `ingest_messages(user_id, message_id, received_at, draft_id, PK(user_id, message_id))`;
+  - `round_checks(uid PK, last_checked_at, next_check_at, last_outcome)`.
+
+  Account deletion deletes a user's tokens, drafts, mailbox and message ids, and sets `llm_usage.user_id` to NULL (`migrations.USER_FORGOTTEN`), so the monthly budget still counts the cost. The export (still version 2) adds `ingest_drafts` and `api_tokens` (names and dates, never hashes) for the user to read. `logr prune` applies the ages in `limits.py`: drafts and message ids 30 days, cache 14 days, usage anonymized after 35 days and deleted after 400, revoked or expired tokens 30 days after, and `round_checks` of listings that no longer exist.
+- **Extraction** (`logr.extract`):
+  - `Extraction` is the model's answer (flat, every field nullable, `Value[T]` with confidence and evidence, `DateValue` in the event's local time);
+  - `strict_schema()`; `cache_key(model, text)`;
+  - `to_draft(extraction, input_text, user_tz, now, *, source_url, truncated) -> Draft` converts dates with `zoneinfo`, checks every quote, and maps to `manual.ListingFields`;
+  - `Draft.listing_fields(**edits)` is what a confirmed draft saves with `manual.add`;
+  - the `Extractor` protocol is `extract(text, *, source_url, user_tz, now, purpose, user_id) -> Draft`, raising `ExtractorUnavailable(reason)` or `ExtractorError`;
+  - `get_extractor(db, config=None)`; `FakeExtractor` for tests.
+- **Inputs:**
+  - `pagetext.page_text` / `html_to_text` turn a page into text;
+  - `pagetext.cap_input(text, max_tokens)` returns `(text, truncated)`;
+  - `netguard.fetch(url, *, max_bytes, timeout, accept, check) -> Page` is the SSRF-guarded GET, re-checking every hop;
+  - `ingest_policy.fetch_text(url) -> (final_url, text)` adds LinkedIn refused, robots.txt and bot walls, and raises `CantFetch` / `PasteInstead` with a message for the user.
+- **Settings:** `llmconfig.load() -> LLMConfig | None` (checked at start); limits are in `logr.limits` (`INGEST_*`, `API_TOKEN*`, `LLM_*`).
+- **Who builds what:**
+  - (a) builds the OpenAI-compatible client behind `get_extractor`, recording `llm_usage`, `llm_cache` and `llm_formats`;
+  - (b) builds `POST /api/ingest`, confirming a draft, and `logr add --from`;
+  - (c) builds IMAP plus-addresses (`ingest_mailboxes`, `ingest_messages`), personal access tokens (`api_tokens`, stored only as a hash) and the extension;
+  - (d) builds Hack2skill rounds (`round_checks`, purpose `round_check`, `user_id` None) and "For you".
+- **Rules for all four:**
+  - never store the input text, only `input_sha256` and the draft;
+  - never send a user id to the provider;
+  - fetch only through `ingest_policy`;
+  - nothing is saved until the user confirms.
+
 ---
 
 ## 4. Shared workspaces (Phase 9.2)

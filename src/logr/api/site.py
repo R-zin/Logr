@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from logr import accounts, emailconfirm, notify, retention
+from logr import accounts, emailconfirm, extract, limits, llmconfig, notify, retention
 from logr.auth import AuthConfig
 from logr.notify import NotifierConfig
 from logr.sources import CONNECTORS
@@ -90,6 +90,20 @@ class RetentionOut(BaseModel):
     retry_days: int
     invite_days: int
     trash_days: int  # Phase 9.4: an untracked hackathon stays in the trash this long
+    # Phase 10 (logr.limits)
+    draft_days: int
+    ingest_message_days: int
+    llm_cache_days: int
+    llm_usage_user_days: int
+    llm_usage_days: int
+    api_token_gone_days: int
+
+
+class ExtractionProviderOut(BaseModel):
+    """Phase 10.1: who reads text for this server, for the privacy page."""
+
+    preset: str  # openrouter, nim or custom (LOGR_LLM_PROVIDER)
+    host: str | None  # the provider's host; None for a server on a private network (not named)
 
 
 class SiteOut(BaseModel):
@@ -98,6 +112,8 @@ class SiteOut(BaseModel):
     sign_in: list[str]
     channels: ChannelsOut
     retention: RetentionOut
+    extraction: bool  # Phase 10: whether reading hackathons from text (the LLM extractor) is set up here
+    extraction_provider: ExtractionProviderOut | None = None  # never the model or the key
 
 
 def retention_periods() -> RetentionOut:
@@ -108,6 +124,9 @@ def retention_periods() -> RetentionOut:
         email_link_hours=int(emailconfirm.LINK_TTL.total_seconds() // 3600),
         retry_days=notify.RETRY_FOR.days, invite_days=accounts.INVITE_DAYS,
         trash_days=retention.TRASH_DAYS,
+        draft_days=limits.INGEST_DRAFT_DAYS, ingest_message_days=limits.INGEST_MESSAGE_DAYS,
+        llm_cache_days=limits.LLM_CACHE_DAYS, llm_usage_user_days=limits.LLM_USAGE_USER_DAYS,
+        llm_usage_days=limits.LLM_USAGE_DAYS, api_token_gone_days=limits.API_TOKEN_GONE_DAYS,
     )
 
 
@@ -123,4 +142,12 @@ def site_info(request: Request, store: StoreDep) -> SiteOut:
         sign_in=sorted(auth.providers),  # none in local mode
         channels=ChannelsOut(email=notifier.email_enabled, telegram=notifier.telegram_enabled, discord=True),
         retention=retention_periods(),
+        extraction=extract.available(request.app.state.llm),  # never the model or key
+        extraction_provider=_provider(request.app.state.llm),
     )
+
+
+def _provider(config: llmconfig.LLMConfig | None) -> ExtractionProviderOut | None:
+    if config is None:
+        return None
+    return ExtractionProviderOut(preset=config.provider, host=config.public_host())

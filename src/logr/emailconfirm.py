@@ -88,3 +88,15 @@ def mark_bounced(db: sqlite3.Connection, user_id: str, address: str) -> None:
     with db:
         db.execute("UPDATE email_addresses SET bounced_at=? WHERE user_id=? AND address=?",
                    (iso(utcnow()), user_id, address))
+
+
+def has_confirmed(db: sqlite3.Connection, user_id: str) -> bool:
+    """The user has an address they confirmed that doesn't bounce (the local
+    user is exempt). Phase 10.1: only they may have text read by the AI
+    provider (``extract.email_verified``), so an account made in a moment
+    can't spend the server's budget."""
+    if not needs_confirmation(user_id):
+        return True
+    migrations.migrate(db)
+    return db.execute("SELECT 1 FROM email_addresses WHERE user_id=? AND confirmed_at IS NOT NULL"
+                      " AND bounced_at IS NULL LIMIT 1", (user_id,)).fetchone() is not None

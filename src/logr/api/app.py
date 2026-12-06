@@ -11,7 +11,7 @@ from starlette.routing import Match, Mount
 from starlette.types import Scope
 
 from logr import auth as auth_mod
-from logr import limits
+from logr import limits, llmconfig
 from logr.auth import AuthConfig
 from logr.catalog import ListingsCache
 from logr.logging_config import AccessTiming
@@ -20,13 +20,16 @@ from logr.logging_config import server_log_config as log_config
 from logr.notify import NotifierConfig
 from logr.store import enabled_sources
 
-from . import account, admin, feeds, hackathons, health, searches, security, site, sync, tracking
+from . import account, admin, feeds, hackathons, health, llm_admin, searches, security, site, sync, tracking
 from . import controls as controls_routes
 from . import discovery as discovery_routes
+from . import ingest as ingest_routes
+from . import mailbox as mailbox_routes  # Phase 10.2 (c)
 from . import manual as manual_routes
 from . import portfolio as portfolio_routes
 from . import stats as stats_routes
 from . import suggestions as suggestion_routes
+from . import tokens as token_routes  # Phase 10.2 (c)
 from . import workspaces as workspace_routes
 from .bodylimit import BodyLimit
 from .deps import csrf
@@ -58,6 +61,7 @@ def create_app(
     # Phase 7.4-7.5: bad LOGR_SOURCES or operator details stop the server here (ValueError)
     enabled_sources()
     site_config = site.SiteConfig.from_env()
+    llm_config = llmconfig.load()  # Phase 10: LOGR_LLM_*; None = extraction is off
     # CSRF is an app-wide dependency so it covers every router, auth's included.
     app = FastAPI(title="Logr", docs_url="/api/docs" if docs else None, redoc_url=None,
                   openapi_url="/api/openapi.json", dependencies=[Depends(csrf)])
@@ -65,6 +69,7 @@ def create_app(
     app.state.auth = config
     app.state.notifier = notifier_config
     app.state.site = site_config
+    app.state.llm = llm_config
     app.state.limiter = RateLimiter()
     app.state.listings = ListingsCache()  # merged listings between requests (logr.catalog)
     app.add_middleware(BodyLimit)  # 413 over bodylimit.MAX_BODY; inside the rate limit, which counts it
@@ -94,7 +99,12 @@ def create_app(
     app.include_router(stats_routes.router)  # Phase 9.5: the Stats page
     app.include_router(portfolio_routes.router)  # Phase 9.5: GET /api/portfolio
     app.include_router(controls_routes.router)  # Phase 9.3: mutes, one-click unsubscribe
+    app.include_router(llm_admin.router)  # Phase 10.1: GET /api/admin/llm
     workspace_routes.install(app)  # Phase 9.2: shared workspaces, invites, and their 404/403/409
+    app.include_router(ingest_routes.router)  # Phase 10.1-10.2: drafts read from text or a link
+    # Phase 10.2 (c): personal access tokens and the forwarding address
+    app.include_router(token_routes.router)
+    app.include_router(mailbox_routes.router)
 
     if static_dir is not None and Path(static_dir).is_dir():
         app.router.routes.append(_StaticMount("/", app=security.DashboardFiles(directory=static_dir),

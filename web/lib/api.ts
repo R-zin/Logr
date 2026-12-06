@@ -124,6 +124,8 @@ export interface ListingOut {
   // Discover (lists only); marked "not interested" (seen with include_hidden).
   new: boolean;
   hidden: boolean;
+  /** Phase 10.4, with sort=for_you only: 1 to 3 short reasons for its place. */
+  reasons?: string[];
 }
 
 export type Kind = "hackathon" | "ideathon" | "quiz" | "case_study" | "other";
@@ -132,8 +134,8 @@ export const KINDS: Kind[] = ["hackathon", "ideathon", "quiz", "case_study", "ot
 export type OpenTo = "student" | "professional" | "high_school";
 export const OPEN_TO: OpenTo[] = ["student", "professional", "high_school"];
 /** GET /api/hackathons ?sort= */
-export type Sort = "deadline" | "prize" | "newest" | "starts" | "participants";
-export const SORTS: Sort[] = ["deadline", "prize", "newest", "starts", "participants"];
+export type Sort = "deadline" | "prize" | "newest" | "starts" | "participants" | "for_you";
+export const SORTS: Sort[] = ["deadline", "for_you", "prize", "newest", "starts", "participants"];
 export type Level = "high_school" | "undergrad" | "grad" | "professional";
 
 export interface Eligibility {
@@ -206,6 +208,8 @@ export interface HackathonList {
   /** What `new` is measured from; null: nothing is new (a first visit). */
   new_since: string | null;
   new_count: number;
+  /** Phase 10.4: why sort=for_you kept the deadline order (no history yet, signed out). */
+  sort_note?: string | null;
 }
 
 export interface Round {
@@ -213,6 +217,8 @@ export interface Round {
   kind: RoundKind;
   starts_at: string | null;
   ends_at: string | null;
+  /** Phase 10.3: read from an event page without a time or a stated zone. */
+  approximate?: boolean;
 }
 
 export interface DateChange {
@@ -988,3 +994,143 @@ export const workspacesApi = {
   myBoard: () => request<TrackedOut[]>("GET", "/tracked", { query: noScope }),
 };
 
+// ===== Phase 10.1-10.2 (p10b): hackathons read from text or a link ===========================
+
+export type Confidence = "high" | "medium" | "low";
+
+/** How far to trust one value of a draft. */
+export interface DraftField {
+  confidence: Confidence;
+  /** The words of the text it was read from (shortened). */
+  evidence: string | null;
+  /** false: the quote isn't in the text; null: Logr's own value (the page's address). */
+  evidence_found: boolean | null;
+  /** A date without a time, or in a zone the text doesn't state. */
+  approximate: boolean;
+  /** A date: the zone it was read in. */
+  tz: string | null;
+}
+
+export type DraftStatus = "pending" | "saved" | "discarded";
+
+/** POST /api/ingest, GET /api/ingest/drafts/{id}: what an extraction proposes. */
+export interface IngestDraft {
+  id: number;
+  created_at: string;
+  source_kind: "text" | "url" | "email" | "extension";
+  source_url: string | null;
+  status: DraftStatus;
+  saved_uid: string | null;
+  is_hackathon: boolean;
+  reason: string | null;
+  /** Within what POST /api/hackathons takes; title and url may be missing. */
+  values: Omit<ListingIn, "title" | "url"> & { title: string | null; url: string | null };
+  fields: Record<string, DraftField>;
+  /** Read from the text, shown, not saved. */
+  hints: { eligibility: string | null; entry_fee: string | null };
+  warnings: string[];
+  truncated: boolean;
+}
+
+export interface IngestSaved {
+  draft: IngestDraft;
+  hackathon: ListingOut;
+  suggestion: Suggestion | null;
+  tracked: TrackedOut | null;
+}
+
+export const ingestApi = {
+  /** Exactly one of text or url. 403 without a confirmed email; 429/503 at the daily cap or budget. */
+  read: (body: { text?: string; url?: string; tz?: string }) => request<IngestDraft>("POST", "/ingest", { body }),
+  /** One of your drafts (the link in a notice or from the browser extension opens it). */
+  get: (id: number) => request<IngestDraft>("GET", `/ingest/drafts/${id}`),
+  drafts: (status?: DraftStatus) => request<{ drafts: IngestDraft[] }>("GET", "/ingest/drafts", { query: { status } }),
+  /** The confirmation: saved as a hackathon added by hand. `workspaceId` with `track`: on that board. */
+  save: (
+    id: number,
+    body: { listing: Partial<ListingIn>; override_not_hackathon?: boolean; suggest?: boolean; credit?: boolean; track?: boolean },
+    workspaceId?: number | null,
+  ) => request<IngestSaved>("POST", `/ingest/drafts/${id}/save`, { body, query: { workspace_id: workspaceId ?? undefined } }),
+  discard: (id: number) => request<void>("DELETE", `/ingest/drafts/${id}`),
+};
+// ===== end of Phase 10.1-10.2 (p10b) =========================================================
+
+
+// --- Phase 10.1 (a): the AI provider that reads hackathons from text (admins) ---
+
+export interface LLMStatus {
+  configured: boolean;
+  /** Never the API key: api_key is "set" or "not set". */
+  settings: {
+    provider: "openrouter" | "nim" | "custom";
+    base_url: string;
+    host: string | null;
+    model: string;
+    fallback_model: string | null;
+    json_mode: string;
+    api_key: string;
+    budget_usd: number;
+    user_daily: number;
+    max_input_tokens: number;
+    max_output_tokens: number;
+    price_in_per_m: number | null;
+    price_out_per_m: number | null;
+    cost_from_response: boolean;
+  } | null;
+  month: { start: string; spent_usd: number; budget_usd: number | null; paused: boolean; stopped_this_month: boolean };
+  days: {
+    day: string;
+    requests: number;
+    cached: number;
+    failed: number;
+    input_tokens: number;
+    output_tokens: number;
+    cost_usd: number;
+  }[];
+  models: { model: string; requests: number; cost_usd: number }[];
+  formats: { base_url: string; model: string; json_mode: string; recorded_at: string }[];
+}
+
+export const llmAdminApi = {
+  status: () => request<LLMStatus>("GET", "/admin/llm"),
+};
+
+// --- personal access tokens and the forwarding address (Phase 10.2) -----------
+
+export interface ApiToken {
+  id: number;
+  name: string;
+  /** Its first characters, to tell your tokens apart. */
+  prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  expired: boolean;
+}
+
+export interface ApiTokenCreated {
+  /** Shown once: the server keeps only its hash. */
+  token: string;
+  api_token: ApiToken;
+}
+
+export interface Mailbox {
+  /** This server reads forwarded email. */
+  available: boolean;
+  /** null: turned off */
+  address: string | null;
+  created_at: string | null;
+  /** Mail to the address must come from one of these (your confirmed addresses). */
+  senders: string[];
+}
+
+export const inputsApi = {
+  tokens: () => request<{ tokens: ApiToken[] }>("GET", "/tokens"),
+  createToken: (name: string, expires_days: number | null) =>
+    request<ApiTokenCreated>("POST", "/tokens", { body: { name, expires_days } }),
+  revokeToken: (id: number) => request<void>("DELETE", `/tokens/${id}`),
+  mailbox: () => request<Mailbox>("GET", "/mailbox"),
+  mailboxOn: () => request<Mailbox>("POST", "/mailbox"),
+  mailboxRotate: () => request<Mailbox>("POST", "/mailbox/rotate"),
+  mailboxOff: () => request<void>("DELETE", "/mailbox"),
+};

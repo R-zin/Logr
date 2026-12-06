@@ -17,7 +17,7 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 
 from logr import auth, notify
-from logr.api import create_app
+from logr.api import create_app, ratelimit
 from logr.auth import AuthConfig
 
 USERS = {"admin": {"id": 42, "login": "admin", "name": "Admin"}, "ada": {"id": 7, "login": "ada", "name": "Ada"}}
@@ -57,6 +57,9 @@ class FakeSMTP:
 
 notify.smtplib.SMTP = FakeSMTP  # type: ignore[misc]
 db, static, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+# The browser test signs in about 20 times from one address; the real limit (30 per 10 minutes, so 15 sign-ins) is
+# checked by its own tests, and would stop this script a few steps from the end.
+ratelimit.AUTH = ratelimit.Limit("auth", 200, 600)
 os.environ.setdefault("LOGR_WORKSPACES", "on")  # Phase 9.2: the two-user workspace steps
 cfg = AuthConfig.from_env({"LOGR_AUTH": "oauth", "LOGR_SESSION_SECRET": "x" * 40, "LOGR_GITHUB_CLIENT_ID": "id",
                            "LOGR_GITHUB_CLIENT_SECRET": "s", "LOGR_ADMINS": "github:42",
@@ -91,5 +94,29 @@ def fake_unsubscribe_token(user: str, kind: str):
 
     return {"token": unsubscribe.make(cfg.session_secret or "", user, kind)}
 
+
+# --- Phase 10.1 (agent p10b): a fake extractor, so "From text or a link" shows and answers offline ---
+def _install_fake_extractor() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from logr import extract, llmconfig
+
+    closes = (datetime.now(UTC) + timedelta(days=20)).date()
+    canned = extract.Extraction.model_validate({
+        "is_hackathon": True, "reason": "a hackathon with a deadline",
+        "title": {"value": "Pasted Hack", "confidence": "high", "evidence": "Pasted Hack 2027"},
+        "url": {"value": "https://pasted.example.org/", "confidence": "medium",
+                "evidence": "https://pasted.example.org/"},
+        "prize": {"value": "$1,000", "confidence": "low", "evidence": "a thousand dollars in prizes"},
+        "registration_closes": {"local": f"{closes} 18:00", "tz": "Asia/Kolkata", "tz_source": "stated",
+                                "evidence": f"Register by {closes} 18:00 IST", "confidence": "high"},
+    })
+    fake = extract.FakeExtractor({"Pasted Hack": canned})
+    extract.get_extractor = lambda db, config=None: fake  # the test harness only
+    app.state.llm = llmconfig.LLMConfig(provider="custom", base_url="http://127.0.0.1:9/v1", model="fake")
+
+
+_install_fake_extractor()
+# --- end of Phase 10.1 (p10b) ---
 
 uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

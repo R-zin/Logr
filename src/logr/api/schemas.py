@@ -87,6 +87,8 @@ class ListingOut(BaseModel):
     # user's last look at Discover; marked "not interested" (with include_hidden)
     new: bool = False
     hidden: bool = False
+    # Phase 10.4, with ?sort=for_you only: 1 to 3 short reasons for its place
+    reasons: list[str] = []
 
 
 class HackathonList(BaseModel):
@@ -99,6 +101,8 @@ class HackathonList(BaseModel):
     # and how many of ``total`` are new
     new_since: UTCDateTime | None = None
     new_count: int = 0
+    # Phase 10.4: why ?sort=for_you kept the deadline order (no history yet, signed out)
+    sort_note: str | None = None
 
 
 class RoundOut(BaseModel):
@@ -106,6 +110,7 @@ class RoundOut(BaseModel):
     kind: str
     starts_at: UTCDateTime | None
     ends_at: UTCDateTime | None
+    approximate: bool = False  # Phase 10.3: read from an event page without a time or a stated zone
 
 
 class DateChangeOut(BaseModel):

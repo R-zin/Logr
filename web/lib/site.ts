@@ -21,6 +21,10 @@ export interface SiteInfo {
   sign_in: string[];
   /** Reminder channels this server can deliver. */
   channels: { email: boolean; telegram: boolean; discord: boolean };
+  /** Phase 10: whether reading hackathons from text (the LLM extractor, LOGR_LLM_*) is set up. */
+  extraction: boolean;
+  /** Phase 10.1: who reads the text (null when extraction is off); host null for a server on a private network. */
+  extraction_provider: { preset: "openrouter" | "nim" | "custom"; host: string | null } | null;
   /** Retention periods the code uses. */
   retention: {
     session_idle_days: number;
@@ -33,6 +37,13 @@ export interface SiteInfo {
     invite_days: number;
     /** Phase 9.4: how long an untracked hackathon stays in the trash. */
     trash_days: number;
+    /** Phase 10: drafts read from text, ids of emails read, the extractor's cache and usage records, ended access tokens. */
+    draft_days: number;
+    ingest_message_days: number;
+    llm_cache_days: number;
+    llm_usage_user_days: number;
+    llm_usage_days: number;
+    api_token_gone_days: number;
   };
 }
 

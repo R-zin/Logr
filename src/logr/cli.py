@@ -7,7 +7,8 @@ kind, country, who it's open to and entry fee, sorts five ways, and with
 Tracking: ``logr track/untrack/mark/mine/note/repo/team/todo``; Phase 9.4:
 ``logr links``, ``logr outcome``, ``logr archive``, ``logr trash``, ``logr restore``,
 and ``logr portfolio`` (9.5).
-Hackathons added by hand: ``logr add``, ``logr edit``, ``logr remove``.
+Hackathons added by hand: ``logr add``, ``logr edit``, ``logr remove``; Phase
+10.1: ``logr add --from URL|-`` reads one from a page or text, ``logr drafts``.
 Saved searches and preferences: ``logr search ...``, ``logr prefs ...``.
 Reminders and calendar: ``logr notify``, ``logr daemon``, ``logr ics``, ``logr feed-url``.
 """
@@ -38,16 +39,24 @@ from pydantic import ValidationError
 from logr import (
     accounts,
     alerts,
+    apitokens,
     discovery,
     error_reporting,
+    extract,
     ics,
+    ingest,
+    ingest_policy,
     limits,
+    llmcli,
+    llmconfig,
     locks,
     logging_config,
+    mailingest,
     manual,
     migrations,
     notify,
     portfolio,
+    recommend,
     retention,
     scopes,
     stats,
@@ -57,7 +66,7 @@ from logr import (
 )
 from logr.dedupe import Listing, group
 from logr.models import Hackathon, Kind, Links, Mode, Prize, Source, in_zone, owner_key, to_utc, utcnow
-from logr.scheduler import Scheduler, luma_scope, resolve_admins
+from logr.scheduler import Scheduler, default_rounds_fn, luma_scope, resolve_admins
 from logr.scopes import Role, Scope
 from logr.searches import (
     ALERTS,
@@ -367,6 +376,13 @@ def _base_filter(args: argparse.Namespace, ctx: Ctx) -> tuple[str | None, Filter
     return name, f
 
 
+def _taste(ctx: Ctx, own: list[tuple[Hackathon, str]], prefs: dict[str, str]) -> recommend.Taste:
+    """Phase 10.4: the local user's taste (``recommend.taste_of``)."""
+    records = {h.uid: h for h in ctx.store.all(include_delisted=True)} | {h.uid: h for h, _ in own}
+    return recommend.taste_of(ctx.tracked_map().values(), records.get,
+                              discovery.NotInterested(ctx.store.db).uids(), prefs)
+
+
 def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
     now = utcnow()
     saved_name, base = _base_filter(args, ctx)
@@ -384,7 +400,13 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
     if not args.include_hidden:
         rows = discovery.without_hidden(rows, discovery.NotInterested(ctx.store.db).uids())
     first_seen = ChainMap({h.uid: seen for h, seen in own}, ctx.store.first_seen())  # your own count too
-    rows = discovery.sort_listings(rows, args.sort, now, first_seen)
+    reasons: dict[str, list[str]] = {}
+    sort_note = None
+    if args.sort in ("for-you", "for_you"):  # Phase 10.4
+        ranked = recommend.rank(rows, _taste(ctx, own, prefs), now)
+        rows, reasons, sort_note = ranked.rows, ranked.reasons, ranked.note
+    else:
+        rows = discovery.sort_listings(rows, args.sort, now, first_seen)
     since = discovery.last_visit(prefs)
     new = {id(lst) for lst in rows if discovery.is_new(lst, first_seen, since)}
     if args.new:
@@ -417,6 +439,7 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
                 "tracked_status": t.status.value if t else None,
                 "eligibility_warnings": warnings_of(lst),
                 "new": id(lst) in new,
+                "reasons": reasons.get(h.uid, []),
             })
         json.dump(out, sys.stdout, indent=2)
         print()
@@ -438,6 +461,8 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
         return 0
 
     tz = ctx.tz
+    if sort_note:
+        print(sort_note)
     using = f"Saved search '{saved_name}': {base.describe()}." if saved_name and base is not None else ""
     if not rows:
         print("No hackathons match. Run `logr sync` first, or widen the filters.")
@@ -454,6 +479,8 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
         marks = [m for m, on in (("★", tracked_of(lst)), ("•", id(lst) in new), ("!", warnings_of(lst))) if on]
         title = "".join(f"{m} " for m in marks) + h.title
         print(f"{when:<22} {left:>8}  {_src_label(lst):<16} {h.mode:<7} {_clip(title, 60)}")
+        if reasons.get(h.uid):
+            print(f"{'':<50}for you: {' · '.join(reasons[h.uid])}")
         if args.verbose:
             kind = nd.label if nd else "no deadline published"
             print(f"{'':<50}{kind} · {h.uid} · {h.url}")
@@ -669,6 +696,8 @@ def _check_log_format() -> None:
         scopes.workspaces_enabled()  # LOGR_WORKSPACES
         limits.workspaces_per_user()  # LOGR_WORKSPACES_PER_USER (Phase 9.2)
         limits.workspace_members()  # LOGR_WORKSPACE_MEMBERS
+        llmconfig.load()  # LOGR_LLM_* (Phase 10): the message never holds the API key
+        mailingest.MailConfig.from_env()  # LOGR_INGEST_* (Phase 10.2): never shows the IMAP password
     except ValueError as exc:
         raise CliError(str(exc), 2) from None
 
@@ -706,7 +735,8 @@ def _make_scheduler(args: argparse.Namespace) -> Scheduler:
     _notifier_config()  # fail fast on a bad LOGR_SMTP_PORT etc.
     _admins()
     return Scheduler(args.db, sync_every=timedelta(hours=args.sync_every),
-                     notify_every=timedelta(minutes=args.notify_every))
+                     notify_every=timedelta(minutes=args.notify_every),
+                     rounds_fn=default_rounds_fn(args.db))  # Phase 10.3: does nothing until LOGR_LLM_* is set
 
 
 def _wait_for_shutdown() -> None:
@@ -954,6 +984,67 @@ def cmd_users_disable(args: argparse.Namespace, ctx: Ctx) -> int:
     return 0
 
 
+# --- Phase 10.2 (c): personal access tokens and forwarded email ---------------------
+
+
+def cmd_tokens_create(args: argparse.Namespace, ctx: Ctx) -> int:
+    info, token = apitokens.create(ctx.store.db, args.user, args.name, days=args.days)
+    until = f"until {_day(info.expires_at)} UTC" if info.expires_at else "until you revoke it"
+    print(f"Access token #{info.id} \"{info.name}\" for {args.user}, {until}:")
+    print(f"  {token}")
+    print("The token is shown only now: paste it into the Logr extension's options (or your script).",
+          file=sys.stderr)
+    return 0
+
+
+def cmd_tokens_ls(args: argparse.Namespace, ctx: Ctx) -> int:
+    rows = apitokens.tokens_of(ctx.store.db, args.user)
+    if not rows:
+        print(f"No access tokens for {args.user}. Make one with `logr tokens create NAME`.")
+        return 0
+    now = accounts.utcnow()
+    for t in rows:
+        state = "expired" if t.expired(now) else (f"expires {_day(t.expires_at)}" if t.expires_at else "no expiry")
+        print(f"  #{t.id:<4} {t.prefix}…  {t.name:<24.24} made {_day(t.created_at)}, "
+              f"last used {_day(t.last_used_at)}, {state}")
+    return 0
+
+
+def cmd_tokens_revoke(args: argparse.Namespace, ctx: Ctx) -> int:
+    if not apitokens.revoke(ctx.store.db, args.user, args.id):
+        raise CliError(f"no access token #{args.id} for {args.user} (or it's revoked already)")
+    print(f"Revoked access token #{args.id}: it stopped working.")
+    return 0
+
+
+def cmd_ingest_mail(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Read the forwarding mailbox once (the scheduler does it every few minutes)."""
+    try:
+        config = mailingest.MailConfig.from_env()
+    except ValueError as exc:
+        raise CliError(str(exc), 2) from None
+    if config is None:
+        raise CliError("forwarded email isn't set up: set LOGR_INGEST_DOMAIN and LOGR_INGEST_IMAP_HOST, "
+                       "LOGR_INGEST_IMAP_USER and LOGR_INGEST_IMAP_PASSWORD (docs/DEPLOY.md)", 2)
+    notifier = _notifier_config()
+    try:
+        extractor = extract.get_extractor(ctx.store.db)
+    except extract.ExtractorUnavailable as exc:
+        raise CliError(f"reading forwarded email needs the extractor (LOGR_LLM_*): {exc}", 2) from None
+    try:
+        rep = mailingest.poll(ctx.store.db, config, extractor, notifier)
+    except (OSError, mailingest.imaplib.IMAP4.error) as exc:
+        raise CliError(f"couldn't read the mailbox on {config.imap_host}: {str(exc)[:200]}") from None
+    if rep.busy:
+        print("Another poll is reading the mailbox; it reads what has arrived.")
+        return 0
+    print(f"Read {rep.seen} message(s): {rep.drafts} draft(s), {rep.duplicates} already read, "
+          f"{rep.unknown_address} to no address that's on, {rep.wrong_sender} not from a confirmed address, "
+          f"{rep.too_big} too big, {rep.unreadable} that couldn't be read (their users were told), "
+          f"{rep.failed} failed (marked read and left in the mailbox).")
+    return 1 if rep.failed else 0
+
+
 def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
     p = retention.prune(ctx.store.db, utcnow(), dry_run=args.dry_run)
     verb = "Would remove" if args.dry_run else "Removed"
@@ -963,8 +1054,54 @@ def cmd_prune(args: argparse.Namespace, ctx: Ctx) -> int:
           f"(+{p.date_changes} date changes), {p.sessions} expired sessions, "
           f"{p.disabled_listings} listings from sources turned off (LOGR_SOURCES) that nobody tracks, "
           f"{p.trash} untracked hackathons in the trash > {retention.TRASH_DAYS} days, "
-          f"{p.invite_emails} addresses of expired workspace invites.")
+          f"{p.invite_emails} addresses of expired workspace invites, "
+          f"{p.drafts} drafts (> {limits.INGEST_DRAFT_DAYS} days), "
+          f"{p.ingest_messages} ids of forwarded emails (> {limits.INGEST_MESSAGE_DAYS} days), "
+          f"{p.llm_cache} cached extractions (> {limits.LLM_CACHE_DAYS} days), "
+          f"{p.llm_usage} extraction usage records (> {limits.LLM_USAGE_DAYS} days; "
+          f"{p.llm_usage_forgotten} more no longer say whose, > {limits.LLM_USAGE_USER_DAYS} days), "
+          f"{p.api_tokens} access tokens revoked or expired > {limits.API_TOKEN_GONE_DAYS} days ago, "
+          f"{p.round_checks} round checks of listings that are gone.")
     return 0
+
+
+# --- Phase 10.3: Hack2skill rounds --------------------------------------------------------------
+
+
+def cmd_rounds_check(args: argparse.Namespace, ctx: Ctx) -> int:
+    """Read the rounds of tracked Hack2skill events now: those due, or UID."""
+    from logr import extract, rounds
+
+    if args.uid is not None:
+        try:
+            rounds.checkable(ctx.store, args.uid)
+        except ValueError as exc:
+            raise CliError(str(exc), 2) from None
+    try:
+        extractor = extract.get_extractor(ctx.store.db)
+    except extract.ExtractorUnavailable as exc:
+        raise CliError(f"{exc} Rounds are read by the LLM extractor: set LOGR_LLM_PROVIDER, LOGR_LLM_MODEL and "
+                       "the others in docs/DEPLOY.md.", 1) from None
+    now = utcnow()
+    rep = rounds.run(ctx.store, now, extractor, uids=[args.uid] if args.uid else None)
+    if rep.busy:
+        raise CliError("another round check is running; try again in a minute", 1)
+    for c in rep.checks:
+        mark = "✗" if c.outcome in rounds.FAILED else "✓"
+        what = {"ok": f"{c.rounds} round(s)", "no_rounds": f"no rounds on the page ({c.rounds} kept)"}.get(
+            c.outcome, f"{c.outcome}: {c.message}")
+        when = f" · next {_fmt_dt(c.next_check_at, ctx.tz)}" if c.next_check_at else ""
+        print(f"  {mark} {c.uid}  {what}{when}")
+        for _, field, old, new in c.changes:
+            print(f"      ↳ {field}: {old or '—'} → {new or '—'}")
+    if not rep.checks and not rep.paused:
+        print("Nothing to check: no tracked Hack2skill event is due.")
+    if rep.waiting:
+        print(f"{rep.waiting} more due: the next run reads them (at most {limits.ROUND_CHECKS_PER_RUN} pages a run).")
+    if rep.paused:
+        print(f"Stopped: {rep.message}", file=sys.stderr)
+        return 1
+    return 1 if rep.checks and all(c.outcome in rounds.FAILED for c in rep.checks) else 0
 
 
 def cmd_feed_url(args: argparse.Namespace, ctx: Ctx) -> int:
@@ -1480,13 +1617,16 @@ def _listing_changes(args: argparse.Namespace, ctx: Ctx) -> dict[str, Any]:
     return out
 
 
+def _problems(exc: ValidationError) -> str:
+    return "; ".join((f"{'.'.join(map(str, e['loc']))}: " if e["loc"] else "") + e["msg"].removeprefix(
+        "Value error, ") for e in exc.errors())
+
+
 def _fields(data: dict[str, Any]) -> manual.ListingFields:
     try:
         return manual.ListingFields.model_validate(data)
     except ValidationError as exc:
-        problems = [(f"{'.'.join(map(str, e['loc']))}: " if e["loc"] else "") + e["msg"].removeprefix("Value error, ")
-                    for e in exc.errors()]
-        raise CliError("; ".join(problems), 2) from None
+        raise CliError(_problems(exc), 2) from None
 
 
 def _own(ctx: Ctx, uid: str) -> Hackathon:
@@ -1497,8 +1637,214 @@ def _own(ctx: Ctx, uid: str) -> Hackathon:
 
 
 def cmd_add(args: argparse.Namespace, ctx: Ctx) -> int:
+    if args.source is not None:
+        return _add_from(args, ctx)
+    if args.title is None or args.url is None:
+        raise CliError("give the hackathon's TITLE and URL, or --from URL (or --from - for text on stdin) to read "
+                       "them from a page", 2)
+    if args.yes or args.anyway:
+        raise CliError("--yes and --anyway go with --from", 2)
     h = manual.add(ctx.store, LOCAL_USER, _fields(_listing_changes(args, ctx)))
     print(f"Added {h.title} ({h.uid}). Only you see it; `logr track {h.uid}` for reminders.")
+    return 0
+
+
+# --- Phase 10.1: hackathons read from a page or text --------------------------
+
+_DRAFT_FIELDS = (("title", "Title"), ("url", "Link"), ("organizer", "Organizer"), ("mode", "Mode"),
+                 ("location", "Location"), ("kind", "Kind"), ("prize", "Prize"), ("themes", "Themes"),
+                 ("team_size_min", "Smallest team"), ("team_size_max", "Largest team"),
+                 ("registration_opens_at", "Registration opens"), ("registration_closes_at", "Registration closes"),
+                 ("submission_deadline", "Submission deadline"), ("starts_at", "Starts"), ("ends_at", "Ends"),
+                 ("eligibility", "Eligibility (not saved)"), ("entry_fee", "Entry fee (not saved)"))
+_FROM = {"text": "pasted text", "email": "a forwarded email", "extension": "the browser extension"}
+
+
+def _ask(question: str, *, from_tty: bool) -> str:
+    """The user's answer to ``question``. When stdin was the text (``--from
+    -``), it is read from the terminal itself; without one, ``CliError``."""
+    if not from_tty:
+        try:
+            return input(question)
+        except EOFError:
+            return ""
+    try:
+        with open("/dev/tty", encoding="utf-8") as tty:
+            print(question, end="", flush=True)
+            return tty.readline()
+    except OSError:
+        raise CliError("the text came on stdin and there's no terminal to ask on: add --yes to save the draft, "
+                       "or see it with `logr drafts`", 2) from None
+
+
+def _machine_zone() -> str | None:
+    """The IANA name of this machine's timezone, if it can be told."""
+    candidates = [os.environ.get("TZ", "").lstrip(":")]
+    try:
+        link = os.path.realpath("/etc/localtime")
+        if "zoneinfo/" in link:
+            candidates.append(link.split("zoneinfo/", 1)[1])
+    except OSError:
+        pass
+    for name in candidates:
+        if name and name != "UTC" and extract.zone(name) is not None and "/" in name:
+            return name
+    return None
+
+
+def _zone_for_dates(ctx: Ctx) -> str:
+    """Dates the text gives without a timezone are read in the display
+    timezone (an IANA name), else in this machine's own zone by name (``TZ``,
+    or what /etc/localtime points to: so a date in July is read with July's
+    offset), else at its current UTC offset."""
+    if ctx.tz is not None and ctx.tz_name:
+        return ctx.tz_name
+    if (name := _machine_zone()) is not None:
+        return name
+    minutes = int((datetime.now().astimezone().utcoffset() or timedelta(0)).total_seconds() // 60)
+    return f"UTC{'+' if minutes >= 0 else '-'}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+
+
+def _read_from(source: str) -> tuple[str, str, str | None]:
+    """(text, source kind, the page's address) for ``--from``."""
+    if source == "-":
+        text = sys.stdin.read(limits.INGEST_TEXT_CHARS + 1)
+        if len(text) > limits.INGEST_TEXT_CHARS:
+            raise CliError(f"the text is too long: at most {limits.INGEST_TEXT_CHARS} characters. Keep only the "
+                           "part about the hackathon.", 2)
+        if not text.strip():
+            raise CliError("there's nothing to read: the text on stdin is empty", 2)
+        return text, "text", None
+    if not source.lower().startswith(("http://", "https://")):
+        raise CliError("--from takes a page's address (https://...) or - for text on stdin", 2)
+    try:
+        url, text = ingest_policy.fetch_text(source)
+    except ingest_policy.PasteInstead as exc:
+        raise CliError(f"{exc}\n  Copy the text into a file, then: logr add --from - < FILE") from None
+    except ingest_policy.CantFetch as exc:
+        raise CliError(str(exc)) from None
+    if not text.strip():
+        raise CliError("Logr found no text on that page. Copy its text into a file, then: logr add --from - < FILE")
+    return text, "url", url
+
+
+def _where(rec: ingest.DraftRecord) -> str:
+    return (rec.source_url or "a page") if rec.source_kind == "url" else _FROM.get(rec.source_kind, rec.source_kind)
+
+
+def _draft_value(value: Any, ctx: Ctx, approximate: bool) -> str:
+    if isinstance(value, datetime):
+        return f"{_fmt_dt(value, ctx.tz, approximate)} ({ctx.tz_label})"
+    if isinstance(value, list):
+        return ", ".join(map(str, value))
+    return str(value.value if isinstance(value, Mode | Kind) else value)
+
+
+def _print_draft(rec: ingest.DraftRecord, ctx: Ctx, *, reused: bool = False) -> None:
+    """The draft with each field's confidence and the words it was read from."""
+    d = rec.draft
+    state = "not saved yet" if rec.status == ingest.PENDING else rec.status
+    print(f"Draft #{rec.id} from {_where(rec)} ({state})"
+          + (": you already had this one, so it wasn't read again." if reused else ":"))
+    shown = d.values.model_dump() | d.hints.model_dump()
+    for name, label in _DRAFT_FIELDS:
+        value, info = shown.get(name), d.fields.get(name)
+        if value is None or value == [] or value is Mode.UNKNOWN:
+            continue
+        tags = [info.confidence] if info else []
+        if info and info.approximate:
+            tags.append("approximate")
+        if info and info.evidence_found is False:
+            tags.append("quote not found in the text")
+        print(f"  {label}: {_draft_value(value, ctx, bool(info and info.approximate))}"
+              + (f"  [{', '.join(tags)}]" if tags else ""))
+        if info and info.evidence:
+            print(f"      “{info.evidence}”")
+    if d.warnings:
+        print("Check:")
+        for w in d.warnings:
+            print(f"  ! {w}")
+
+
+def _save_draft(args: argparse.Namespace, ctx: Ctx, rec: ingest.DraftRecord, *, from_tty: bool) -> int:
+    """Ask (unless --yes), then save the draft with the options' changes on top."""
+    if rec.status != ingest.PENDING:
+        raise CliError(f"draft #{rec.id} was " + ("already saved" if rec.status == ingest.SAVED else rec.status))
+    changes = _listing_changes(args, ctx)
+    odd = not rec.draft.is_hackathon
+    if odd and args.yes and not args.anyway:
+        raise CliError("this draft doesn't look like a hackathon: to save it all the same, add --anyway", 2)
+    if not args.yes:
+        question = ("Save it anyway, although it doesn't look like a hackathon? [y/N] " if odd and not args.anyway
+                    else "Save it? [y/N] ")
+        if _ask(question, from_tty=from_tty).strip().lower() not in ("y", "yes"):
+            print(f"Not saved. The draft is kept for {limits.INGEST_DRAFT_DAYS} days: `logr drafts save {rec.id}` "
+                  f"saves it (with logr add's options to change it), `logr drafts discard {rec.id}` drops it.")
+            return 0
+    try:
+        done = ingest.save(ctx.store, LOCAL_USER, rec.id, changes, override_not_hackathon=odd)
+    except ingest.NotPending as exc:
+        raise CliError(str(exc)) from None
+    except ValidationError as exc:
+        raise CliError(f"{_problems(exc)} (give it with logr add's options: `logr drafts save {rec.id} ...`)",
+                       2) from None
+    h = done.hackathon
+    print(f"Added {h.title} ({h.uid}). Only you see it; `logr track {h.uid}` for reminders.")
+    return 0
+
+
+def _add_from(args: argparse.Namespace, ctx: Ctx) -> int:
+    zone = _zone_for_dates(ctx)  # a bad --tz stops here, before anything is read
+    try:
+        extractor = extract.get_extractor(ctx.store.db)
+    except extract.ExtractorUnavailable as exc:
+        raise CliError(str(exc)) from None
+    text, kind, source_url = _read_from(args.source)
+    try:
+        rec, created = ingest.create(ctx.store.db, LOCAL_USER, text, source_kind=kind, source_url=source_url,
+                                     extractor=extractor, user_tz=zone)
+    except (extract.ExtractorUnavailable, extract.ExtractorError) as exc:
+        raise CliError(str(exc)) from None
+    _print_draft(rec, ctx, reused=not created)
+    return _save_draft(args, ctx, rec, from_tty=args.source == "-")
+
+
+def _draft(ctx: Ctx, draft_id: int) -> ingest.DraftRecord:
+    try:
+        return ingest.get(ctx.store.db, LOCAL_USER, draft_id)
+    except ingest.NotFound:
+        raise CliError(f"no draft #{draft_id} (see `logr drafts`)") from None
+
+
+def cmd_drafts(args: argparse.Namespace, ctx: Ctx) -> int:
+    drafts = ingest.mine(ctx.store.db, LOCAL_USER)
+    if not drafts:
+        print("No drafts. `logr add --from URL` (or --from - for text on stdin) reads a hackathon into one.")
+        return 0
+    for r in drafts:
+        odd = "" if r.draft.is_hackathon else "  (not a hackathon)"
+        status = f"{r.status} as {r.saved_uid}" if r.saved_uid else r.status
+        print(f"  #{r.id}  {status:<9}  {_day(r.created_at)}  {r.draft.values.title or '(no title)'}{odd}"
+              f"  from {_where(r)}")
+    print(f"Drafts are deleted after {limits.INGEST_DRAFT_DAYS} days. `logr drafts show|save|discard ID`.")
+    return 0
+
+
+def cmd_drafts_show(args: argparse.Namespace, ctx: Ctx) -> int:
+    _print_draft(_draft(ctx, args.id), ctx)
+    return 0
+
+
+def cmd_drafts_save(args: argparse.Namespace, ctx: Ctx) -> int:
+    return _save_draft(args, ctx, _draft(ctx, args.id), from_tty=False)
+
+
+def cmd_drafts_discard(args: argparse.Namespace, ctx: Ctx) -> int:
+    try:
+        ingest.discard(ctx.store.db, LOCAL_USER, _draft(ctx, args.id).id)
+    except ingest.NotPending as exc:
+        raise CliError(f"{exc}: delete the hackathon instead (`logr remove UID`)") from None
+    print(f"Discarded draft #{args.id}.")
     return 0
 
 
@@ -1788,6 +2134,11 @@ def _add_listing_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--team-max", type=int, metavar="N")
 
 
+def _add_draft_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--yes", "-y", action="store_true", help="save the draft without asking")
+    p.add_argument("--anyway", action="store_true", help="save it even though the draft says it isn't a hackathon")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="logr", description="Find hackathons and track their deadlines.")
     p.add_argument("--db", type=Path, default=DEFAULT_DB, help=f"SQLite file (default {DEFAULT_DB}, or $LOGR_DB)")
@@ -1818,8 +2169,9 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--format", "-f", choices=["table", "json", "csv"], default="table")
     ls.add_argument("--verbose", "-v", action="store_true", help="show uid, url and other listings")
     # Phase 8.3
-    ls.add_argument("--sort", choices=list(discovery.SORTS), default="deadline",
-                    help="deadline (default), prize, newest (first seen), starts (soonest) or participants")
+    ls.add_argument("--sort", choices=[x.replace("_", "-") for x in discovery.SORTS], default="deadline",
+                    help="deadline (default), prize, newest (first seen), starts (soonest), participants, or "
+                         "for-you (your skills, what you track and hide; with reasons)")
     ls.add_argument("--include-hidden", action="store_true", help="also show listings marked not interested")
     ls.add_argument("--new", action="store_true", help="only listings new since you last looked (--mark-seen)")
     ls.add_argument("--mark-seen", action="store_true",
@@ -1915,10 +2267,34 @@ def build_parser() -> argparse.ArgumentParser:
     pn.add_argument("--dry-run", action="store_true", help="only say what would be removed")
     pn.set_defaults(fn=cmd_prune)
 
+    # Phase 10.3
+    rd = sub.add_parser("rounds", help="Hack2skill rounds, read from tracked events' pages by the LLM extractor")
+    rds = rd.add_subparsers(dest="rounds_cmd", required=True)
+    rc = rds.add_parser("check", help="read the rounds of tracked Hack2skill events now (those due, or UID)")
+    rc.add_argument("uid", nargs="?", help="one tracked Hack2skill listing, read even if it isn't due")
+    rc.set_defaults(fn=cmd_rounds_check)
+
     fu = sub.add_parser("feed-url", help="calendar subscription URL (Google/Apple/Outlook)")
     fu.add_argument("--rotate", action="store_true", help="replace the secret token; the old URL stops working")
     fu.add_argument("--base", metavar="URL", help="server URL (default $LOGR_BASE_URL, then http://127.0.0.1:8000)")
     fu.set_defaults(fn=cmd_feed_url)
+
+    # Phase 10.2 (c): personal access tokens (the browser extension's) and forwarded email
+    tk = sub.add_parser("tokens", help="personal access tokens for the browser extension: create, ls, revoke")
+    tks = tk.add_subparsers(dest="tokens_cmd", required=True)
+    tkc = tks.add_parser("create", help="make a token (shown once)")
+    tkc.add_argument("name", help="what it's for, e.g. \"Firefox on my laptop\"")
+    tkc.add_argument("--days", type=_positive_int, default=None, metavar="N",
+                     help=f"stop working after N days (at most {apitokens.MAX_DAYS}; default: until revoked)")
+    tkl = tks.add_parser("ls", help="list tokens (never the tokens themselves)")
+    tkr = tks.add_parser("revoke", help="stop a token at once")
+    tkr.add_argument("id", type=int)
+    for p_, fn in ((tkc, cmd_tokens_create), (tkl, cmd_tokens_ls), (tkr, cmd_tokens_revoke)):
+        p_.add_argument("--user", default=LOCAL_USER, metavar="ID", help="whose (default: local; e.g. github:123)")
+        p_.set_defaults(fn=fn)
+
+    im_ = sub.add_parser("ingest-mail", help="read the forwarding mailbox once: forwarded emails become drafts")
+    im_.set_defaults(fn=cmd_ingest_mail)
 
     # tracking
     tr = sub.add_parser("track", help="start tracking a hackathon")
@@ -2062,11 +2438,33 @@ def build_parser() -> argparse.ArgumentParser:
     wm.set_defaults(fn=cmd_ws_members)
 
     # hackathons added by hand
-    ad = sub.add_parser("add", help="add a hackathon by hand (only you see it)")
-    ad.add_argument("title")
-    ad.add_argument("url", help="its page, https:// only")
+    ad = sub.add_parser("add", help="add a hackathon by hand (only you see it), or read one from a page or text")
+    ad.add_argument("title", nargs="?", help="its name (with --from: replaces the draft's)")
+    ad.add_argument("url", nargs="?", help="its page, https:// only (with --from: replaces the draft's)")
     _add_listing_args(ad)
+    ad.add_argument("--from", dest="source", metavar="URL|-",
+                    help="read it from a page, or from text on stdin (-), with the AI provider set in LOGR_LLM_*: "
+                         "shows a draft to confirm. For LinkedIn, paste the text")
+    _add_draft_args(ad)
     ad.set_defaults(fn=cmd_add)
+    # Phase 10.1: drafts read from a page or text, waiting to be confirmed
+    dr = sub.add_parser("drafts", help="hackathons read from a page or text: ls, show, save, discard")
+    dr.set_defaults(fn=cmd_drafts)
+    drs = dr.add_subparsers(dest="drafts_cmd")
+    drs.add_parser("ls", help="your drafts, newest first").set_defaults(fn=cmd_drafts)
+    dsh = drs.add_parser("show", help="a draft's fields, with confidence and the words they were read from")
+    dsh.add_argument("id", type=int)
+    dsh.set_defaults(fn=cmd_drafts_show)
+    dsv = drs.add_parser("save", help="save a draft as a hackathon added by hand (logr add's options change it)")
+    dsv.add_argument("id", type=int)
+    dsv.add_argument("--title")
+    dsv.add_argument("--url")
+    _add_listing_args(dsv)
+    _add_draft_args(dsv)
+    dsv.set_defaults(fn=cmd_drafts_save)
+    ddi = drs.add_parser("discard", help="drop a draft")
+    ddi.add_argument("id", type=int)
+    ddi.set_defaults(fn=cmd_drafts_discard)
     ed = sub.add_parser("edit", help="change a hackathon you added (`none` clears a field)")
     ed.add_argument("uid")
     ed.add_argument("--title")
@@ -2106,6 +2504,8 @@ def build_parser() -> argparse.ArgumentParser:
     pu = prs.add_parser("unset", help="clear a preference")
     pu.add_argument("key", choices=list(PREF_KEYS))
     pu.set_defaults(fn=cmd_prefs_unset)
+
+    llmcli.add_commands(sub)  # Phase 10.1: logr llm status / test
     return p
 
 
