@@ -273,15 +273,20 @@ def normalize(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).translate(_TYPOGRAPHY).casefold().split())
 
 
+QUOTE_PART_CHARS = 8  # each part of a quote shortened with "..." (normalized)
+
+
 def quote_found(quote: str | None, normalized_text: str) -> bool:
     """``quote`` occurs in the text (``normalized_text`` = ``normalize(text)``).
-    A quote shortened with "..." matches when its parts occur in that order;
-    quotation marks around it don't count."""
+    A quote shortened with "..." matches when its parts occur in that order
+    and each has at least ``QUOTE_PART_CHARS`` characters: fragments such as
+    "2 ... 5" occur in almost any text, so they prove nothing. Quotation marks
+    around it don't count."""
     if quote is None:
         return False
     parts = [p.strip(" \"'") for p in normalize(quote).split("...")]
     parts = [p for p in parts if p]
-    if not parts:
+    if not parts or (len(parts) > 1 and any(len(p) < QUOTE_PART_CHARS for p in parts)):
         return False
     at = 0
     for part in parts:
@@ -512,18 +517,21 @@ def to_draft(extraction: Extraction, input_text: str, user_tz: str, now: datetim
 # --- asking for an extraction --------------------------------------------------------------------
 
 
-UnavailableReason = Literal["not_configured", "budget", "user_cap"]
+UnavailableReason = Literal["not_configured", "budget", "user_cap", "unverified"]
 _UNAVAILABLE = {
     "not_configured": "Reading hackathons from text isn't set up on this server.",
     "budget": "Reading hackathons from text is paused: this month's budget is used up. It starts again next month.",
     "user_cap": "You've used all of today's extractions. Try again tomorrow, or add the hackathon by hand.",
+    "unverified": "Confirm an email address in Settings first: only accounts with a confirmed email can have text "
+                  "read for them.",
 }
 
 
 class ExtractorUnavailable(Exception):
     """No extraction now: ``reason`` is ``not_configured`` (no ``LOGR_LLM_*``),
-    ``budget`` (the month's budget is spent) or ``user_cap`` (the user's daily
-    number is used up). The message is for the user."""
+    ``budget`` (the month's budget is spent), ``user_cap`` (the user's daily
+    number is used up) or ``unverified`` (the user has no confirmed email:
+    ``email_verified``). The message is for the user."""
 
     def __init__(self, reason: UnavailableReason, message: str | None = None) -> None:
         self.reason = reason
@@ -582,13 +590,24 @@ def available(config: llmconfig.LLMConfig | None) -> bool:
     return config is not None
 
 
+def email_verified(db: sqlite3.Connection, user_id: str) -> bool:
+    """Whether ``user_id`` may have text read by the AI provider: they have a
+    confirmed email address that doesn't bounce (the local user always may).
+    The real extractor refuses the others (``ExtractorUnavailable("unverified")``);
+    callers check first to say so before doing any work."""
+    from logr import emailconfirm
+
+    return emailconfirm.has_confirmed(db, user_id)
+
+
 def get_extractor(db: sqlite3.Connection, config: llmconfig.LLMConfig | None = None) -> Extractor:
-    """The configured extractor, keeping its usage, cache and formats in
-    ``db``; ``config`` defaults to the environment (``llmconfig.load``).
+    """The configured extractor (``logr.llmextract``: the OpenAI-compatible
+    client), keeping its usage, cache and formats in ``db``; ``config``
+    defaults to the environment (``llmconfig.load``).
     ``ExtractorUnavailable("not_configured")`` when ``LOGR_LLM_*`` isn't set."""
     config = config if config is not None else llmconfig.load()
-    if not available(config):
+    if config is None or not available(config):
         raise ExtractorUnavailable("not_configured")
-    # Phase 10 agent (a) builds the OpenAI-compatible client here (docs/PLAN.md §5).
-    raise ExtractorUnavailable("not_configured", "Reading hackathons from text isn't available in this version "
-                                                 "of Logr yet.")
+    from logr import llmextract  # it builds on this module
+
+    return llmextract.LLMExtractor(db, config)

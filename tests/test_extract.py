@@ -240,6 +240,33 @@ def test_parts_out_of_order_or_empty_quotes_are_not_evidence(quote):
     assert d.fields["registration_closes_at"].evidence_found is False, quote
 
 
+@pytest.mark.parametrize("quote", [
+    "2 ... 5",  # digits that occur, in order, in almost any text
+    "Dec ... 2026",
+    "Registration closes: ... PM",  # one real part is not enough: every part must say something
+    "Prizes ... 4",  # a short word, then a digit somewhere after it
+    "a ... b ... c ... d",
+    "Prizes worth ... 2 to 4.",  # seven characters: one short of a meaningful part
+])
+def test_a_shortened_quote_of_tiny_fragments_is_not_evidence(quote):
+    # Phase 10.1 (a): "..." between fragments of a few characters would match
+    # nearly any text, so a model could "quote" a date that isn't there
+    assert extract.quote_found(quote, extract.normalize(TEXT)) is False, quote
+    d = to_draft(extraction(registration_closes=when("2026-12-20 23:59", evidence=quote)), TEXT, "UTC", NOW)
+    assert d.fields["registration_closes_at"].confidence == "low", quote
+
+
+@pytest.mark.parametrize("quote", [
+    "Registration closes: ... 11:59 PM IST",  # each part at least eight characters
+    "Prototype submission ... 18:00 IST",
+    "Registration closes: ... 11:59 PM",  # exactly eight
+    "Registration closes: 20 December 2026",  # not shortened: matched as before, whatever its length
+    "Pune",
+])
+def test_a_shortened_quote_of_meaningful_parts_is_still_found(quote):
+    assert extract.quote_found(quote, extract.normalize(TEXT)) is True, quote
+
+
 def test_a_link_must_be_in_the_text_or_be_the_page_itself():
     made_up = val("https://garage-hack.devfolio.co/", "Register at https://garage.example.org/register")
     d = to_draft(extraction(url=made_up), TEXT, "UTC", NOW)

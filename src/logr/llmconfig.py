@@ -112,6 +112,12 @@ class LLMConfig:
             return None
         return (input_tokens * self.price_in_per_m + output_tokens * self.price_out_per_m) / 1_000_000
 
+    def public_host(self) -> str | None:
+        """The provider's host name for the privacy page: None for a server on
+        this machine or a private network, whose address is nobody's business."""
+        host = (urlsplit(self.base_url).hostname or "").lower()
+        return None if not host or _local(host) else host
+
     def describe(self) -> dict[str, Any]:
         """The settings for an admin page or a log line: never the key itself."""
         return {"provider": self.provider, "base_url": self.base_url, "model": self.model,

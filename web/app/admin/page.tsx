@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { LLMPanel } from "@/components/LLMPanel";
 import { SyncPanel } from "@/components/SyncPanel";
 import { ErrorState, InlineError, PageHeader, PageSection, Skeleton, cx, useDocTitle } from "@/components/ui";
 import { api, type AdminUser, type Invite, type InviteCreated } from "@/lib/api";
@@ -309,6 +310,7 @@ function Admin() {
         </div>
       )}
       <SyncPanel />
+      <LLMPanel />
     </>
   );
 }

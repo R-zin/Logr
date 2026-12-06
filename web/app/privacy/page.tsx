@@ -4,6 +4,7 @@ import {
   ChannelState,
   ContactEmail,
   EnabledSources,
+  ExtractionProvider,
   ExtractionState,
   ForOperator,
   GrievanceContact,
@@ -277,11 +278,12 @@ export default function PrivacyPage() {
             <ExtractionState />, if you ask Logr to read a hackathon from text: the text you paste or forward, or the
             text of the page whose address you give, is sent to it with that address, today&apos;s date and your
             timezone, so it can read the details. Nothing else that identifies you is sent (not your name, email address
-            or account), but the text itself may name people, so send only what you are happy for it to read.{" "}
-            {/* PHASE 10 (a): name the provider presets the client supports and what each keeps of a request. */}
+            or account), but the text itself may name people, so send only what you are happy for it to read. This
+            server sends it to <ExtractionProvider />. Logr itself keeps only a fingerprint (hash) of the text and the
+            draft read from it, never the text.{" "}
             <ForOperator>
-              name your AI provider and model host, the country they process data in, and whether they keep or train
-              on what they are sent
+              name the company behind that address if it isn&apos;t clear, the country they process data in, and
+              whether they keep or train on what they are sent
             </ForOperator>
           </li>
           <li>

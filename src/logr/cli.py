@@ -46,6 +46,7 @@ from logr import (
     ingest,
     ingest_policy,
     limits,
+    llmcli,
     llmconfig,
     locks,
     logging_config,
@@ -2336,6 +2337,8 @@ def build_parser() -> argparse.ArgumentParser:
     pu = prs.add_parser("unset", help="clear a preference")
     pu.add_argument("key", choices=list(PREF_KEYS))
     pu.set_defaults(fn=cmd_prefs_unset)
+
+    llmcli.add_commands(sub)  # Phase 10.1: logr llm status / test
     return p
 
 

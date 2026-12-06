@@ -165,6 +165,8 @@ def test_site_says_only_whether_extraction_is_available(tmp_path, monkeypatch):
         monkeypatch.setenv(k, v)
     body = site()
     assert body["extraction"] is True
+    # Phase 10.1 (a): who the text goes to is named, for the privacy page, and nothing else about it
+    assert body.pop("extraction_provider") == {"preset": "openrouter", "host": "openrouter.ai"}
     text = str(body)
     for private in (KEY, "openrouter", "llama", "groq"):
         assert private not in text, private

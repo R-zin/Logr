@@ -96,7 +96,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from logr import alerts, emailconfirm, limits, locks, migrations, netguard, unsubscribe
+from logr import alerts, emailconfirm, limits, llmextract, locks, migrations, netguard, unsubscribe
 from logr.catalog import Listings, load_listings
 from logr.dedupe import best_records
 from logr.discovery import NotInterested
@@ -779,6 +779,10 @@ def health_messages(store: Store, now: datetime) -> list[Message]:
                     text=f"The latest {source} sync{when} found far fewer listings with:\n{lines}\n\n"
                          "The source has probably changed its pages or API, and Logr is losing these "
                          "fields. Listings are still synced, but deadlines may be missing."))
+    # Phase 10.1: the month's LLM budget stopped extraction (the key holds the month: told once)
+    paused = llmextract.paused_notice(store.db, now)
+    if paused is not None:
+        out.append(Message(kind="health", key=paused[0], subject=paused[1], text=paused[2]))
     ok_times = [  # sources turned off (LOGR_SOURCES) aren't synced, so they don't count
         _parse_dt(row[0]) for row in store.db.execute(
             "SELECT r.finished_at, r.source FROM sync_runs r JOIN (SELECT MAX(id) id FROM sync_runs"
