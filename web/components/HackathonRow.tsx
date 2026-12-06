@@ -98,6 +98,12 @@ export function HackathonRow({
           {h.suggested_by && <SuggestedBy login={h.suggested_by} />}
           <DiscoveryBadges h={h} />
         </div>
+        {h.reasons && h.reasons.length > 0 && (
+          <p className="mt-1 text-xs text-accent" data-testid="for-you-reasons">
+            <span className="sr-only">Why it&apos;s here: </span>
+            {h.reasons.join(" · ")}
+          </p>
+        )}
         <dl className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
           <div className="flex items-center gap-1">
             <dt className="sr-only">Mode and location</dt>

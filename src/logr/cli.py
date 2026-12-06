@@ -49,6 +49,7 @@ from logr import (
     migrations,
     notify,
     portfolio,
+    recommend,
     retention,
     scopes,
     stats,
@@ -368,6 +369,13 @@ def _base_filter(args: argparse.Namespace, ctx: Ctx) -> tuple[str | None, Filter
     return name, f
 
 
+def _taste(ctx: Ctx, own: list[tuple[Hackathon, str]], prefs: dict[str, str]) -> recommend.Taste:
+    """Phase 10.4: the local user's taste (``recommend.taste_of``)."""
+    records = {h.uid: h for h in ctx.store.all(include_delisted=True)} | {h.uid: h for h, _ in own}
+    return recommend.taste_of(ctx.tracked_map().values(), records.get,
+                              discovery.NotInterested(ctx.store.db).uids(), prefs)
+
+
 def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
     now = utcnow()
     saved_name, base = _base_filter(args, ctx)
@@ -385,7 +393,13 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
     if not args.include_hidden:
         rows = discovery.without_hidden(rows, discovery.NotInterested(ctx.store.db).uids())
     first_seen = ChainMap({h.uid: seen for h, seen in own}, ctx.store.first_seen())  # your own count too
-    rows = discovery.sort_listings(rows, args.sort, now, first_seen)
+    reasons: dict[str, list[str]] = {}
+    sort_note = None
+    if args.sort in ("for-you", "for_you"):  # Phase 10.4
+        ranked = recommend.rank(rows, _taste(ctx, own, prefs), now)
+        rows, reasons, sort_note = ranked.rows, ranked.reasons, ranked.note
+    else:
+        rows = discovery.sort_listings(rows, args.sort, now, first_seen)
     since = discovery.last_visit(prefs)
     new = {id(lst) for lst in rows if discovery.is_new(lst, first_seen, since)}
     if args.new:
@@ -418,6 +432,7 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
                 "tracked_status": t.status.value if t else None,
                 "eligibility_warnings": warnings_of(lst),
                 "new": id(lst) in new,
+                "reasons": reasons.get(h.uid, []),
             })
         json.dump(out, sys.stdout, indent=2)
         print()
@@ -439,6 +454,8 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
         return 0
 
     tz = ctx.tz
+    if sort_note:
+        print(sort_note)
     using = f"Saved search '{saved_name}': {base.describe()}." if saved_name and base is not None else ""
     if not rows:
         print("No hackathons match. Run `logr sync` first, or widen the filters.")
@@ -455,6 +472,8 @@ def cmd_list(args: argparse.Namespace, ctx: Ctx) -> int:
         marks = [m for m, on in (("★", tracked_of(lst)), ("•", id(lst) in new), ("!", warnings_of(lst))) if on]
         title = "".join(f"{m} " for m in marks) + h.title
         print(f"{when:<22} {left:>8}  {_src_label(lst):<16} {h.mode:<7} {_clip(title, 60)}")
+        if reasons.get(h.uid):
+            print(f"{'':<50}for you: {' · '.join(reasons[h.uid])}")
         if args.verbose:
             kind = nd.label if nd else "no deadline published"
             print(f"{'':<50}{kind} · {h.uid} · {h.url}")
@@ -1867,8 +1886,9 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--format", "-f", choices=["table", "json", "csv"], default="table")
     ls.add_argument("--verbose", "-v", action="store_true", help="show uid, url and other listings")
     # Phase 8.3
-    ls.add_argument("--sort", choices=list(discovery.SORTS), default="deadline",
-                    help="deadline (default), prize, newest (first seen), starts (soonest) or participants")
+    ls.add_argument("--sort", choices=[x.replace("_", "-") for x in discovery.SORTS], default="deadline",
+                    help="deadline (default), prize, newest (first seen), starts (soonest), participants, or "
+                         "for-you (your skills, what you track and hide; with reasons)")
     ls.add_argument("--include-hidden", action="store_true", help="also show listings marked not interested")
     ls.add_argument("--new", action="store_true", help="only listings new since you last looked (--mark-seen)")
     ls.add_argument("--mark-seen", action="store_true",

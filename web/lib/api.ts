@@ -124,6 +124,8 @@ export interface ListingOut {
   // Discover (lists only); marked "not interested" (seen with include_hidden).
   new: boolean;
   hidden: boolean;
+  /** Phase 10.4, with sort=for_you only: 1 to 3 short reasons for its place. */
+  reasons?: string[];
 }
 
 export type Kind = "hackathon" | "ideathon" | "quiz" | "case_study" | "other";
@@ -132,8 +134,8 @@ export const KINDS: Kind[] = ["hackathon", "ideathon", "quiz", "case_study", "ot
 export type OpenTo = "student" | "professional" | "high_school";
 export const OPEN_TO: OpenTo[] = ["student", "professional", "high_school"];
 /** GET /api/hackathons ?sort= */
-export type Sort = "deadline" | "prize" | "newest" | "starts" | "participants";
-export const SORTS: Sort[] = ["deadline", "prize", "newest", "starts", "participants"];
+export type Sort = "deadline" | "prize" | "newest" | "starts" | "participants" | "for_you";
+export const SORTS: Sort[] = ["deadline", "for_you", "prize", "newest", "starts", "participants"];
 export type Level = "high_school" | "undergrad" | "grad" | "professional";
 
 export interface Eligibility {
@@ -206,6 +208,8 @@ export interface HackathonList {
   /** What `new` is measured from; null: nothing is new (a first visit). */
   new_since: string | null;
   new_count: number;
+  /** Phase 10.4: why sort=for_you kept the deadline order (no history yet, signed out). */
+  sort_note?: string | null;
 }
 
 export interface Round {
@@ -213,6 +217,8 @@ export interface Round {
   kind: RoundKind;
   starts_at: string | null;
   ends_at: string | null;
+  /** Phase 10.3: read from an event page without a time or a stated zone. */
+  approximate?: boolean;
 }
 
 export interface DateChange {

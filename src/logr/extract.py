@@ -43,7 +43,8 @@ from logr import llmconfig, manual, pagetext
 from logr.manual import ListingFields
 from logr.models import SHORT_TEXT, Kind, Mode, to_utc
 
-SCHEMA_VERSION = "2"  # 2: rounds (Phase 10.3). Change it whenever Extraction changes: cached results (llm_cache) are keyed by it
+# Change it whenever Extraction changes: cached results (llm_cache) are keyed by it. 2: rounds (Phase 10.3)
+SCHEMA_VERSION = "2"
 EVIDENCE_CHARS = 300  # of a quote kept in a draft (the whole quote is checked)
 FAR_PAST = timedelta(days=366)  # a date further from today than these is probably the wrong year
 FAR_FUTURE = timedelta(days=730)

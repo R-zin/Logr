@@ -305,6 +305,11 @@ function Discover() {
         </div>
       </div>
       <InlineError error={hideError} />
+      {sort === "for_you" && data?.sort_note && (
+        <p className="mb-3 rounded-lg bg-accent-soft px-4 py-2.5 text-sm" role="status">
+          {data.sort_note}
+        </p>
+      )}
 
       {error ? (
         <ErrorState error={error} onRetry={load} />

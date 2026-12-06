@@ -171,8 +171,9 @@ def describe_eligibility(e: Eligibility | None) -> str | None:
 
 # --- sorting ------------------------------------------------------------------------
 
-Sort = Literal["deadline", "prize", "newest", "starts", "participants"]
-SORTS: tuple[str, ...] = ("deadline", "prize", "newest", "starts", "participants")
+Sort = Literal["deadline", "prize", "newest", "starts", "participants", "for_you"]
+# for_you (Phase 10.4) needs the user: ``recommend.rank``, not ``sort_listings``
+SORTS: tuple[str, ...] = ("deadline", "prize", "newest", "starts", "participants", "for_you")
 
 
 def _when(s: str | None) -> datetime | None:

@@ -69,13 +69,13 @@ Two modes, chosen by `LOGR_AUTH`:
 
 **Query parameters for `GET /api/hackathons`**
 - Repeatable: `source`, `mode`, `theme`
-- Single: `within` (days, float), `q`, `region`, `min_prize` (USD), `team_size`, `include_closed` (bool), `merge` (bool, default true), `saved` (name of a saved search, which the other params override), `sort` (`deadline`, `prize`, `newest`, `starts` or `participants`; default `deadline`), `limit` (default 50, max 500), `offset`
+- Single: `within` (days, float), `q`, `region`, `min_prize` (USD), `team_size`, `include_closed` (bool), `merge` (bool, default true), `saved` (name of a saved search, which the other params override), `sort` (`deadline`, `prize`, `newest`, `starts`, `participants` or `for_you`; default `deadline`), `limit` (default 50, max 500), `offset`
 - Applying preferences: if the user has a `default_search` pref and the request has no filter params and no `saved` or `no_prefs=1`, it is applied, and `"saved"` in the response names it.
 - `region` matches the location text (with city aliases: `bengaluru` finds "Bangalore"), the structured `place` (city or region), or a two-letter code for the place's country (`region=us` finds a San Francisco event).
 - Phase 8.2-8.3 parameters are described in [Discovery](#discovery-phase-82-83) below.
 
 **`HackathonDetail`** is `ListingOut` plus:
-- `rounds`: `[{"name", "kind", "starts_at", "ends_at"}]`
+- `rounds`: `[{"name", "kind", "starts_at", "ends_at", "approximate"}]` (`approximate`, Phase 10.3: a Hack2skill round read from the event page without a time or a stated zone; every other source's rounds are exact)
 - `date_changes`: `[{"field", "old_value", "new_value", "changed_at"}]`
 - `first_seen_at`, `last_seen_at`, `delisted_at`
 - `tracking`: `TrackedOut` or null
@@ -246,6 +246,7 @@ Filters, eligibility badges, sorting, "new since last visit" and "not interested
 - `include_invite_only=true`: invite-only listings are left out of every list unless this is set (`Filter.include_invite_only`). They still open by uid, and a user who tracks one still sees it in `GET /api/tracked`. A merged group is invite-only if any of its copies is.
 - Merged groups: the filters, badges and fields of a group's primary use the facts its twins state when the primary doesn't (`dedupe.FILLED_FROM_TWINS`: kind, eligibility, entry fee, place, event zone, prizes, application, links, winners, participants), so a Luma primary of a free Unstop event matches `free=true`. The stored records are unchanged.
 - `sort`: also `newest` (most recently first seen by Logr; a hackathon you added by hand counts from when you added it), `starts` (not started yet, soonest first; then under way, most recently started first; then no start date) and `participants` (most registered first). Unknown values go last; ties keep the deadline order, whose own ties go by uid, so pages never shuffle.
+- `sort=for_you` (Phase 10.4): recommendations without an LLM, per user. Each listing is scored on the profile's skills found in its title or themes, its likeness (TF-IDF cosine of title and theme words) to the hackathons the user tracks (weighted by how far they went, more with notes; a tracked listing isn't compared with itself), the Phase 8 eligibility warnings (lower), the prize, the mode they usually pick, an in-person event in the profile's country, how soon its next deadline is, and its likeness to listings they hid (lower); `recommend.py` has the weights. Each listing gets `"reasons"`: 1 to 3 short phrases (`"matches your skill: rust"`, `"like ones you entered: web3"`, `"prize ≈ $10,000"`, `"online, like most you track"`, `"in your country"`, `"like ones you hid"`, `"you may not be eligible"`). Signed out, or with no skills, nothing tracked and nothing hidden, the deadline order is kept and the response's `"sort_note"` says why. Computed on each request from what the request reads anyway: no extra SQL statement once the listings cache is warm, and nothing per user is kept in the cache. Ties keep the deadline order.
 - `include_hidden=true`: also return listings the user marked "not interested" (with `"hidden": true`).
 - `new_since` (ISO-8601 with a zone): measure `new` from this time instead of the user's `discover_seen_at`. The dashboard sends the marker it got at the start of a visit, so "new" stays put while you browse. A bad time → 400.
 - `new_only=true`: only listings that are new.

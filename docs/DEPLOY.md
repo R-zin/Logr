@@ -9,6 +9,7 @@ long-running process or a scheduler.
 |---|---|---|
 | Sync all sources | every 6 hours | the first sync waits 1 minute after start-up |
 | Notification pass | every 15 minutes | runs immediately at start-up |
+| Hack2skill rounds (Phase 10.3) | every hour | first run 5 minutes after start-up; does nothing until the LLM extractor is set up (`LOGR_LLM_*`). Reads at most 10 event pages a run (`limits.ROUND_CHECKS_PER_RUN`), each tracked Hack2skill event weekly; `logr rounds check [UID]` runs it by hand |
 
 Both jobs remember when they last succeeded (table `scheduler_state` in the
 database), so restarting the process does not re-sync if a sync ran recently.
