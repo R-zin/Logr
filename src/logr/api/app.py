@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.routing import Match, Mount
 from starlette.types import Scope
@@ -81,6 +82,28 @@ def create_app(
     def _limit_reached(request: Request, exc: limits.LimitReached) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
+    @app.exception_handler(RequestValidationError)
+    def _invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        """422 saying where and why, never what was sent. FastAPI's own answer echoes each rejected value
+        (``input``), which reflected secrets back to the caller and, for a lone surrogate (JSON ``"\\ud800"``:
+        valid JSON, not valid UTF-8), could not be encoded, so the refusal itself became a 500."""
+        detail = [{"type": _printable(str(e.get("type", "value_error"))),
+                   "loc": [x if isinstance(x, int) else _printable(str(x)) for x in e.get("loc", ())],
+                   "msg": _printable(str(e.get("msg", "invalid value")))}
+                  for e in exc.errors()[:MAX_ERRORS]]
+        return JSONResponse({"detail": detail}, status_code=422)
+
+    @app.exception_handler(UnicodeEncodeError)
+    def _unstorable_text(request: Request, exc: UnicodeEncodeError) -> JSONResponse:
+        """A string with a lone surrogate (JSON ``"\\ud800"``) passes validation as a plain ``str`` but can't be
+        written to SQLite. It is the caller's input, so a 422, not a 500. Any other encoding error is a bug
+        on our side: re-raised, so it stays a 500 that Sentry reports."""
+        if exc.reason != "surrogates not allowed":
+            raise exc
+        return JSONResponse({"detail": [{"type": "string_unicode", "loc": ["body"],
+                                         "msg": "the text contains a character that can't be stored "
+                                                "(an unpaired surrogate)"}]}, status_code=422)
+
     app.include_router(auth_mod.router)
     app.include_router(hackathons.router)
     app.include_router(tracking.router)
@@ -113,6 +136,14 @@ def create_app(
     return app
 
 
+MAX_ERRORS = 25  # entries in a 422; a body with thousands of bad items must not make a huge answer
+
+
+def _printable(text: str) -> str:
+    """``text`` with anything UTF-8 can't encode (lone surrogates) written out as ``\\udXXX``."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def api_docs_enabled(config: AuthConfig, env: dict[str, str] | None = None) -> bool:
     """Serve the interactive docs page (``/api/docs``)? ``LOGR_API_DOCS=on|off``;
     by default on in local mode only. The page runs Swagger UI's scripts from a
@@ -139,6 +170,8 @@ def run(db_path: str | Path, host: str = "127.0.0.1", port: int = 8000,
         static_dir: str | Path | None = None) -> None:
     import uvicorn
 
+    if AuthConfig.from_env().mode == "oauth":  # refuse to serve sign-in at an address we'd have to guess
+        auth_mod.check_public_base_url(os.environ.get("LOGR_BASE_URL", ""))
     uvicorn.run(AccessTiming(create_app(db_path, static_dir=static_dir)), host=host, port=port,
                 log_config=log_config(),
                 proxy_headers=True, forwarded_allow_ips=trusted_proxies())

@@ -11,7 +11,7 @@ from logr import discovery, recommend
 from logr.cli import select_listings
 from logr.dedupe import Listing
 from logr.models import Hackathon, Kind, Mode, Source, to_utc
-from logr.searches import Filter, norm_country
+from logr.searches import MAX_WITHIN_DAYS, Filter, norm_country
 from logr.tracking import upcoming
 
 from . import etag
@@ -44,7 +44,7 @@ def list_hackathons(
     source: Annotated[list[Source] | None, Query()] = None,
     mode: Annotated[list[Mode] | None, Query()] = None,
     theme: Annotated[list[str] | None, Query()] = None,
-    within: float | None = None,
+    within: Annotated[float | None, Query(ge=0, le=MAX_WITHIN_DAYS)] = None,
     q: str | None = None,
     region: str | None = None,
     min_prize: float | None = None,

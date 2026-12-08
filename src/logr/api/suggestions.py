@@ -18,7 +18,7 @@ from logr import manual, suggestions
 from logr.manual import ListingFields
 from logr.store import Store
 
-from .deps import AdminDep, StoreDep, UserViewDep, bad_request, not_found
+from .deps import AdminDep, RowId, StoreDep, UserViewDep, bad_request, not_found
 from .schemas import (
     AdminSuggestionOut,
     AdminSuggestionsOut,
@@ -76,7 +76,7 @@ def make_suggestion(body: SuggestionIn, view: UserViewDep) -> SuggestionOut:
 
 
 @router.delete("/{suggestion_id}/credit", response_model=SuggestionOut)
-def withdraw_credit(suggestion_id: int, view: UserViewDep) -> SuggestionOut:
+def withdraw_credit(suggestion_id: RowId, view: UserViewDep) -> SuggestionOut:
     """Take your name off a suggestion, and off its public listing once approved."""
     try:
         return _out(suggestions.withdraw_credit(view.store.db, view.user_id, suggestion_id))
@@ -102,7 +102,7 @@ def review_queue(store: StoreDep, _: AdminDep,
 
 
 @admin_router.put("/suggestions/{suggestion_id}", response_model=AdminSuggestionOut)
-def edit_suggestion(suggestion_id: int, body: ListingFields, store: StoreDep, _: AdminDep) -> AdminSuggestionOut:
+def edit_suggestion(suggestion_id: RowId, body: ListingFields, store: StoreDep, _: AdminDep) -> AdminSuggestionOut:
     try:
         return _one(store, suggestions.edit(store.db, suggestion_id, body))
     except suggestions.NotFound as exc:
@@ -112,7 +112,7 @@ def edit_suggestion(suggestion_id: int, body: ListingFields, store: StoreDep, _:
 
 
 @admin_router.post("/suggestions/{suggestion_id}/approve", response_model=AdminSuggestionOut)
-def approve_suggestion(suggestion_id: int, store: StoreDep, admin: AdminDep) -> AdminSuggestionOut:
+def approve_suggestion(suggestion_id: RowId, store: StoreDep, admin: AdminDep) -> AdminSuggestionOut:
     """Add it to the public catalog as a community listing."""
     try:
         return _one(store, suggestions.approve(store, suggestion_id, admin.id))
@@ -123,7 +123,7 @@ def approve_suggestion(suggestion_id: int, store: StoreDep, admin: AdminDep) -> 
 
 
 @admin_router.post("/suggestions/{suggestion_id}/reject", response_model=AdminSuggestionOut)
-def reject_suggestion(suggestion_id: int, body: ReasonIn, store: StoreDep, admin: AdminDep) -> AdminSuggestionOut:
+def reject_suggestion(suggestion_id: RowId, body: ReasonIn, store: StoreDep, admin: AdminDep) -> AdminSuggestionOut:
     try:
         return _one(store, suggestions.reject(store.db, suggestion_id, admin.id, body.reason))
     except suggestions.NotFound as exc:

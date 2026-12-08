@@ -18,7 +18,7 @@ import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -63,6 +63,27 @@ _PROVIDER_ENDPOINTS: tuple[tuple[Any, str, str, str, str], ...] = (
      "https://openidconnect.googleapis.com/v1/userinfo", "openid email profile"),
 )
 
+
+
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def check_public_base_url(url: str) -> None:
+    """A server where people sign in must know its own https address. Without ``LOGR_BASE_URL`` the default
+    (``http://127.0.0.1:8000``) silently turned off the ``Secure`` flag on session cookies and pointed OAuth
+    callbacks at the loopback address; the server started, and the fault showed up only as broken logins or
+    cookies that could cross plain HTTP. ``http://`` is accepted for a loopback host only, so OAuth can still
+    be tried on one's own machine. ValueError otherwise."""
+    if not url:
+        raise ValueError("LOGR_AUTH=oauth needs LOGR_BASE_URL, the public address people use, such as "
+                         "https://logr.example.org (it sets the OAuth callback and the Secure flag of cookies)")
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if not host or parts.scheme not in ("http", "https"):
+        raise ValueError(f"LOGR_BASE_URL must be an address such as https://logr.example.org, not {url!r}")
+    if parts.scheme != "https" and host not in LOOPBACK_HOSTS:
+        raise ValueError("LOGR_BASE_URL must start with https:// when people sign in: session cookies are marked "
+                         "Secure only for https (http:// is accepted for localhost, to try sign-in on one's machine)")
 
 
 @dataclass

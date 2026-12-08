@@ -32,7 +32,7 @@ from logr.limits import URL_CHARS
 from logr.models import Kind, Mode
 
 from . import ratelimit
-from .deps import TrackingScope, UserViewDep, View, bad_request, not_found
+from .deps import RowId, TrackingScope, UserViewDep, View, bad_request, not_found
 from .ratelimit import Limit
 from .schemas import ListingOut, SuggestionOut, TrackedOut, UTCDateTime
 
@@ -231,7 +231,7 @@ def _get(view: View, draft_id: int) -> ingest.DraftRecord:
 
 
 @router.get("/drafts/{draft_id}", response_model=DraftOut)
-def one_draft(draft_id: int, view: UserViewDep) -> DraftOut:
+def one_draft(draft_id: RowId, view: UserViewDep) -> DraftOut:
     return _out(_get(view, draft_id))
 
 
@@ -241,7 +241,7 @@ def _problems(exc: ValidationError) -> str:
 
 
 @router.post("/drafts/{draft_id}/save", response_model=SavedOut, dependencies=[TrackingScope])
-def save_draft(draft_id: int, body: SaveIn, view: UserViewDep) -> Any:
+def save_draft(draft_id: RowId, body: SaveIn, view: UserViewDep) -> Any:
     """Confirm the draft: saved as a hackathon added by hand, with your edits."""
     if view.scope is not None and not body.track:
         raise bad_request("workspace_id says which board to track it on: send \"track\": true with it")
@@ -268,7 +268,7 @@ def save_draft(draft_id: int, body: SaveIn, view: UserViewDep) -> Any:
 
 
 @router.delete("/drafts/{draft_id}", status_code=204)
-def discard_draft(draft_id: int, view: UserViewDep) -> Response:
+def discard_draft(draft_id: RowId, view: UserViewDep) -> Response:
     """Discard a pending draft (kept, marked discarded, until retention deletes it)."""
     try:
         ingest.discard(view.store.db, view.user_id, draft_id)

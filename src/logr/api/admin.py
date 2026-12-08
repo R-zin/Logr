@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from logr import accounts, auth
 
 from . import ratelimit
-from .deps import AdminDep, StoreDep, not_found
+from .deps import AdminDep, RowId, StoreDep, not_found
 from .schemas import AdminUserOut, AdminUsersOut, InviteCreated, InviteIn, InviteOut, InvitesOut
 
 router = APIRouter(prefix="/api/admin")
@@ -68,7 +68,7 @@ def create_invite(request: Request, body: InviteIn, store: StoreDep, admin: Admi
 
 
 @router.delete("/invites/{invite_id}", status_code=204)
-def delete_invite(invite_id: int, store: StoreDep, _: AdminDep) -> Response:
+def delete_invite(invite_id: RowId, store: StoreDep, _: AdminDep) -> Response:
     if not accounts.delete_invite(store.db, invite_id):
         raise not_found("no such invite")
     return Response(status_code=204)

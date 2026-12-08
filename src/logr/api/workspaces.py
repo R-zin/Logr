@@ -22,7 +22,7 @@ from logr.models import defang, utcnow
 from logr.scopes import NotFound, Role, Scope, scope_for, workspaces_enabled
 
 from . import ratelimit
-from .deps import MAX_ID, NO_WORKSPACE, StoreDep, UserDep, View, bad_request, not_found
+from .deps import MAX_ID, NO_WORKSPACE, RowId, StoreDep, UserDep, View, bad_request, not_found
 from .feeds import _base_url, notifier_config
 from .schemas import (
     EventOut,
@@ -230,7 +230,7 @@ def _send_invite(store: StoreDep, user: User, workspace_id: int, inv: workspaces
 
 
 @router.delete("/{workspace_id}/invites/{invite_id}", status_code=204, dependencies=[OWNER])
-def revoke_invite(workspace_id: WorkspaceId, invite_id: int, store: StoreDep, user: UserDep) -> Response:
+def revoke_invite(workspace_id: WorkspaceId, invite_id: RowId, store: StoreDep, user: UserDep) -> Response:
     try:
         workspaces.revoke_invite(store.db, user.id, workspace_id, invite_id)
     except workspaces.NoSuchInvite:

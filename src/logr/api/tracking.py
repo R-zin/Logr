@@ -17,7 +17,7 @@ from logr.scopes import Forbidden
 from logr.tracking import LINK_FIELDS, OUTCOME_FIELDS, Status, Tracked
 
 from . import etag
-from .deps import TrackingScope, UserViewDep, View, bad_request, not_found
+from .deps import RowId, TrackingScope, UserViewDep, View, bad_request, not_found
 from .schemas import (
     ArchivedOut,
     AssigneeIn,
@@ -139,7 +139,7 @@ def add_todo(uid: str, body: TodoIn, view: UserViewDep) -> TrackedOut:
 
 
 @router.patch("/{uid}/todos/{item_id}", response_model=TrackedOut)
-def set_todo(uid: str, item_id: int, body: TodoPatch, view: UserViewDep) -> TrackedOut:
+def set_todo(uid: str, item_id: RowId, body: TodoPatch, view: UserViewDep) -> TrackedOut:
     t = _require(view, uid)
     edits = {k: getattr(body, k) for k in ("text", "due_at") if k in body.model_fields_set}
     try:
@@ -155,7 +155,7 @@ def set_todo(uid: str, item_id: int, body: TodoPatch, view: UserViewDep) -> Trac
 
 
 @router.delete("/{uid}/todos/{item_id}", response_model=TrackedOut)
-def remove_todo(uid: str, item_id: int, view: UserViewDep) -> TrackedOut:
+def remove_todo(uid: str, item_id: RowId, view: UserViewDep) -> TrackedOut:
     _require(view, uid)
     try:
         return view.tracked_out(view.tracker.remove_todo(uid, item_id))
@@ -183,7 +183,7 @@ def restore(uid: str, view: UserViewDep) -> TrackedOut:
 
 
 @router.patch("/{uid}/notes/{note_id}", response_model=TrackedOut)
-def edit_note(uid: str, note_id: int, body: NoteIn, view: UserViewDep) -> TrackedOut:
+def edit_note(uid: str, note_id: RowId, body: NoteIn, view: UserViewDep) -> TrackedOut:
     """In a workspace only the note's author or an owner may (403 otherwise)."""
     _require(view, uid)
     try:
@@ -197,7 +197,7 @@ def edit_note(uid: str, note_id: int, body: NoteIn, view: UserViewDep) -> Tracke
 
 
 @router.delete("/{uid}/notes/{note_id}", response_model=TrackedOut)
-def delete_note(uid: str, note_id: int, view: UserViewDep) -> TrackedOut:
+def delete_note(uid: str, note_id: RowId, view: UserViewDep) -> TrackedOut:
     _require(view, uid)
     try:
         return view.tracked_out(view.tracker.delete_note(uid, note_id, others=view.owns_board))
@@ -225,7 +225,7 @@ def _remove_member(uid: str, name: str, view: View) -> TrackedOut:
 
 
 @router.put("/{uid}/todos/{item_id}/assignee", response_model=TrackedOut)
-def assign_todo(uid: str, item_id: int, body: AssigneeIn, view: UserViewDep) -> TrackedOut:
+def assign_todo(uid: str, item_id: RowId, body: AssigneeIn, view: UserViewDep) -> TrackedOut:
     """Phase 9.2: who a to-do on a workspace's board is for (null: everyone)."""
     _require(view, uid)
     try:

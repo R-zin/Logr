@@ -7,7 +7,7 @@ from datetime import datetime
 from functools import cached_property
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Path, Query, Request
 
 from logr import auth, catalog, discovery, scopes
 from logr.auth import User
@@ -384,6 +384,9 @@ def get_user_view(request: Request, store: StoreDep, user: UserDep) -> View:
 # --- Phase 9.2: which board a tracking request is about -----------------------------
 
 MAX_ID = 2**53  # ids beyond this are refused (422) before they reach SQLite
+# A database id in a URL. Without the bound, an id past SQLite's 64-bit range raised OverflowError and
+# answered 500; tests/test_api_ids.py fails for any route that forgets it.
+RowId = Annotated[int, Path(ge=1, le=MAX_ID)]
 NO_WORKSPACE = "no such workspace"  # the one 404 body, for a non-member and a made-up id alike
 
 
