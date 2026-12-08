@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from logr import accounts, auth, userdata
 
-from .deps import StoreDep, UserDep, not_found
+from .deps import RowId, StoreDep, UserDep, not_found
 from .schemas import SessionOut, SessionsOut
 
 router = APIRouter(prefix="/api/me")
@@ -52,7 +52,7 @@ def my_sessions(request: Request, store: StoreDep, user: UserDep) -> SessionsOut
 
 
 @router.delete("/sessions/{session_id}", status_code=204)
-def end_my_session(request: Request, session_id: int, store: StoreDep, user: UserDep) -> Response:
+def end_my_session(request: Request, session_id: RowId, store: StoreDep, user: UserDep) -> Response:
     """Sign out one of your sessions; ending the current one also clears its cookie."""
     if not accounts.revoke(store.db, user.id, session_id):
         raise not_found("no such session")

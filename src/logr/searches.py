@@ -333,7 +333,7 @@ class Filter:
             return False
         if self.within_days is not None:
             nd = h.next_deadline(now)
-            if nd is None or nd.at > now + timedelta(days=self.within_days):
+            if nd is None or nd.at > now + within_window(self.within_days):
                 return False
         if self.sources and h.source not in self.sources:
             return False
@@ -501,6 +501,17 @@ _LISTS = ("sources", "modes", "themes", "kinds")
 
 _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 
+MAX_WITHIN_DAYS = 36500  # 100 years: far past any deadline, far below where timedelta overflows
+
+
+def within_window(days: float) -> timedelta:
+    """``within_days`` as a timedelta that cannot overflow, whatever was stored: a search saved with
+    1e308 days (the API once accepted it) made ``timedelta`` raise, so the page that applied it as the
+    user's default search answered 500 on every load. Not a number, or negative: no window at all."""
+    if not math.isfinite(days) or days < 0:
+        return timedelta(0)
+    return timedelta(days=min(days, MAX_WITHIN_DAYS))
+
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
@@ -550,6 +561,8 @@ class SavedSearches:
                 "starting with a letter or digit")
         if alert is not None:
             _check_alert(alert)
+        if f.within_days is not None and not (math.isfinite(f.within_days) and 0 <= f.within_days <= MAX_WITHIN_DAYS):
+            raise ValueError(f"within_days must be between 0 and {MAX_WITHIN_DAYS}")
         blob = json.dumps(f.to_dict(), sort_keys=True, ensure_ascii=False)
         limits.check_text("the search", blob, limits.FILTER_CHARS)
         if self.get(key) is None:
